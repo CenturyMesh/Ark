@@ -1,10 +1,11 @@
 {
-    "sequence": 82,
+    "sequence": 83,
     "phase": "D",
-    "code": "082D",
-    "version": "0.9.83",
+    "code": "083D",
+    "version": "0.9.84",
     "milestones": [
-        "B.01",
+        "A.03",
+        "A.04",
         "D.02"
     ]
 }

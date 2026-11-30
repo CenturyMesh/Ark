@@ -15,6 +15,9 @@ namespace ark {
 enum class AssistantAuthMode { ApiKey, ChatGptPlan, CliAccount };
 enum class AssistantProtocol { Responses, ChatCompletions, Messages, Acp, ClaudeCode };
 class AssistantAcpChannel;
+// 083D: epoch and task-ledger state of ONE conversation, carried across runs by
+// the host that owns that conversation (see AssistantConfig::projectionState).
+struct AssistantProjectionState;
 enum class AssistantImageMode { InspireDesign, ImageToCAD };
 enum class AssistantImageDecoder { Platform, Portable };
 const char* assistantImageModeName(AssistantImageMode mode) noexcept;
@@ -63,8 +66,32 @@ struct AssistantConfig {
     std::size_t resultHandleBytes=0;
     // projectionStepBytes: once history is projected, keep that projected prefix
     // byte-identical and append new items verbatim until the request grows by
-    // this many bytes, then project again. Zero re-projects every round.
+    // this many bytes, then project again (an epoch boundary). Below the
+    // projection threshold the history is then sent verbatim, without graph
+    // deduplication. Zero re-projects every round. Studio defaults it (083D).
     std::size_t projectionStepBytes=0;
+    // 083D: every Nth epoch boundary of a run replaces the per-call excerpts
+    // older than the recency window with one host-built task ledger, and the
+    // next write needs a fresh doc_info. Zero never rolls up; it needs a
+    // nonzero projectionStepBytes. Context hygiene only: never a turn/token budget.
+    unsigned projectionResetEpochs=0;
+    // 083D: host-owned epoch/ledger state of this conversation, carried across
+    // runs (makeAssistantProjectionState; one run at a time per state). A run
+    // starts it clean when the conversation was replaced, cleared or edited (the
+    // frozen prefix no longer hashes to the same bytes) or the route changed.
+    // Null keeps per-run state. It never changes host history.
+    std::shared_ptr<AssistantProjectionState> projectionState;
+    // 083D CLI routes (Claude Code, ACP). With projectionStepBytes and
+    // projectionResetEpochs both nonzero, a CLI session that starts from history
+    // above the proactive threshold carries the task ledger for exchanges older
+    // than the recency window (half the threshold). cliSessionProjectionBytes is
+    // an opt-in lower session-start threshold for A/B runs (zero: unchanged).
+    std::size_t cliSessionProjectionBytes=0;
+    // 083D Claude Code: after an automatic compact_boundary, restart the CLI
+    // session seeded from ARK's own projection (task ledger plus recency window)
+    // of the complete host history. Needs the ledger options above. Studio
+    // defaults it on; never a turn/token budget.
+    bool cliCompactionReseed=false;
     // API-key OpenAI only: key prompt caching by model, instructions, traceRole
     // and the leading guide, not by tools or the projection header, so loading
     // a topic or projecting history keeps the same cache routing.
@@ -104,6 +131,12 @@ struct AssistantPerformance {
     // shares with the previous request of the same turn, and where it diverged.
     std::uint64_t prefixComparedRequests=0,prefixComparedBytes=0,prefixReuseBytes=0,lastPrefixReuseBytes=0;
     std::string lastPrefixBreak;
+    // 083D: stable-projection epoch boundaries and task-ledger roll-ups built in
+    // this run (CLI routes: projected session starts and ledger seeds).
+    std::uint64_t projectionEpochs=0,ledgerResets=0;
+    // 083D Claude Code: compact_boundary packets observed during active turns,
+    // and CLI sessions restarted from ARK's projection after one.
+    std::uint64_t cliCompactions=0,cliSessionRestarts=0;
 };
 void accumulateAssistantPerformance(AssistantPerformance& total,const AssistantPerformance& delta);
 arkjson::Value assistantContextMetrics(const AssistantPerformance&);
@@ -215,9 +248,39 @@ AssistantReasoningText assistantReasoningText(const arkjson::Value& outputItem);
 bool assistantRequestsReasoningSummary(const AssistantConfig& config);
 
 void validateAssistantConfig(const AssistantConfig& config);
+// History size above which completed tool exchanges are proactively projected:
+// 96 KiB for Ollama, 512 KiB for other HTTP connectors.
+std::size_t assistantProactiveProjectionBytes(const AssistantConfig& config);
+// 083D Studio defaults (the core defaults stay off). env returns a variable's
+// value or null. ARK_PROJECTION_STEP_BYTES defaults to a quarter of the
+// proactive threshold (bounds 16 KiB..4 MiB); ARK_PROJECTION_RESET_EPOCHS
+// defaults to 3 (bounds 1..1024). An explicit 0 disables either; an unset or
+// unparsable value keeps the default. ARK_CLI_COMPACTION_RESEED=0 turns the
+// Claude Code compaction restart off (default on). ARK_CLI_SESSION_PROJECTION_BYTES
+// opts into a lower CLI session-start threshold (bounds 16 KiB..the proactive
+// threshold); unset, 0 or unparsable leaves the thresholds unchanged.
+void applyAssistantProjectionDefaults(AssistantConfig& config,const std::function<const char*(const char*)>& env);
+std::shared_ptr<AssistantProjectionState> makeAssistantProjectionState();
+// Diagnostics only: epochs, ledger_resets, frozen_prefix_items, ledger_calls,
+// active and clean_starts of a carried state.
+arkjson::Value assistantProjectionStateSummary(const AssistantProjectionState& state);
 bool assistantKeyAvailable(const AssistantConfig& config);
 arkjson::Value assistantFunctionTools(const arkjson::Value& mcpTools);
 arkjson::Value assistantRequest(const AssistantConfig& config,const arkjson::Value& conversation,const arkjson::Value& mcpTools,bool* historyProjected=nullptr);
+// 083D CLI routes: the canonical request whose input is the retained context
+// that starts a Claude Code or ACP session. Without both ledger options, or at
+// or below the session threshold, this is assistantRequest unchanged. Above it
+// the exchanges older than the recency window are rolled into one task ledger.
+// compactionRestart forces that roll-up regardless of the threshold; preview
+// leaves config.projectionState and the trace untouched.
+struct AssistantSessionStart {
+    arkjson::Value request;
+    bool projected=false,ledger=false,carried=false;
+    std::size_t ledgerCalls=0,historyBytes=0,retainedBytes=0,thresholdBytes=0;
+    std::uint64_t projectionEpoch=0;
+};
+AssistantSessionStart assistantSessionStartRequest(const AssistantConfig& config,const arkjson::Value& conversation,
+    const arkjson::Value& mcpTools,bool compactionRestart=false,bool preview=false);
 // input: user prompt string, or complete Responses input array including history.
 // Synchronous: call on a worker. Host serializes tool callback on its UI/session thread.
 // Throws on cancellation, invalid configuration/response, transport or round limit.

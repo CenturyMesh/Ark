@@ -3281,13 +3281,23 @@ static void askAgentAboutBody(int body){
 #include "image_attachment.inl"
 #include "steer_024b.inl"
 #include "studio_feedback_fixture.inl"
-// 042D A/B options for agent requests, read when a run starts and off unless
-// set: ARK_RESULT_HANDLE_BYTES, ARK_PROJECTION_STEP_BYTES, ARK_PROMPT_CACHE_KEY=role,
-// ARK_DEFER_SPECIALIST_TOOLS=0 and ARK_ANTHROPIC_TOOL_ADDITIONS=1 (see AssistantConfig).
+// Agent request options, read when a run starts (see AssistantConfig). 083D
+// Studio defaults: stable projection epochs (ARK_PROJECTION_STEP_BYTES) and a
+// task-ledger roll-up every third epoch (ARK_PROJECTION_RESET_EPOCHS); an
+// explicit 0 disables either (applyAssistantProjectionDefaults). 042D A/B
+// options stay off unless set: ARK_RESULT_HANDLE_BYTES, ARK_PROMPT_CACHE_KEY=role,
+// ARK_DEFER_SPECIALIST_TOOLS=0 and ARK_ANTHROPIC_TOOL_ADDITIONS=1. 083D CLI routes:
+// the Claude Code compaction restart (ARK_CLI_COMPACTION_RESEED=0 turns it off)
+// and the opt-in lower session-start threshold ARK_CLI_SESSION_PROJECTION_BYTES.
+// The single assistant's conversation carries its projection epochs and task
+// ledger across runs (g_assistantProjectionState); a run starts it clean when
+// g_conversation was replaced, cleared or edited. Team roles own one state each.
+static const std::shared_ptr<AssistantProjectionState> g_assistantProjectionState=makeAssistantProjectionState();
 static void applyAgentRequestOptions(AssistantConfig& config){
     auto bytes=[](const char* name,std::size_t lowest,std::size_t highest)->std::size_t{const char* value=std::getenv(name);if(!value||!*value)return 0;char* end=nullptr;const auto parsed=std::strtoull(value,&end,10);if(!end||*end||parsed==0)return 0;return std::clamp<std::size_t>((std::size_t)parsed,lowest,highest);};
     auto equals=[](const char* name,const char* expected){const char* value=std::getenv(name);return value&&std::string(value)==expected;};
-    config.resultHandleBytes=bytes("ARK_RESULT_HANDLE_BYTES",4096,1024*1024);config.projectionStepBytes=bytes("ARK_PROJECTION_STEP_BYTES",16*1024,4*1024*1024);
+    config.resultHandleBytes=bytes("ARK_RESULT_HANDLE_BYTES",4096,1024*1024);
+    applyAssistantProjectionDefaults(config,[](const char* name){return std::getenv(name);});
     config.stablePromptCacheKey=equals("ARK_PROMPT_CACHE_KEY","role");if(equals("ARK_DEFER_SPECIALIST_TOOLS","0"))config.deferSpecialistTools=false;
     config.anthropicToolAdditions=equals("ARK_ANTHROPIC_TOOL_ADDITIONS","1");
 }
@@ -3371,7 +3381,7 @@ static void sendAssistant(const std::string& explicitPrompt="",const AssistantTr
     V input=g_conversation;if(input.t!=V::Arr)input=V::makeArr();input.arr.push_back(user);
     if(continuing){V context=V::makeObj();context.set("role",V::makeStr("developer"));context.set("content",V::makeStr("Continue the retained unfinished task at the current revision. The goal remains: "+g_singleGoal+". Resume means continue work, not summarize it. Preserve unfinished requirements and the current BOM task boundary; inspect current evidence before writing."));input.arr.push_back(context);}
     if(queuedMessage||(explicitPrompt.empty()&&!g_pendingAssistantImages.empty())){auto preflight=g_assistantConfig;if(!transport)preflight.onboardingPack=agentAuthoringOnboardingPack();assistantRequest(preflight,input,AgentSession::tools());}
-    if(!queuedMessage){if(!continuing)g_singleGoal=visiblePrompt;g_pendingObjectTarget.reset();}if(!queuedMessage)g_chatLog.push_back({"You",visiblePrompt});g_chatScroll=0;g_assistantReasoningRun.clear();g_assistantRunStarted=true;++g_chatReasoningSerial;g_chatBusy=true;g_assistantResponseFinished=g_assistantResponseError=false;g_assistantFeedbackPending=0;g_assistantStatus="Working...";g_assistantUsageRun={};g_assistantPerformanceRun={};g_assistantUsageRunCounted=false;g_assistantReceiptId=newUsageReceiptId();g_assistantReceiptModel=g_assistantConfig.model;g_currentUsageReceipt.reset();g_pendingUsageReceipt.reset();g_assistantCancel=std::make_shared<std::atomic_bool>(false);auto cancel=g_assistantCancel;auto config=g_assistantConfig;if(!transport)config.onboardingPack=agentInteractiveOnboardingPack();config.memoryPrefetch=!transport;config.deferSpecialistTools=!transport;applyAgentRequestOptions(config);auto schema=compactAuthoringPreviewTools(AgentSession::tools());if(g_chatInput&&!queuedMessage)SetWindowTextW(g_chatInput,L"");
+    if(!queuedMessage){if(!continuing)g_singleGoal=visiblePrompt;g_pendingObjectTarget.reset();}if(!queuedMessage)g_chatLog.push_back({"You",visiblePrompt});g_chatScroll=0;g_assistantReasoningRun.clear();g_assistantRunStarted=true;++g_chatReasoningSerial;g_chatBusy=true;g_assistantResponseFinished=g_assistantResponseError=false;g_assistantFeedbackPending=0;g_assistantStatus="Working...";g_assistantUsageRun={};g_assistantPerformanceRun={};g_assistantUsageRunCounted=false;g_assistantReceiptId=newUsageReceiptId();g_assistantReceiptModel=g_assistantConfig.model;g_currentUsageReceipt.reset();g_pendingUsageReceipt.reset();g_assistantCancel=std::make_shared<std::atomic_bool>(false);auto cancel=g_assistantCancel;auto config=g_assistantConfig;if(!transport)config.onboardingPack=agentInteractiveOnboardingPack();config.memoryPrefetch=!transport;config.deferSpecialistTools=!transport;applyAgentRequestOptions(config);config.projectionState=g_assistantProjectionState;auto schema=compactAuthoringPreviewTools(AgentSession::tools());if(g_chatInput&&!queuedMessage)SetWindowTextW(g_chatInput,L"");
     auto epoch=g_documentEpoch;auto revision=std::make_shared<std::atomic<u64>>(g_session.revision);
     auto steering=std::make_shared<AssistantSteering>(config,schema,input);g_assistantSteering=steering;g_assistantSteeringEpoch=epoch;g_assistantSteeringTransport=transport;
     g_assistantWorker=std::thread([config,input,schema,cancel,transport,epoch,revision,steering,runId=newUsageReceiptId()]{

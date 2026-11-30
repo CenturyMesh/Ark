@@ -4,6 +4,7 @@
 #include "ark/agent.hpp"
 #include "ark/agent_activity.hpp"
 #include "ark/io.hpp"
+#include "ark/onboarding.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -57,7 +58,7 @@ public:
             if(s->mode=="login"){finish(*s,"success",true,"Not logged in - Please run /login");return;}
             if(s->mode=="can-use-tool"){auto r=json(R"({"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"dir"}})");s->incoming.push_back(controlRequest(*s,r));}
             s->incoming.push_back(json(R"({"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}})"));
-            call(*s,"doc_info",V::makeObj(),"toolu_1");}
+            if(s->mode=="onboard-083d")call(*s,"agent_onboard",json(R"({"topic":"containers","detail":"guide"})"),"toolu_1");else call(*s,"doc_info",V::makeObj(),"toolu_1");}
     }
     std::optional<V> receive(std::chrono::milliseconds wait)override{if(s->incoming.empty()){std::this_thread::sleep_for(wait);return {};}auto v=s->incoming.front();s->incoming.pop_front();return v;}
 };
@@ -65,6 +66,18 @@ V tools(){return json(R"([{"name":"doc_info","description":"Read document identi
 AssistantConfig config(std::shared_ptr<State> state){auto c=assistantProviderPreset("claude-code");c.timeoutSeconds=2;c.acpChannelFactory=[state]{return std::make_unique<Script>(state);};return c;}
 V receipt(double revision,std::size_t padding=0){V data=V::makeObj();data.set("revision",V::makeNum(revision));if(padding)data.set("padding",V::makeStr(std::string(padding,'p')));auto r=V::makeObj(),content=V::makeArr(),item=V::makeObj();item.set("type",V::makeStr("text"));item.set("text",V::makeStr(data.dump()));content.arr.push_back(item);r.set("content",content);r.set("structuredContent",data);r.set("isError",V::makeBool(false));return r;}
 bool contains(const V& conversation,const char* prefix){for(const auto& row:conversation.arr)if(field(row,"content").rfind(prefix,0)==0)return true;return false;}
+// 083D: with a preloaded pack, the CLI receives an on-demand guide as a delta
+// whose MCP text mirrors structuredContent; without a pack it stays complete.
+void onboardingDelta083d(){
+    for(bool preloaded:{true,false}){auto state=std::make_shared<State>();state->mode="onboard-083d";auto c=config(state);if(preloaded)c.onboardingPack=agentAuthoringOnboardingPack();
+        AgentSession session;auto catalog=tools();for(const auto& tool:AgentSession::tools().arr)if(field(tool,"name")=="agent_onboard")catalog.arr.push_back(tool);
+        auto run=runAssistant(c,V::makeStr("Load the containers guide"),catalog,[&](const std::string& name,const V& args){return name=="agent_onboard"?session.call(name,args):receipt(8);});
+        check(!state->toolResults.empty(),"Claude Code fixture did not receive the guide result");const auto& sent=state->toolResults.front();const auto* data=sent.find("structuredContent");
+        check(data&&field(*data,"topic")=="containers"&&field(*data,"product")=="ARK"&&!field(*data,"version").empty(),"CLI guide receipt lost its identity");
+        check((data->find("shared_sections_omitted")!=nullptr)==preloaded&&(data->find("workflow")==nullptr)==preloaded,"CLI guide delta presence does not follow the preloaded pack");
+        check(field(sent.find("content")->arr[0],"text")==data->dump(),"CLI MCP text does not mirror structuredContent");
+        check((run.conversation.dump().find("shared_sections_omitted")!=std::string::npos)==preloaded,"Retained Claude Code receipt differs from the CLI receipt");}
+}
 void presetAndValidation(){
     auto c=assistantProviderPreset("claude-code");check(c.protocol==AssistantProtocol::ClaudeCode&&c.authMode==AssistantAuthMode::CliAccount&&c.endpoint=="claude"&&c.apiKeyEnv.empty()&&c.imageInputSupported,"Claude Code preset must be the CLI-account route with image input");
     check(assistantProtocolName(AssistantProtocol::ClaudeCode)=="claude-code"&&assistantProtocolFromName("claude-code")==AssistantProtocol::ClaudeCode,"Protocol name must round-trip for saved settings");
@@ -219,7 +232,7 @@ int main(int argc,char** argv){
         }catch(const std::exception&){report.set("completed",V::makeBool(false));}
         report.set("synthetic_reads",V::makeNum(calls));report.set("real_document_access",V::makeBool(false));report.set("provider_text_retained",V::makeBool(false));std::cout<<report.dump()<<'\n';return 0;
     }
-    try{claude_result_071d::checks();claude_compaction_071d::checks();claude_feedback_076a::checks();presetAndValidation();arguments();single();thinking();rejections();negotiation();permissionAndSteering();cancellationAndResume();imageInput();
+    try{claude_result_071d::checks();claude_compaction_071d::checks();claude_feedback_076a::checks();presetAndValidation();arguments();single();thinking();rejections();negotiation();permissionAndSteering();cancellationAndResume();imageInput();onboardingDelta083d();
 #ifdef _WIN32
         nativeProcess();
 #endif

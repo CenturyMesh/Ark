@@ -116,6 +116,11 @@ ARK starts the CLI with these arguments:
   [AGENT_ACTIVITY.md](AGENT_ACTIVITY.md).
 - **Steering.** User steering sends an `interrupt` and then a new turn. A tool
   call that belongs to the interrupted turn is refused by the host.
+- **Context (083D).** Above the projection threshold, the first prompt carries
+  a host-built task ledger for older tool exchanges. After an automatic
+  `compact_boundary`, Studio restarts the CLI session from ARK's own
+  projection of the host history. `ARK_CLI_COMPACTION_RESEED=0` turns the
+  restart off. See [CONTEXT_EPOCHS_083D.md](CONTEXT_EPOCHS_083D.md#routes).
 - **Cancellation.** Cancellation terminates the process. Completed commits
   remain. ARK records `ARK_ACP_INSPECT_REQUIRED`, so the next run must read
   `doc_info` before writing again.

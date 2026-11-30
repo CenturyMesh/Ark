@@ -160,6 +160,9 @@ Static onboarding packs come from the existing C++ topic definitions, with
 live document state and numeric example revisions removed. They are cached
 locally by topic set and inserted once per retained conversation. This avoids
 requesting the same guide for each part without caching document authority.
+From 083D a pack gives each shared section once, and an in-app on-demand guide
+omits the sections its role's pack already holds; see
+[ONBOARDING_DELTA_083D.md](ONBOARDING_DELTA_083D.md).
 
 Manufacturing intent distinguishes sheet fabrication, machining, purchased
 parts, additive manufacturing and injection molding. Inspection identifies
