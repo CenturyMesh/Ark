@@ -37,6 +37,10 @@ arkjson::Value nativeKernelInfo();
 // Opt the calling process out of Windows EcoQoS execution-speed throttling
 // (native workers are opted out when started). No effect elsewhere.
 void disableProcessPowerThrottling();
+// 084A: measures and pins the native producer files now, exactly as the first
+// cacheable native request would, so that work can overlap document reading.
+// Never throws; requests still verify the producer identity themselves.
+void prepareNativeProducerIdentity084A() noexcept;
 // Thread-local request allowance; returns previous value (0 inherits host setting).
 int setNativeThreadBudget(int threads);
 // 046B: thread-local control of native requests made by this thread. A true

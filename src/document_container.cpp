@@ -1,6 +1,7 @@
 #include "ark/document_container.hpp"
 #include "ark/derived_pack.hpp"
 #include "ark/iteration_history.hpp"
+#include "ark/open_profile_084a.hpp"
 #include "sqlite3.h"
 #include "zstd.h"
 #include <algorithm>
@@ -352,11 +353,13 @@ bool loadDocumentContainer(const char* path,V& root,std::string* error,DocumentD
     try{
         if(!path||!*path)throw std::runtime_error("Empty document path");
         if(!documentContainerFile(path))throw std::runtime_error("Not an ARK binary container");
+        OpenPhase084A openSchemaPhase("container.open_schema");
         auto source=filePath(path);physicalSize(source);DocumentReadBudget072 budget(readMemoryBudget);budget.charge(4096);
         // Read/write permits SQLite to recover a hot rollback journal after an
         // interrupted process. Read-only files remain readable without recovery.
         std::unique_ptr<Db> connection;try{connection=std::make_unique<Db>(source,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX,&budget);}catch(...){connection=std::make_unique<Db>(source,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,&budget);}
-        Db& db=*connection;db.exec("PRAGMA query_only=ON");db.exec("BEGIN");const int version=schema(db);
+        Db& db=*connection;db.exec("PRAGMA query_only=ON");db.exec("BEGIN");const int version=schema(db);openSchemaPhase.stop();
+        OpenPhase084A payloadPhase("container.payload_read_hash");
         Statement meta(db,"SELECT logical_bytes,root_hash,generation FROM ark_meta WHERE singleton=1");if(!meta.row())throw std::runtime_error("Missing ARK document metadata");auto logical=meta.integer(0);auto rootHash=meta.text(1,64);auto generation=meta.integer(2);if(logical<0||(uint64_t)logical>std::numeric_limits<size_t>::max()||!digest(rootHash)||generation<1||meta.row())throw std::runtime_error("Invalid ARK document metadata");
         // Query lengths before asking SQLite to materialize a potentially large
         // external BLOB. Reserve host/hash/SQLite working copies before fetch.
@@ -376,10 +379,13 @@ bool loadDocumentContainer(const char* path,V& root,std::string* error,DocumentD
             if(!slot.row())throw std::runtime_error("Missing ARK slot");auto name=slot.text(0,documentCheckedProduct072((size_t)pathLength,2),true),hash=slot.text(1,64,true);if(!digest(hash)||!payloads.count(hash)||!slots.emplace(std::move(name),std::move(hash)).second)throw std::runtime_error("Invalid ARK slot reference");
         }
         if(slot.row())throw std::runtime_error("ARK slot census changed");
+        payloadPhase.stop();OpenPhase084A assemblePhase("container.assemble");
         auto manifestSlot=slots.find("/");if(manifestSlot==slots.end())throw std::runtime_error("Missing ARK document manifest");auto manifestPayload=payloads.find(manifestSlot->second);if(manifestPayload==payloads.end()||manifestPayload->second.kind!=0)throw std::runtime_error("Missing typed ARK manifest");budget.charge(2*(sizeof(std::string)+64+4*sizeof(void*)));std::set<std::string> usedSlots{"/"},usedPayloads{manifestPayload->first};V manifest=decode(manifestPayload->second.bytes,nullptr,nullptr,&budget);V candidate=assemble(manifest,slots,payloads,usedSlots,usedPayloads,budget,0);
         if(candidate.t!=V::Obj||usedSlots.size()!=slots.size()||usedPayloads.size()!=payloads.size())throw std::runtime_error("Unreferenced ARK container data");
+        assemblePhase.stop();OpenPhase084A rootPhase("container.root_size_checksum");
         if(jsonSize(candidate)!=(size_t)logical)throw std::runtime_error("ARK document logical size mismatch");
         auto encoded=encode(candidate,nullptr,&budget);budget.charge(encoded.size());if(containerDigest(encoded)!=rootHash)throw std::runtime_error("ARK document root checksum mismatch");
+        rootPhase.stop();OpenPhase084A derivedPhase("container.derived_read_decode");
         DocumentDerivedPayloads restored;std::string discarded;DocumentContainerReadStats read;
         if(version>=2)try{
             // Rows are either per-entry results (before 051A) or the chunks of one pack.
@@ -405,8 +411,10 @@ bool loadDocumentContainer(const char* path,V& root,std::string* error,DocumentD
                 // and codec workspace. This is optional: pressure discards the
                 // cache, never the strictly validated authoring above.
                 budget.charge(1024*1024);budget.charge(documentCheckedProduct072((size_t)frameBytes,6));
+                OpenPhase084A unpackPhase("container.derived_decode.sub_zstd_manifest");
                 DerivedPackReport unpacked;restored=decodeDerivedPack(pack,&unpacked);
                 if(derivedPackManifest(restored,restored.size())!=manifest)throw std::runtime_error("ARK derived pack manifest mismatch");
+                unpackPhase.stop();
                 read.derivedEncoding="zstd_pack";read.derivedStoredBytes=pack.size();read.derivedDecodedBytes=unpacked.decodedBytes;
             }else if(!restored.empty()){read.derivedEncoding="entries";read.derivedStoredBytes=read.derivedDecodedBytes=totalDerived;}
         }catch(const std::exception& failure){restored.clear();discarded=failure.what();read=DocumentContainerReadStats{};}

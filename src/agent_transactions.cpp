@@ -1,4 +1,5 @@
 #include "ark/evaluation_diagnostics_074b.hpp"
+#include "ark/open_profile_084a.hpp"
 #include "ark/design_containers.hpp"
 #include "ark/agent.hpp"
 #include "ark/candidate_retention_072a.hpp"
@@ -147,7 +148,7 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
     const bool clientAudit=auditable&&actorKind=="client";
     const bool recording=!suppressFailures_&&callDepth_==0&&(tool=="doc_apply"||tool=="doc_preview");
     const auto rejectedRevision=revision;const std::string rejectedBaseline=recording?documentToJson(document):std::string();
-    auto finish=[&](V response){trimPrepared();if(revision!=activityBefore&&response.find("isError")&&!response.find("isError")->b){trimPrepared();if(tool=="doc_load"||tool=="doc_new")resetBomReview();else if(audit)markBomAuthored();}if(recording)response=captureFailure(tool,args,args,rejectedBaseline,rejectedRevision,std::move(response));if(audit||(clientAudit&&(revision!=activityBefore||agentActivityFailed(tool,response))))response=recordAgentActivity(document,tool,args,*actor,std::move(response),activityBefore,revision,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-activityStarted).count());if(audit&&!suppressHistory_)captureProjectMemoryEpisode(*this,tool,args,response);return response;};
+    auto finish=[&](V response){OpenPhase084A finishPhase("session.transaction_finish");trimPrepared();if(revision!=activityBefore&&response.find("isError")&&!response.find("isError")->b){trimPrepared();if(tool=="doc_load"||tool=="doc_new")resetBomReview();else if(audit)markBomAuthored();}if(recording)response=captureFailure(tool,args,args,rejectedBaseline,rejectedRevision,std::move(response));if(audit||(clientAudit&&(revision!=activityBefore||agentActivityFailed(tool,response))))response=recordAgentActivity(document,tool,args,*actor,std::move(response),activityBefore,revision,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-activityStarted).count());if(audit&&!suppressHistory_)captureProjectMemoryEpisode(*this,tool,args,response);return response;};
     V clean=args;if(clean.t==V::Obj)clean.obj.erase(std::remove_if(clean.obj.begin(),clean.obj.end(),[&](const auto& field){return (field.first=="actor"&&tool!="tool_feedback")||field.first=="motivation";}),clean.obj.end());
     const bool mutating=tool=="doc_apply"||tool=="doc_new"||tool=="doc_load"||tool=="doc_undo"||tool=="doc_redo"||tool=="iteration_restore"||tool=="import_step"||tool=="import_sheet_step"||tool=="import_mesh"||tool=="import_cad"||(tool=="design_containers"&&args.find("action")&&args.find("action")->asStr()=="merge"&&!(args.find("preview")&&args.find("preview")->t==V::Bool&&args.find("preview")->b))||(tool=="image_asset"&&args.find("action")&&args.find("action")->asStr()=="import")||tool=="usage_record"||tool=="library_insert";
     struct Depth {size_t& value;Depth(size_t& n):value(n){++value;}~Depth(){--value;}} depth(callDepth_);
@@ -163,7 +164,9 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
     const auto* preparedId=args.find("candidate_id");
     const bool metadataPrepared=preparedId&&preparedId->t==V::Str&&std::any_of(prepared_.begin(),prepared_.end(),[&](const Prepared& p){return p.id==preparedId->str&&p.metadataOnly;});
     const bool lightweight=tool=="doc_apply"&&!args.find("checks")&&(metadataOnlyApply(document,clean)||metadataPrepared);
+    OpenPhase084A beforePhase("session.transaction_before_copy");
     Document before=lightweight?document.authoringCopy():document;const auto oldRevision=revision;auto oldUndo=undo_,oldRedo=redo_;auto oldPrepared=prepared_;bool rolledBack=false;
+    beforePhase.stop();
     auto rollback=[&](){if(rolledBack)return;rolledBack=true;if(lightweight){document.assembly=std::move(before.assembly);document.schematics=std::move(before.schematics);document.manufacturingPlans=std::move(before.manufacturingPlans);document.features=std::move(before.features);document.materials=std::move(before.materials);document.imageAssets=std::move(before.imageAssets);document.stamps=std::move(before.stamps);document.bomDocumentId=std::move(before.bomDocumentId);document.iterationHistory=std::move(before.iterationHistory);document.usage=std::move(before.usage);}else document=std::move(before);revision=oldRevision;undo_=std::move(oldUndo);redo_=std::move(oldRedo);prepared_=std::move(oldPrepared);cache_.clear();cacheRevision_=~u64(0);motionRevision_=~u64(0);};
     auto envelope=[](V value,bool error){V response=V::makeObj(),content=V::makeArr(),item=V::makeObj();item.set("type",V::makeStr("text"));item.set("text",V::makeStr(value.dump()));content.arr.push_back(item);response.set("content",content);response.set("structuredContent",value);response.set("isError",V::makeBool(error));return response;};
     try{
@@ -176,10 +179,14 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
         // Opening/New are project boundaries. They never copy another project's
         // geometry into the loaded/new document's persistent journal.
         const bool boundary=tool=="doc_new"||tool=="doc_load"||((tool=="doc_undo"||tool=="doc_redo")&&before.iterationHistory.t==V::Null&&document.iterationHistory.t==V::Obj);
+        OpenPhase084A comparePhase("session.transaction_authoring_compare");
         const bool changed=iterationAuthoring(before).dump()!=iterationAuthoring(document).dump();
+        comparePhase.stop();
         if(!boundary&&(changed||!target.empty()))iterationAppend(document,before,tool,args,target);
         if(!boundary&&(changed||!target.empty())&&document.iterationHistory.t==V::Obj){std::string error;if(!iterationValidate(document,document.iterationHistory,error))throw std::runtime_error(error);}
+        OpenPhase084A persistencePhase("session.transaction_persistence_size");
         const size_t persistedBytes=documentPersistenceSize(document);
+        persistencePhase.stop();
         if(document.iterationHistory.t==V::Obj&&!boundary&&(changed||!target.empty())){V receipt=*response.find("structuredContent");receipt.set("iteration_id",*document.iterationHistory.find("head_id"));receipt.set("head_id",*document.iterationHistory.find("head_id"));iterationReceipt045A(receipt,document.iterationHistory,tool,clean,persistedBytes);response=envelope(receipt,false);}
         return finish(std::move(response));
     }catch(const std::exception& exception){rollback();V error=V::makeObj();error.set("error",V::makeStr(exception.what()));error.set("error_code",V::makeStr(std::string(exception.what()).find("DOCUMENT_READ_RESOURCE_PRESSURE")!=std::string::npos?"DOCUMENT_READ_RESOURCE_PRESSURE":"HISTORY_FAILED"));error.set("tool",V::makeStr(tool));error.set("revision",V::makeNum((double)revision));error.set("document_unchanged",V::makeBool(true));

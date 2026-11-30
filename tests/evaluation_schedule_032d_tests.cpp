@@ -35,9 +35,13 @@ void healthy(const Document& d){check(d.evalBodies.size()==d.features.size(),"Ev
 void nativePoolCancellation(){
     Setting cpu("ARK_CPU_THREADS","2"),workers("ARK_FEATURE_THREADS","2"),native("ARK_NATIVE_THREADS","1"),cache("ARK_NATIVE_RESULT_CACHE","0");
     Document document;for(int i=0;i<4;++i){Feature feature;feature.type=FeatureType::NativeSolid;feature.name="Cancellation probe "+std::to_string(i);feature.nativeSpec=arkjson::Value::makeObj();feature.nativeSpec.set("op",arkjson::Value::makeStr("box"));feature.p={{"width",std::to_string(11+i)},{"depth","17"},{"height","23"}};document.addFeature(feature);}
-    // Named resources require the owner context regardless of completion timing
-    // in the independent box frontier. Exercise both legitimate dispatch paths.
-    NamedSketch sketch;sketch.name="Cancellation owner profile";std::string sketchError;check(sketchFromJson(R"({"plane":"XY","entities":[{"kind":"circle","name":"rim","dof":[0,0,4]}]})",sketch.sk,&sketchError),sketchError.c_str());document.sketches.push_back(std::move(sketch));
+    // Named resources that are not proven static require the owner context
+    // regardless of completion timing in the independent box frontier. Exercise
+    // both legitimate dispatch paths. Since 084A a saved-sketch extrusion whose
+    // datum chain has no support may run on the pool, so this profile lies on a
+    // supported (offset_plane) datum, which keeps the ordered owner barrier.
+    DatumPlane datum;datum.name="Cancellation owner datum";check(arkjson::parse(R"({"kind":"offset_plane","plane":"XY","offset":0})",datum.support),"datum support JSON");document.planes.push_back(std::move(datum));
+    NamedSketch sketch;sketch.name="Cancellation owner profile";std::string sketchError;check(sketchFromJson(R"({"plane":"Cancellation owner datum","entities":[{"kind":"circle","name":"rim","dof":[0,0,4]}]})",sketch.sk,&sketchError),sketchError.c_str());document.sketches.push_back(std::move(sketch));
     Feature extrusion;extrusion.type=FeatureType::NativeSolid;extrusion.name="Cancellation owner extrusion";extrusion.nativeSpec=arkjson::Value::makeObj();extrusion.nativeSpec.set("op",arkjson::Value::makeStr("extrude"));extrusion.p={{"sketch","Cancellation owner profile"},{"depth","5"}};document.addFeature(extrusion);
     const auto owner=std::this_thread::get_id();std::mutex mutex;std::map<std::thread::id,unsigned> polls;std::map<std::thread::id,std::pair<unsigned,unsigned>> phases;bool wrongLimit=false;unsigned dispatchedCancellations=0,ownerCancellations=0,workerCancellations=0;
     const auto original=documentToJson(document);check(!nativeRequestExecuting(),"native execution phase leaked into the owner before dispatch");

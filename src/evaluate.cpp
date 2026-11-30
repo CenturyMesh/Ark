@@ -478,6 +478,42 @@ struct ScopedExtrusionSources073B {
     std::set<std::string> named;
 };
 
+// 084A: a native extrusion of one saved sketch reads, through
+// solidFeatureRequest/regionProfileFromSketch, only that solved sketch, the
+// datum chain of its plane and the parameter values. Those are fixed before
+// the history pass when the closure contains no feature, occurrence,
+// projection or geometry-supported datum: unprojected sketches are solved once
+// before the first feature, and datums without support are pure parameter
+// frames. Such an extrusion has no input body. It may therefore run on a pool
+// snapshot that carries exact copies of that closure. Every other named
+// consumer keeps the ordered owner barrier. Publication order is unchanged.
+static bool staticSketchExtrusion084A(const Document& document,const Feature& feature,const AuthoringSources& sources){
+    using V=arkjson::Value;
+    if(document.historyTip||!document.assemblyLoadSelection.isNull())return false;
+    if(feature.type!=FeatureType::NativeSolid||feature.suppressed||!feature.inputs.empty())return false;
+    auto operation=feature.get("op");if(operation.empty())if(const auto* op=feature.nativeSpec.find("op");op&&op->t==V::Str)operation=op->str;
+    if(operation!="extrude")return false;
+    // The exact combined-Boolean path reads preceding bodies and occurrences.
+    for(const char* key:{"instances","boolean_mode","result_mode","source_face","limit_face","profile"})if(feature.nativeSpec.find(key))return false;
+    const auto sketchName=feature.get("sketch");
+    if(sketchName.empty()||!sources.features.empty()||sources.occurrences||!sources.visiting.empty())return false;
+    size_t sketchKeys=0;
+    for(const auto& key:sources.done){
+        if(key.rfind("sketch:",0)==0){if(key.substr(7)!=sketchName)return false;++sketchKeys;continue;}
+        if(key.rfind("datum:",0)!=0)return false;
+        const auto name=key.substr(6);size_t found=0;
+        for(const auto& plane:document.planes)if(plane.name==name){++found;if(!plane.support.isNull())return false;}
+        if(found!=1)return false;
+    }
+    if(sketchKeys!=1)return false;
+    size_t found=0;
+    for(const auto& sketch:document.sketches)if(sketch.name==sketchName){
+        ++found;if(!sketch.error.empty())return false;
+        for(const auto& entity:sketch.sk.ents)if(entity.kind==SketchEnt::Project)return false;
+    }
+    return found==1;
+}
+
 std::unordered_set<u64> assemblyFeatureDependencies(const Document& document,const Feature& feature){
     AuthoringSources sources(document);sources.collect(feature);return {sources.features.begin(),sources.features.end()};
 }
@@ -628,6 +664,9 @@ const std::vector<FeatureResult>& Document::recompute() {
     std::vector<std::string> authoringDependencyErrors(features.size());
     std::vector<bool> placementSensitive(features.size(),true);
     std::vector<ScopedExtrusionSources073B> scopedSources(features.size());
+    // 084A: pool-eligible saved-sketch extrusions and the exact named closure
+    // their worker snapshot copies. Their cache keys are unchanged.
+    std::vector<bool> staticExtrusions(features.size(),false);std::vector<std::set<std::string>> staticClosures(features.size());
     for(size_t i=0;i<features.size();++i){
         if(activeFeatures[i]&&!features[i].suppressed)try{
             AuthoringSources sources(*this);sources.collect(features[i]);if(sources.named)explicitInputs[i]=false;
@@ -639,6 +678,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             if(features[i].type==FeatureType::NativeSolid&&!sources.occurrences&&!instanceProjection&&!geometricSupports)placementSensitive[i]=false;
             for(u64 source:sources.features)if(std::find(features[i].inputs.begin(),features[i].inputs.end(),source)==features[i].inputs.end())explicitInputs[i]=false;
             for(u64 source:sources.features){const auto found=indices.find(source);if(found==indices.end()||found->second>=i)throw std::runtime_error("Forward or cyclic associative feature dependency: "+features[i].name+" -> "+std::to_string(source));}
+            if(!explicitInputs[i]&&staticSketchExtrusion084A(*this,features[i],sources)){staticExtrusions[i]=true;staticClosures[i]=sources.done;}
             if(scopedProducerDependencies074B(features[i])){
                 bool audited=!sources.occurrences||addSimpleAssemblyPoseSources073B(*this,sources);
                 // A future endpoint with an origin-only mate can be legitimate;
@@ -647,11 +687,14 @@ const std::vector<FeatureResult>& Document::recompute() {
                 if(audited)for(u64 source:sources.features){const auto found=indices.find(source);if(found==indices.end()||found->second>=i){audited=false;break;}}
                 if(audited){auto& scope=scopedSources[i];scope.audited=true;scope.occurrences=sources.occurrences;scope.features=std::move(sources.features);scope.named=std::move(sources.done);}
             }
-        }catch(const std::exception& error){authoringDependencyErrors[i]=error.what();explicitInputs[i]=false;}
+        }catch(const std::exception& error){authoringDependencyErrors[i]=error.what();explicitInputs[i]=false;staticExtrusions[i]=false;staticClosures[i].clear();}
         for(u64 input:features[i].inputs){auto found=indices.find(input);if(found==indices.end()||found->second>=i){explicitInputs[i]=false;continue;}dependencies[i].push_back(found->second);}
-        if(!explicitInputs[i]){dependencies[i].clear();for(size_t j=0;j<i;++j)dependencies[i].push_back(j);}
+        // A static extrusion has no input body and no history-order read.
+        if(!explicitInputs[i]&&!staticExtrusions[i]){dependencies[i].clear();for(size_t j=0;j<i;++j)dependencies[i].push_back(j);}
         dependencyEdges+=dependencies[i].size();
     }
+    auto poolEligible=[&](size_t i){return explicitInputs[i]||staticExtrusions[i];};
+    schedulerDiagnostics070A.staticSketchExtrusions084A=std::count(staticExtrusions.begin(),staticExtrusions.end(),true);
     std::vector<EvaluationFingerprints> plannedFingerprints(features.size());
     std::vector<std::vector<std::string>> plannedReasons(features.size());
     auto keyFor=[&](size_t index){
@@ -697,7 +740,7 @@ const std::vector<FeatureResult>& Document::recompute() {
         const auto previous=evaluationCache.find(features[i].id);
         if(!activeFeatures[i]||features[i].suppressed||(previous!=evaluationCache.end()&&previous->second.key==plannedKeys[i]))continue;
         if(!authoringDependencyErrors[i].empty()||!featureParameterError(features[i],env).empty())continue;
-        dirtyGeometry[i]=true;if(explicitInputs[i])++eligible;
+        dirtyGeometry[i]=true;if(poolEligible(i))++eligible;
         for(size_t dependency:dependencies[i])if(dirtyGeometry[dependency])dirtyLevel[i]=std::max(dirtyLevel[i],dirtyLevel[dependency]+1);
         if(levelWidths.size()<=dirtyLevel[i])levelWidths.resize(dirtyLevel[i]+1);
         parallelWidth=std::max(parallelWidth,++levelWidths[dirtyLevel[i]]);
@@ -729,6 +772,8 @@ const std::vector<FeatureResult>& Document::recompute() {
             std::set<size_t> ancestors;std::function<void(size_t)> include=[&](size_t index){if(!ancestors.insert(index).second)return;for(u64 id:features[index].inputs){const auto source=indices.find(id);if(source!=indices.end())include(source->second);}};include(i);
             bytes+=materialBytes;for(size_t index:ancestors)bytes+=sizeof(Feature)+2*valueMemory(authored.find("features")->arr[index]);
         }
+        // 084A: copied solved sketch and datum rows of a static extrusion.
+        if(staticExtrusions[i])for(const auto& kind:std::initializer_list<std::pair<const char*,const char*>>{{"sketches","sketch:"},{"planes","datum:"}})if(const auto* rows=authored.find(kind.first))for(const auto& row:rows->arr){const auto* name=row.find("name");if(name&&name->t==arkjson::Value::Str&&staticClosures[i].count(std::string(kind.second)+name->str))bytes+=(kind.first[0]=='s'?sizeof(NamedSketch):sizeof(DatumPlane))+2*valueMemory(row);}
         snapshotBytes[i]=bytes;return bytes;
     };
     const size_t payloadBudget=static_cast<size_t>(std::min<std::uint64_t>(resourcePolicy.payloadLimitBytes,std::numeric_limits<size_t>::max()));
@@ -746,7 +791,7 @@ const std::vector<FeatureResult>& Document::recompute() {
         availableInputs[i]=activeFeatures[i]&&!features[i].suppressed&&authoringDependencyErrors[i].empty()&&cached!=evaluationCache.end()&&cached->second.key==plannedKeys[i];
     }
     if(featureWorkers>=2&&parameterError.empty())for(size_t i=0;i<features.size();++i){
-        if(!activeFeatures[i]||features[i].suppressed||!explicitInputs[i]||availableInputs[i]||!authoringDependencyErrors[i].empty()||!featureParameterError(features[i],env).empty())continue;
+        if(!activeFeatures[i]||features[i].suppressed||!poolEligible(i)||availableInputs[i]||!authoringDependencyErrors[i].empty()||!featureParameterError(features[i],env).empty())continue;
         ++schedulerDiagnostics070A.dirtyCandidates;
         for(size_t dependency:dependencies[i])if(!availableInputs[dependency]){++missingInputs[i];waitingConsumers[dependency].push_back(i);}
         if(!missingInputs[i])readyWorkers.insert(i);
@@ -768,10 +813,13 @@ const std::vector<FeatureResult>& Document::recompute() {
             schedulerDiagnostics070A.peakAdmittedPayloadBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.peakAdmittedPayloadBytes,outstandingBytes);
             it=runningJobs.erase(it);
             if(completed[i]->result.ok&&(!body.faces.empty()||body.baked))releaseInput(i);
-            // Finished outputs keep their slot and charge until publication.
-            // Otherwise looking beyond owner-only rows could accumulate a
-            // document-sized queue of completed, unpublished geometry.
+            // Finished outputs keep their measured charge until publication.
+            // 084A: they no longer keep a running worker slot. The snapshot
+            // admission allowance (outstandingBytes against the live payload
+            // limit) is what bounds a queue of completed, unpublished geometry;
+            // previously the slot also capped look-ahead at featureWorkers rows.
         }
+        schedulerDiagnostics070A.peakUnpublishedResults084A=std::max(schedulerDiagnostics070A.peakUnpublishedResults084A,outstanding-runningJobs.size());
     };
     auto inputBody=[&](u64 id)->const Body*{
         ++schedulerDiagnostics070A.inputLookups;
@@ -785,9 +833,10 @@ const std::vector<FeatureResult>& Document::recompute() {
     auto workerReady=[&](size_t i,size_t& bytes,bool& retry){
         ++schedulerDiagnostics070A.readinessChecks;retry=false;
         if(!activeFeatures[i])return false;
-        // Only owned, audited explicit-input jobs cross owner-only rows.
-        // Named sketch/datum/occurrence consumers stay on the owner thread.
-        if(!explicitInputs[i]||jobs[i].valid()||completed[i]||published[i])return false;
+        // Only owned, audited explicit-input jobs and static saved-sketch
+        // extrusions cross owner-only rows. Other named sketch/datum/occurrence
+        // consumers stay on the owner thread.
+        if(!poolEligible(i)||jobs[i].valid()||completed[i]||published[i])return false;
         bool ready=true;for(size_t dependency:dependencies[i])ready&=inputBody(features[dependency].id)!=nullptr;if(!ready)return false;
         for(u64 id:features[i].inputs){
             const Body* body=inputBody(id);if(!body)return false;
@@ -830,6 +879,12 @@ const std::vector<FeatureResult>& Document::recompute() {
                 includeSource(i);snapshot.features.reserve(contextFeatures.size());
                 for(size_t index:contextFeatures)snapshot.features.push_back(features[index]);
                 snapshot.params=params;snapshot.materials=materials;
+                // 084A: exact copies of the solved sketch and its datum chain,
+                // in document order; these rows cannot change during the pass.
+                if(staticExtrusions[i]){
+                    for(const auto& sketch:sketches)if(staticClosures[i].count("sketch:"+sketch.name))snapshot.sketches.push_back(sketch);
+                    for(const auto& plane:planes)if(staticClosures[i].count("datum:"+plane.name))snapshot.planes.push_back(plane);
+                }
             }
             // Mesh evaluation has no Document access: its exact authored mesh,
             // input payloads and captured expression environment are sufficient.
@@ -846,6 +901,7 @@ const std::vector<FeatureResult>& Document::recompute() {
                 activity->leave();value.result.ms=nowMs()-started;return value;
             });
             jobs[i]=task->get_future();ThreadPool::get().submit([task]{(*task)();});++outstanding;++parallelFeatures;jobBytes[i]=bytes;outstandingBytes+=bytes;
+            if(staticExtrusions[i])++schedulerDiagnostics070A.staticSketchExtrusionJobs084A;
             schedulerDiagnostics070A.largestJobSnapshotBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.largestJobSnapshotBytes,snapshotBytes[i]);
             schedulerDiagnostics070A.peakAdmittedPayloadBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.peakAdmittedPayloadBytes,outstandingBytes);
             for(u64 id:features[i].inputs){const auto* body=inputBody(id);schedulerDiagnostics070A.sharedInputBytesReferenced+=body->nativeData.allocatedBytes();if(body->baked)schedulerDiagnostics070A.sharedInputBytesReferenced+=(body->baked->pos.capacity()+body->baked->nrm.capacity())*sizeof(float)+body->baked->idx.capacity()*sizeof(u32);}
@@ -857,10 +913,13 @@ const std::vector<FeatureResult>& Document::recompute() {
     auto schedule=[&](size_t current,bool ownerWaiting){
         if(featureWorkers<2||!parameterError.empty())return;
         harvest();
-        for(auto it=readyWorkers.upper_bound(current);it!=readyWorkers.end()&&outstanding<(ownerWaiting?featureWorkers:featureWorkers-1);){
+        for(auto it=readyWorkers.upper_bound(current);it!=readyWorkers.end()&&runningJobs.size()<(ownerWaiting?featureWorkers:featureWorkers-1);){
             const size_t i=*it++;size_t bytes=0;bool retry=false;
             if(workerReady(i,bytes,retry))dispatch(i,bytes);
             else if(!retry)readyWorkers.erase(i); // owner-only input or oversized snapshot, never silently dropped
+            // 084A: admission is full; earlier rows keep priority and later
+            // ready rows are not rechecked on every poll until memory frees.
+            else break;
         }
     };
     for(auto&f:features){
@@ -883,7 +942,7 @@ const std::vector<FeatureResult>& Document::recompute() {
         // the owner keeps dispatching later ready features whenever a job
         // finishes instead of blocking all scheduling while it evaluates.
         // Publication below still follows document order.
-        if(fr.ok&&!cachedFeature&&featureWorkers>=2&&parameterError.empty()&&!completed[index]&&!jobs[index].valid()&&outstanding<featureWorkers&&(!runningJobs.empty()||readyWorkers.upper_bound(index)!=readyWorkers.end())){size_t bytes=0;bool retry=false;if(workerReady(index,bytes,retry))dispatch(index,bytes);}
+        if(fr.ok&&!cachedFeature&&featureWorkers>=2&&parameterError.empty()&&!completed[index]&&!jobs[index].valid()&&runningJobs.size()<featureWorkers&&(!runningJobs.empty()||readyWorkers.upper_bound(index)!=readyWorkers.end())){size_t bytes=0;bool retry=false;if(workerReady(index,bytes,retry))dispatch(index,bytes);}
         while(fr.ok&&!completed[index]&&jobs[index].valid()&&jobs[index].wait_for(std::chrono::milliseconds(2))!=std::future_status::ready)schedule(index,true);
         Body b;bool measuredByWorker=false;
         try{if(fr.ok){auto cached=evaluationCache.find(f.id);if(cached!=evaluationCache.end()&&cached->second.key==cacheKey){b=*cached->second.body;fr.tris=cached->second.tris;++recomputeReused;}else if(completed[index]){b=std::move(completed[index]->body);fr=std::move(completed[index]->result);measuredByWorker=true;completed[index].reset();--outstanding;outstandingBytes-=jobBytes[index];++recomputeEvaluated;}else if(jobs[index].valid()){auto value=jobs[index].get();runningJobs.erase(index);--outstanding;outstandingBytes-=jobBytes[index];b=std::move(value.body);fr=std::move(value.result);measuredByWorker=true;++recomputeEvaluated;}else{OuterParallelScope nested(outstanding>0);NativeBudgetScope budget(ownerNativeAllowance());activity->enter();try{b=evalFeatureBody(f,env,*this,work,fr,tessOpt);}catch(...){activity->leave();throw;}activity->leave();++recomputeEvaluated;}}}

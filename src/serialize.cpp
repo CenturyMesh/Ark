@@ -32,6 +32,9 @@
 #include "ark/parametric_hud.hpp"
 #include "ark/exploded_view.hpp"
 #include "ark/drag_chain.hpp"
+#include "ark/open_profile_084a.hpp"
+#include <future>
+#include <system_error>
 #include <cstdio>
 #include <cctype>
 #include <fstream>
@@ -736,7 +739,7 @@ static bool documentFromValue(Value& v,Document& doc,std::string* err,bool trust
     if(v.t!=Value::Obj) return fail("root must be object");
     if(auto ver=v.find("version"); ver && (ver->t!=Value::Num || !std::isfinite(ver->num)||ver->num!=std::floor(ver->num)||ver->num<1||ver->num>60))
         return fail("unsupported document version");
-    Value history;std::string historyError;if(!iterationExpand(v,history,historyError))return fail(historyError);
+    Value history;std::string historyError;{OpenPhase084A phase("load.authoring.sub_iteration_expand");if(!iterationExpand(v,history,historyError))return fail(historyError);}
     if(const auto* nodes=v.find("assembly");nodes&&nodes->t==Value::Arr)for(const auto& node:nodes->arr)if(const auto* pattern=node.find("pattern");pattern&&pattern->find("carry_frame")){
         const auto* version=v.find("version");if(!version||version->num<44)return fail("Pattern carry frames require document version 44");
     }
@@ -1001,7 +1004,7 @@ static bool documentFromValue(Value& v,Document& doc,std::string* err,bool trust
     for(const auto& drawing:nd.drawings)if(drawing.find("geometric_tolerances")){const auto* version=v.find("version");if(!version||version->num<56)return fail("Geometric tolerances require document version 56");}
     if(const auto* plans=v.find("manufacturing_plans")){const auto* version=v.find("version");if(!version||version->num<53)return fail("Manufacturing plans require document version 53");nd.manufacturingPlans=*plans;try{validateManufacturingPlans(nd);}catch(const std::exception& error){return fail(error.what());}}
     if(extendedTransmissionDocument(nd)){const auto* version=v.find("version");if(!version||version->num<54)return fail("Extended transmission mates require document version 54");}
-    if(history.t!=Value::Null){if(!iterationValidate(nd,history,historyError))return fail(historyError);nd.iterationHistory=std::move(history);}
+    if(history.t!=Value::Null){OpenPhase084A phase("load.authoring.sub_iteration_validate");if(!iterationValidate(nd,history,historyError))return fail(historyError);nd.iterationHistory=std::move(history);}
     if(arcRecipeDocument(nd)){const auto* version=v.find("version");if(!version||version->num<30)return fail("Arc recipes and linked tube end fits require document version 30");}
     if(generation34Document(nd)){const auto* version=v.find("version");if(!version||version->num<34)return fail("Typed sketches, associative datums, spatial constraints and varying sections require document version 34");}
     if(generation35Document(nd)){const auto* version=v.find("version");if(!version||version->num<35)return fail("Skeleton, indexed mesh edits, current-B-rep references and extended native controls require document version 35");}
@@ -1154,11 +1157,19 @@ bool loadDocument(const char* path, Document& doc, std::string* err){
     if(!path||!*path){ if(err)*err="empty path"; return false; }
     if(documentContainerFile(path)){
         Value root;DocumentDerivedPayloads derived;std::string discarded;DocumentContainerReadStats read;
-        if(!loadDocumentContainer(path,root,err,&derived,&discarded,&read))return false;
+        {OpenPhase084A phase("load.container");if(!loadDocumentContainer(path,root,err,&derived,&discarded,&read))return false;}
+        // 084A: saved native geometry means evaluation will issue native
+        // requests, and the first one hashes and pins the producer files. Do
+        // that now, overlapping authoring and journal validation; the future
+        // joins on every return path. Requests still verify their producer.
+        std::future<void> producer;
+        if(std::any_of(derived.begin(),derived.end(),[](const DocumentDerivedPayload& record){return !motionDerivedPayload(record);}))
+            try{producer=std::async(std::launch::async,[]{prepareNativeProducerIdentity084A();});}catch(const std::system_error&){}
         // The container reader already enforced allocation headroom, strict
         // codec validation and checksums. Apply the same authoring validation to
         // its decoded value without constructing and parsing another JSON copy.
-        Document candidate;if(!documentFromValue(root,candidate,err))return false;
+        Document candidate;{OpenPhase084A phase("load.authoring_and_journal");if(!documentFromValue(root,candidate,err))return false;}
+        OpenPhase084A stagePhase("load.stage_saved_geometry");
         try{
             // 049A baked-frame entries share the optional section; they never reach native staging.
             DocumentDerivedPayloads native,motions;for(auto& record:derived)(motionDerivedPayload(record)?motions:native).push_back(std::move(record));

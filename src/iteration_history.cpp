@@ -1,14 +1,24 @@
 #include "ark/sha256_074b.hpp"
 #include "ark/iteration_history.hpp"
 #include "ark/document_resources_072a.hpp"
+#include "ark/open_profile_084a.hpp"
+#include "ark/resource_policy_071d.hpp"
 #include "ark/serialize.hpp"
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <ctime>
+#include <deque>
+#include <exception>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <limits>
 
 namespace ark {
@@ -78,9 +88,11 @@ void diff(const V& before,const V& after,V path,V& delta,V& blobs){
     V op=V::makeObj();op.set("op",V::makeStr("set"));op.set("path",path);op.set("value",pack(after,blobs));delta.arr.push_back(op);
 }
 size_t index(const V& v,size_t n){if(v.t!=V::Num||v.num<0||v.num!=std::floor(v.num)||v.num>=(double)n)throw std::runtime_error("Invalid history array index");return (size_t)v.num;}
-void apply(V& state,const V& delta,const V& blobs){
+// stateBytes is the serialized size of state on entry. 084A: journal
+// validation passes the size of the dump it already holds for this state.
+void applySized(V& state,const V& delta,const V& blobs,size_t stateBytes){
     if(delta.t!=V::Arr)throw std::runtime_error("Invalid authoring delta");
-    size_t stateBytes=state.dump().size();auto resize=[&](size_t removed,size_t added){if(removed>stateBytes||added>std::numeric_limits<size_t>::max()-(stateBytes-removed))throw std::runtime_error("History logical authoring size arithmetic overflow");stateBytes=stateBytes-removed+added;};
+    auto resize=[&](size_t removed,size_t added){if(removed>stateBytes||added>std::numeric_limits<size_t>::max()-(stateBytes-removed))throw std::runtime_error("History logical authoring size arithmetic overflow");stateBytes=stateBytes-removed+added;};
     for(const auto& operation:delta.arr){const V& path=need(operation,"path");const std::string op=text(operation,"op");if(path.t!=V::Arr||path.arr.size()>64||(op!="set"&&op!="erase"))throw std::runtime_error("Invalid history delta path/op");
         V* target=&state;
         for(size_t i=0;i+1<path.arr.size();++i){const auto& key=path.arr[i];if(target->t==V::Obj&&key.t==V::Str)target=&member(*target,key.str.c_str());else if(target->t==V::Arr)target=&target->arr[index(key,target->arr.size())];else throw std::runtime_error("History delta path not found");}
@@ -89,6 +101,10 @@ void apply(V& state,const V& delta,const V& blobs){
         else if(target->t==V::Arr){if(op=="set"&&key.t==V::Num&&key.num==(double)target->arr.size()){V next=unpack(need(operation,"value"),blobs);resize(0,next.dump().size()+(target->arr.empty()?0:1));target->arr.push_back(std::move(next));}else{size_t i=index(key,target->arr.size());if(op=="erase"){resize(target->arr[i].dump().size()+(target->arr.size()>1?1:0),0);target->arr.erase(target->arr.begin()+i);}else{V next=unpack(need(operation,"value"),blobs);resize(target->arr[i].dump().size(),next.dump().size());target->arr[i]=std::move(next);}}}else throw std::runtime_error("History delta target not found");
     }
     canonical(state);
+}
+void apply(V& state,const V& delta,const V& blobs){
+    if(delta.t!=V::Arr)throw std::runtime_error("Invalid authoring delta");
+    applySized(state,delta,blobs,state.dump().size());
 }
 const V* node(const V& h,const std::string& id){const auto& nodes=need(h,"nodes");if(nodes.t!=V::Arr)throw std::runtime_error("Invalid history node storage");for(auto n=nodes.arr.rbegin();n!=nodes.arr.rend();++n)if(text(*n,"id")==id)return &*n;return nullptr;}
 std::string stateHash(const V& h,const std::string& id){if(id==text(h,"baseline_id"))return text(h,"baseline_sha256");auto n=node(h,id);if(!n)throw std::runtime_error("Iteration id not found");return text(*n,"after_sha256");}
@@ -119,16 +135,14 @@ V fresh(const V& baseline){V h=V::makeObj(),blobs=V::makeObj();const std::string
 // call. These authoring checks consume retained data, not external source bytes;
 // current external-file verification remains in the document execution path.
 // Exact bytes (including source version) are the key, never a digest alone.
-bool validAuthoringSnapshot(const V& state,const std::string& bytes,std::string& error){
-    if(state.find("iteration_history")||state.find("usage"))return false;
-    struct Memo {
-        std::unordered_map<std::string,uint64_t> entries;
-        size_t bytes=0;uint64_t clock=0;
-    };
-    static thread_local Memo memo;
-    if(auto found=memo.entries.find(bytes);found!=memo.entries.end()){found->second=++memo.clock;return true;}
-    Document parsed;
-    if(!documentFromJson(bytes,parsed,&error)||iterationAuthoring(parsed).dump()!=bytes)return false;
+struct AuthoringMemo {
+    std::unordered_map<std::string,uint64_t> entries;
+    size_t bytes=0;uint64_t clock=0;
+};
+AuthoringMemo& authoringMemo(){static thread_local AuthoringMemo memo;return memo;}
+bool authoringMemoHit(const std::string& bytes){auto& memo=authoringMemo();if(auto found=memo.entries.find(bytes);found!=memo.entries.end()){found->second=++memo.clock;return true;}return false;}
+void authoringMemoRetain(const std::string& bytes){
+    auto& memo=authoringMemo();if(authoringMemoHit(bytes))return;
     constexpr size_t byteLimit=16u*1024u*1024u,entryLimit=512;
     if(bytes.size()<=byteLimit){
         while(!memo.entries.empty()&&(memo.entries.size()>=entryLimit||memo.bytes>byteLimit-bytes.size())){
@@ -137,7 +151,70 @@ bool validAuthoringSnapshot(const V& state,const std::string& bytes,std::string&
         }
         memo.entries.emplace(bytes,++memo.clock);memo.bytes+=bytes.size();
     }
+}
+// The complete authoring parser and its canonical serialization must
+// reproduce these exact bytes. Reads no shared mutable state of its own.
+bool authoringRoundTrip(const std::string& bytes,std::string& error){Document parsed;return documentFromJson(bytes,parsed,&error)&&iterationAuthoring(parsed).dump()==bytes;}
+bool validAuthoringSnapshot(const V& state,const std::string& bytes,std::string& error){
+    if(state.find("iteration_history")||state.find("usage"))return false;
+    if(authoringMemoHit(bytes))return true;
+    if(!authoringRoundTrip(bytes,error))return false;
+    authoringMemoRetain(bytes);
     return true;
+}
+// 084A: the per-state checks of one journal validation (the state digest and
+// the authoring round trip) depend only on that state's serialized bytes.
+// Workers run them while the caller continues the strictly sequential replay.
+// Every submitted check finishes before a result is reported, and the
+// earliest failing state in journal order is reported exactly as the
+// sequential loop would have reported it. Retained memo entries follow the
+// same order on the calling thread.
+class JournalStateChecks084A {
+public:
+    struct Job {std::string bytes,expectedHash,prefix;bool roundTrip=true,forbiddenKeys=false,done=false,ok=false;std::string error;std::exception_ptr failure;};
+    explicit JournalStateChecks084A(unsigned threads):window_(std::max(4u,4*threads)){try{for(unsigned i=0;i<threads;++i)workers_.emplace_back([this]{run();});}catch(...){close();throw;}}
+    ~JournalStateChecks084A(){close();}
+    JournalStateChecks084A(const JournalStateChecks084A&)=delete;
+    JournalStateChecks084A& operator=(const JournalStateChecks084A&)=delete;
+    bool failed(){std::lock_guard<std::mutex> lock(mutex_);drainLocked();return failedIndex_!=npos;}
+    void submit(Job job){
+        std::unique_lock<std::mutex> lock(mutex_);
+        for(;;){drainLocked();if(failedIndex_!=npos)return;if(jobs_.size()-drained_<window_)break;done_.wait(lock);}
+        jobs_.push_back(std::move(job));work_.notify_one();
+    }
+    // Waits for every submitted check; the earliest failure or nullptr.
+    const Job* finish(){
+        std::unique_lock<std::mutex> lock(mutex_);done_.wait(lock,[&]{return completed_==jobs_.size();});drainLocked();
+        return failedIndex_==npos?nullptr:&jobs_[failedIndex_];
+    }
+    [[noreturn]] static void report(const Job& job){if(job.failure)std::rethrow_exception(job.failure);throw std::runtime_error(job.error);}
+private:
+    static constexpr size_t npos=std::numeric_limits<size_t>::max();
+    std::mutex mutex_;std::condition_variable work_,done_;std::deque<Job> jobs_;std::vector<std::thread> workers_;
+    size_t next_=0,completed_=0,drained_=0,failedIndex_=npos,window_;bool closing_=false;
+    void drainLocked(){while(failedIndex_==npos&&drained_<jobs_.size()&&jobs_[drained_].done){auto& job=jobs_[drained_];if(!job.ok){failedIndex_=drained_;break;}if(job.roundTrip)authoringMemoRetain(job.bytes);std::string().swap(job.bytes);++drained_;}}
+    static void check(Job& job){
+        try{
+            if(!job.expectedHash.empty()&&iterationSha256(job.bytes)!=job.expectedHash){job.error="History authoring delta digest mismatch";return;}
+            if(job.forbiddenKeys){job.error=job.prefix;return;}
+            std::string error;if(job.roundTrip&&!authoringRoundTrip(job.bytes,error)){job.error=job.prefix+error;return;}
+            job.ok=true;
+        }catch(...){job.failure=std::current_exception();}
+    }
+    void run(){
+        std::unique_lock<std::mutex> lock(mutex_);
+        for(;;){work_.wait(lock,[&]{return closing_||next_<jobs_.size();});if(next_>=jobs_.size())return;
+            Job& job=jobs_[next_++];lock.unlock();check(job);lock.lock();job.done=true;++completed_;done_.notify_all();}
+    }
+    void close(){{std::lock_guard<std::mutex> lock(mutex_);closing_=true;}work_.notify_all();for(auto& worker:workers_)if(worker.joinable())worker.join();workers_.clear();}
+};
+unsigned journalCheckThreads084A(size_t nodes){
+    // Short journals keep the original single-thread path.
+    // The configured CPU allowance (ARK_CPU_THREADS) bounds the workers; a
+    // policy that cannot be read never changes the validation result.
+    if(nodes<16)return 0;
+    unsigned cpu=1;try{cpu=std::max(1u,currentResourcePolicy071D().cpuThreads);}catch(...){return 0;}
+    return std::min(8u,cpu>1?cpu-1:0u);
 }
 }
 
@@ -273,15 +350,53 @@ bool iterationValidate(const Document& document,const V& h,std::string& error){
             if(text(archive,"path").empty()||!digest(text(archive,"document_sha256"))||!digest(text(archive,"file_sha256"))||need(archive,"verified").t!=V::Bool||!need(archive,"verified").b||need(archive,"bytes").t!=V::Num||need(archive,"bytes").num<=0||need(*record,"retained_ids").t!=V::Arr||need(*record,"retained_ids").arr.empty()||need(*record,"retained_ids").arr.size()>257)throw std::runtime_error("Invalid history compaction archive or lineage");
         }
         auto noPayload=[&](const V& s){if(derivedOnly&&inlineBakeState(s))throw std::runtime_error("Schema 2 history state contains inline baked-frame payloads");};
+        OpenPhase084A blobPhase("journal.blob_digests");
         for(const auto& blob:blobs.obj)if(!digest(blob.first)||blob.second.t!=V::Str||blob.second.str.size()<1024||iterationSha256(blob.second.str)!=blob.first)throw std::runtime_error("History blob digest mismatch");
+        blobPhase.stop();OpenPhase084A baselinePhase("journal.baseline");
         V state=unpack(need(h,"baseline"),blobs);noPayload(state);std::string stateBytes=state.dump();const std::string base=text(h,"baseline_id"),baseHash=iterationSha256(stateBytes);if(base!="baseline-"+baseHash||text(h,"baseline_sha256")!=baseHash)throw std::runtime_error("History baseline digest mismatch");
-        std::string parseError;if(!validAuthoringSnapshot(state,stateBytes,parseError))throw std::runtime_error("Invalid history baseline authoring: "+parseError);
+        std::string parseError;
+        // 084A: longer journals run each state's digest and authoring round
+        // trip on bounded workers while this thread continues the replay.
+        // Workers that cannot start leave the single-thread path in place.
+        std::optional<JournalStateChecks084A> checks;if(const unsigned threads=journalCheckThreads084A(nodes.arr.size()))try{checks.emplace(threads);}catch(const std::system_error&){checks.reset();}
+        if(checks)OpenPhase084A("journal.state_checks_parallel").stop();
+        std::unordered_set<std::string> queued;
+        auto queue=[&](const V& checked,std::string bytes,const std::string& expectedHash,const std::string& contentDigest,const char* prefix){
+            JournalStateChecks084A::Job job;job.prefix=prefix;job.expectedHash=expectedHash;
+            if(checked.find("iteration_history")||checked.find("usage"))job.forbiddenKeys=true;
+            // A memo hit, or the same verified digest earlier in this journal,
+            // already establishes this exact state's round trip.
+            else if(authoringMemoHit(bytes)||!queued.insert(contentDigest).second)job.roundTrip=false;
+            job.bytes=std::move(bytes);checks->submit(std::move(job));
+        };
+        size_t stateSize=stateBytes.size();
+        if(checks)queue(state,std::move(stateBytes),{},baseHash,"Invalid history baseline authoring: ");
+        else if(!validAuthoringSnapshot(state,stateBytes,parseError))throw std::runtime_error("Invalid history baseline authoring: "+parseError);
+        baselinePhase.stop();
         std::map<std::string,std::string> hashes;hashes.emplace(base,baseHash);std::string current=base;
-        for(size_t i=0;i<nodes.arr.size();++i){const V& n=nodes.arr[i];const std::string id=text(n,"id"),parent=text(n,"parent_id"),previous=text(n,"previous_head_id");if(id!=nodeId(n)||hashes.count(id)||!hashes.count(parent)||!hashes.count(previous)||text(n,"before_sha256")!=hashes.at(previous)||need(n,"ordinal").num!=(double)(i+1))throw std::runtime_error("History node identity/parent/before digest mismatch");validateActor(need(n,"actor"));if(text(n,"provenance")!="caller_declared"||text(n,"motivation").size()>4096||text(n,"utc").size()!=20||text(n,"tool").empty())throw std::runtime_error("Invalid history node metadata");
+        try{
+        for(size_t i=0;i<nodes.arr.size();++i){const V& n=nodes.arr[i];
+            // An earlier state already failed; that failure is reported below.
+            if(checks&&checks->failed())break;
+            OpenPhase084A idPhase("journal.node_identity");const std::string id=text(n,"id"),parent=text(n,"parent_id"),previous=text(n,"previous_head_id");if(id!=nodeId(n)||hashes.count(id)||!hashes.count(parent)||!hashes.count(previous)||text(n,"before_sha256")!=hashes.at(previous)||need(n,"ordinal").num!=(double)(i+1))throw std::runtime_error("History node identity/parent/before digest mismatch");validateActor(need(n,"actor"));if(text(n,"provenance")!="caller_declared"||text(n,"motivation").size()>4096||text(n,"utc").size()!=20||text(n,"tool").empty())throw std::runtime_error("Invalid history node metadata");
             if(auto restored=n.find("restored_from_id");restored&&(restored->t!=V::Str||restored->str!=parent))throw std::runtime_error("Invalid history restore parent");
-            if(parent!=current)state=replayIndexed(h,parent,index);apply(state,need(n,"delta"),blobs);noPayload(state);stateBytes=state.dump();const std::string hash=iterationSha256(stateBytes);if(!digest(text(n,"after_sha256"))||hash!=text(n,"after_sha256"))throw std::runtime_error("History authoring delta digest mismatch");
+            idPhase.stop();OpenPhase084A applyPhase("journal.replay_apply");
+            // The size of the previous dump is the size of this unchanged state.
+            if(parent!=current){state=replayIndexed(h,parent,index);apply(state,need(n,"delta"),blobs);}else applySized(state,need(n,"delta"),blobs,stateSize);
+            noPayload(state);applyPhase.stop();OpenPhase084A hashPhase("journal.state_dump_hash");stateBytes=state.dump();stateSize=stateBytes.size();
+            if(checks){
+                // The declared digest stands in for the next node's before_sha256
+                // check; a mismatch here is an earlier failure and wins.
+                const std::string& after=text(n,"after_sha256");if(!digest(after))throw std::runtime_error("History authoring delta digest mismatch");
+                hashPhase.stop();queue(state,std::move(stateBytes),after,after,"Invalid iteration authoring: ");hashes.emplace(id,after);current=id;continue;
+            }
+            const std::string hash=iterationSha256(stateBytes);if(!digest(text(n,"after_sha256"))||hash!=text(n,"after_sha256"))throw std::runtime_error("History authoring delta digest mismatch");
+            hashPhase.stop();OpenPhase084A snapshotPhase("journal.snapshot_validate");
             if(!validAuthoringSnapshot(state,stateBytes,parseError))throw std::runtime_error("Invalid iteration authoring: "+parseError);hashes.emplace(id,hash);current=id;
         }
+        }catch(...){if(checks)if(const auto* failure=checks->finish())JournalStateChecks084A::report(*failure);throw;}
+        if(checks){OpenPhase084A waitPhase("journal.state_checks_wait");if(const auto* failure=checks->finish())JournalStateChecks084A::report(*failure);}
+        OpenPhase084A headPhase("journal.head_check");
         const std::string head=text(h,"head_id");if(!hashes.count(head)||iterationSha256(iterationAuthoring(document).dump())!=hashes.at(head))throw std::runtime_error("Current document does not match iteration head");
         for(const char* key:{"undo_ids","redo_ids"}){const V& ids=need(h,key);if(ids.t!=V::Arr||ids.arr.size()>nodes.arr.size())throw std::runtime_error("Invalid persistent undo/redo stack");for(const auto& id:ids.arr)if(id.t!=V::Str||!hashes.count(id.str))throw std::runtime_error("Persistent undo/redo target missing");}
         return true;
