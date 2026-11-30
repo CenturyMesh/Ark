@@ -98,6 +98,11 @@ scope, `expected_revision`, atomic publication, steering and actual tool receipt
 remain host-owned. Cancellation retains completed commits; uncertain interruption
 requires a successful current-document inspection before resumed writes.
 
+From 083D, a session that starts above the projection threshold carries a
+host-built task ledger for older tool exchanges. Any projected start requires a
+fresh `doc_info` before the next write. ACP exposes no compaction signal to
+ARK. See [CONTEXT_EPOCHS_083D.md](CONTEXT_EPOCHS_083D.md#acp).
+
 The tested CLI advertises no ACP image capability, so ARK rejects image inputs
 on this route. Model discovery starts no inference. The CLI keeps authentication
 and provider eligibility; this route does not supply `XAI_API_KEY` or transfer

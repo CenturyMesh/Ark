@@ -255,6 +255,9 @@ struct AgentTeam::Impl {
         bool isolatedPart=false;
         V partInstructions=V::makeArr();
         std::unique_ptr<PartTask> part;
+        // 083D: this role's conversation carries its projection epochs and task
+        // ledger across turns; a replaced or edited conversation starts clean.
+        std::shared_ptr<AssistantProjectionState> projection=makeAssistantProjectionState();
     };
     mutable std::mutex mutex;
     std::condition_variable wake,idle;
@@ -938,6 +941,7 @@ struct AgentTeam::Impl {
                 const auto& roleConfig=roles[index].config;
                 AssistantRetryHooks retryHooks;retryHooks.checkpoint=[&]{checkpoint(index);};retryHooks.inputPending=[&]{std::lock_guard lock(mutex);return !roles[index].pending.empty();};
                 auto assistantConfig=roleConfig.assistant;if(assistantConfig.traceRole.empty())assistantConfig.traceRole=roleConfig.id;
+                assistantConfig.projectionState=roles[index].projection; // 083D: one state per role conversation
                 auto result=runAssistant(assistantConfig,input,roles[index].tools,[&](const auto& name,const auto& args){return call(index,name,args);},
                     [&](const auto& event){assistantEvent(index,baseline,performanceBaseline,event);},&cancelled,roleConfig.transport,[&]{return inbox(index);},
                     [&](const V& history){std::lock_guard lock(mutex);roles[index].view.conversation=history;},retryHooks);
@@ -1079,7 +1083,10 @@ void AgentTeam::start(const AgentTeamConfig& config,const V& userMessage,const V
             impl_->roles.push_back(std::move(role));if(startNow)impl_->queue(impl_->roles.size()-1);
         }
     }
-    try{for(unsigned i=0;i<std::min<unsigned>(config.focusedWorkflow?1:config.maxWorkers,(unsigned)config.roles.size());++i)impl_->workers.emplace_back([this]{impl_->work();});}catch(...){impl_->stop();throw;}
+    // Workers bind the Impl itself, never this->impl_: ~AgentTeam's unique_ptr
+    // clears impl_ before ~Impl joins the workers, so a worker first scheduled
+    // during that join would otherwise call work() on a null Impl.
+    try{Impl* impl=impl_.get();for(unsigned i=0;i<std::min<unsigned>(config.focusedWorkflow?1:config.maxWorkers,(unsigned)config.roles.size());++i)impl->workers.emplace_back([impl]{impl->work();});}catch(...){impl_->stop();throw;}
     impl_->wake.notify_all();
 }
 bool AgentTeam::steer(const std::string& text,const std::string& targetId){return impl_->deliver("",targetId,text,true);}
