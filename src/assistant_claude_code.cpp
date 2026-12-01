@@ -147,6 +147,10 @@ struct Session {
     AssistantResult result;V catalog=array(),initResponse,pendingMessages=array(),lastOutcome;std::set<std::string> allowed,controlIds,mcpIds;std::unique_ptr<AssistantAcpChannel> io;assistant_feedback::RunGate feedback;
     bool initDone=false,serverInitialized=false,listed=false,verified=false,active=false,restart=false,inspectionRequired=false;
     std::string promptText,heldReply,lastCompletionIssue,negotiatedModel;unsigned interrupts=0,calls=0;Clock::time_point lastPacket=Clock::now(),promptBegan=Clock::now();
+    // 083D compaction restart: requested at an automatic compact_boundary, the
+    // interrupt sent for it, the per-run fallback, restarts done and the call
+    // count when the current session was seeded (the no-loop rule).
+    std::string systemPrompt;bool reseedPending=false,reseedInterrupt=false,reseedOff=false;unsigned reseeds=0,callsAtSeed=0;
     void checkpoint(){if(history)history(result.conversation);}
     void emit(AssistantEvent::Kind kind,const std::string& text,bool retry=false){if(events){AssistantEvent event;event.kind=kind;event.text=text;event.usage=result.usage;event.performance=result.performance;event.providerRetry=retry;if(kind==AssistantEvent::Usage)event.providerOutcome=lastOutcome;events(event);}}
     void track(const V& receipt){feedback.observe(receipt);}
@@ -164,9 +168,13 @@ struct Session {
         auto note=message("developer","ARK_ACP_INSPECT_REQUIRED: "+reason+" Read current doc_info successfully before further writes; retained receipts are historical and must not be replayed.");
         result.conversation.arr.push_back(note);checkpoint();return note;
     }
-    void prompt(bool first){stopped(cancel);if(hooks.checkpoint)hooks.checkpoint();consume();std::string text;V images=array();
-        if(first){bool projected=false;const auto request=assistantRequest(config,result.conversation,tools,&projected);auto input=*request.find("input");
-            if(projected){input.arr.push_back(requireContextInspection("ARK projected older tool history for this CLI request."));emit(AssistantEvent::Status,"Claude Code context projected; current document inspection is required before writing.");}
+    // 083D: a session start (or a compaction restart, reseed) carries the task
+    // ledger above the session threshold; see assistantSessionStartRequest.
+    void prompt(bool first,bool reseed=false){stopped(cancel);if(hooks.checkpoint)hooks.checkpoint();consume();std::string text;V images=array();
+        if(first){const auto start=assistantSessionStartRequest(config,result.conversation,tools,reseed);auto input=*start.request.find("input");
+            if(start.projected||reseed){input.arr.push_back(requireContextInspection(reseed?"ARK restarted this Claude Code session from its own projection of the host history after the CLI compacted its context.":"ARK projected older tool history for this CLI request."));emit(AssistantEvent::Status,"Claude Code context projected; current document inspection is required before writing.");}
+            if(start.projected){++result.performance.projectedRequests;if(config.projectionStepBytes&&config.projectionResetEpochs)++result.performance.projectionEpochs;}
+            if(start.ledger){++result.performance.ledgerResets;emit(AssistantEvent::Status,"Claude Code session context rolled up into a task ledger for transport; original receipts retained. Inspect current doc_info before writing.");}
             text="Retained context and current input:\n"+detachImages(std::move(input),images).dump();}
         else{need(!pendingMessages.arr.empty(),"Claude Code continuation has no new host input.");text="New ARK host input since your last reply:\n"+detachImages(pendingMessages,images).dump();}
         if(!images.arr.empty())text+="\n"+std::to_string(images.arr.size())+" image(s) follow this text in order; input_image attached_image N is the Nth.";
@@ -174,6 +182,8 @@ struct Session {
         auto user=message("user",text);if(!images.arr.empty()){auto content=array(),part=obj();part.set("type",V::makeStr("text"));part.set("text",V::makeStr(text));content.arr.push_back(std::move(part));for(auto& image:images.arr)content.arr.push_back(std::move(image));user.set("content",content);}
         auto packet=obj();packet.set("type",V::makeStr("user"));packet.set("message",user);packet.set("parent_tool_use_id",V{});packet.set("session_id",V::makeStr("default"));
         ++result.rounds;++result.performance.providerRequests;result.performance.lastRequestBytes=packet.dump().size();result.performance.requestBytes+=result.performance.lastRequestBytes;result.performance.maxRequestBytes=std::max(result.performance.maxRequestBytes,result.performance.lastRequestBytes);result.performance.toolSchemaBytes=catalog.dump().size();
+        // 083D evidence: the prompt's retained-context or new-input text and the host history it was built from.
+        result.performance.lastInputBytes=text.size();result.performance.inputBytes+=text.size();result.performance.lastOriginalHistoryBytes=result.conversation.dump().size();result.performance.originalHistoryBytes+=result.performance.lastOriginalHistoryBytes;
         io->send(packet);active=true;restart=false;promptText.clear();promptBegan=Clock::now();lastPacket=Clock::now();emit(AssistantEvent::Status,"Claude Code / CLI account / working");}
     V toolCall(const V& request,const V& requestId){
         need(active&&verified&&listed,"CAD tool requested outside an active verified Claude Code turn.");
@@ -185,12 +195,51 @@ struct Session {
         if(restart||(hooks.requestCurrent&&!hooks.requestCurrent()))receipt=toolError("New user steering invalidated this old Claude Code tool request; inspect current state before another write.");
         else if(inspectionRequired&&!assistantToolReadOnly(tools,name,*arguments))receipt=toolError("CLI context was compacted, projected or interrupted. Read current doc_info successfully before any further write; never replay retained edits.");
         else{emit(AssistantEvent::ToolStart,name);const auto began=Clock::now();try{need((bool)callTool,"Missing host ARK tool executor.");receipt=callTool(name,*arguments);}catch(const std::exception&){receipt=toolError("Host tool execution was interrupted; it may have completed. Inspect the current revision before retrying.");inspectionRequired=true;}
+            if(!config.onboardingPack.empty())receipt=assistantOnboardingDelta083D(name,*arguments,std::move(receipt),config.onboardingPack);
             ++result.performance.toolCalls;result.performance.lastToolMilliseconds=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-began).count();result.performance.toolMilliseconds+=result.performance.lastToolMilliseconds;emit(AssistantEvent::ToolEnd,name);}
         bool confirmed=false;if(name=="doc_info"&&inspectionRequired){const auto* data=receipt.find("structuredContent");if(!data)data=&receipt;const auto* revision=data->find("revision");const auto* failed=receipt.find("isError");if(failed&&failed->t==V::Bool&&!failed->b&&revision&&revision->t==V::Num&&std::isfinite(revision->num)&&revision->num>=0&&std::floor(revision->num)==revision->num){inspectionRequired=false;confirmed=true;}}
         track(receipt);if(receipt.dump().size()>config.maxResponseBytes)receipt=toolError("Tool result exceeded the Claude Code bound; execution may already have completed. Inspect compact current evidence.");
         auto retained=obj();retained.set("type",V::makeStr("function_call_output"));retained.set("call_id",V::makeStr(callId));retained.set("output",V::makeStr(receipt.dump()));result.conversation.arr.push_back(retained);
         if(confirmed)result.conversation.arr.push_back(message("developer","ARK_ACP_INSPECTION_CONFIRMED: a real host doc_info receipt established the current revision."));
         checkpoint();lastPacket=Clock::now();stopped(cancel);return receipt;}
+    // 083D: a tool request that the compacted turn sent after ARK interrupted it
+    // for a restart is recorded with an explicit refusal and never executed.
+    // Same validation and call-ID scheme as toolCall.
+    V staleCall(const V& request,const V& requestId){
+        need(active&&verified&&listed,"CAD tool requested outside an active verified Claude Code turn.");
+        const auto* args=request.find("params");need(args&&args->t==V::Obj,"Incomplete MCP tool request.");const auto name=str(*args,"name");const auto* arguments=args->find("arguments");
+        need(allowed.count(name)&&arguments&&arguments->t==V::Obj,"Unsupported role tool or incomplete arguments; no tool executed.");
+        const auto* meta=args->find("_meta");auto useId=meta?str(*meta,"claudecode/toolUseId"):"";if(!validId(useId)||useId.size()>128)useId=std::to_string(result.rounds)+"_"+requestId.dump();
+        const auto callId="claude_"+useId+"_"+std::to_string(++calls);auto call=obj();call.set("type",V::makeStr("function_call"));call.set("call_id",V::makeStr(callId));call.set("name",V::makeStr(name));call.set("arguments",V::makeStr(arguments->dump()));result.conversation.arr.push_back(call);
+        const auto receipt=toolError("Not executed: Claude Code compacted its context and ARK is restarting the CLI session from its own host projection. Inspect current doc_info in the restarted session before any write; never replay retained edits.");
+        auto retained=obj();retained.set("type",V::makeStr("function_call_output"));retained.set("call_id",V::makeStr(callId));retained.set("output",V::makeStr(receipt.dump()));result.conversation.arr.push_back(retained);
+        checkpoint();lastPacket=Clock::now();return receipt;}
+    // 083D compaction policy. Only an automatic boundary restarts, and only when
+    // the ledger options are on and the host history has exchanges older than
+    // the recency window. A restarted session that compacts again before making
+    // any tool call falls back to today's behaviour for the rest of the run.
+    void compaction(const std::string& trigger,const std::optional<std::uint64_t>& preTokens){
+        std::string action="continue_on_cli_context";
+        if(trigger=="auto"&&config.cliCompactionReseed&&config.projectionStepBytes&&config.projectionResetEpochs){
+            if(reseedPending)action="restart_pending";
+            else if(reseedOff)action="fallback_for_run";
+            else if(reseeds&&calls==callsAtSeed){reseedOff=true;action="fallback_no_new_tool_call";emit(AssistantEvent::Status,"Claude Code compacted again before the restarted session made a tool call; continuing on the CLI's own compacted context for the rest of this run, without another restart. Inspect current doc_info before writing.");}
+            else if(![&]{try{return assistantSessionStartRequest(config,result.conversation,tools,true,true).ledger;}catch(const std::exception&){return false;}}()){action="fallback_nothing_to_roll_up";emit(AssistantEvent::Status,"Claude Code compacted its context; no host tool exchange is older than ARK's recency window, so the session continues on the CLI's compacted context. Inspect current doc_info before writing.");}
+            else{reseedPending=true;action="restart";emit(AssistantEvent::Status,"Claude Code compacted its context; ARK is interrupting the turn to restart the CLI session from its own host projection (task ledger plus recent receipts). Completed calls keep their receipts; no write is replayed.");}
+        }
+        auto row=obj();row.set("cli_compaction",V::makeBool(true));row.set("protocol",V::makeStr("claude-code"));if(!config.traceRole.empty())row.set("role",V::makeStr(config.traceRole));row.set("trigger",V::makeStr(trigger));if(preTokens)row.set("pre_tokens",V::makeNum((double)*preTokens));
+        row.set("action",V::makeStr(action));row.set("session_restarts",V::makeNum(reseeds));row.set("tool_calls",V::makeNum(calls));appendAssistantTraceRow(row);}
+    // 083D: the interrupted turn has ended and every call of the old session has
+    // its retained receipt. Stop that CLI process and start a new session whose
+    // first prompt is ARK's own projection of the complete host history. The
+    // seed re-arms the fresh doc_info write guard; nothing is replayed.
+    void reseed(){
+        reseedPending=reseedInterrupt=false;io.reset();
+        initDone=serverInitialized=listed=verified=active=false;controlIds.clear();mcpIds.clear();initResponse=V{};
+        ++reseeds;++result.performance.cliSessionRestarts;callsAtSeed=calls;
+        emit(AssistantEvent::Status,"Claude Code session restarted from ARK's host projection after a context compaction; inspect current doc_info before writing.");
+        io=channel(config,tools,systemPrompt,cancel);need((bool)io,"Missing Claude Code channel.");
+        handshake();negotiate();prompt(true,true);}
     V mcp(const V& request){
         need(str(request,"server_name")=="ark","Claude Code attempted to access a foreign SDK MCP server; the session was stopped.");
         const auto* m=request.find("message");need(m&&m->t==V::Obj&&str(*m,"jsonrpc")=="2.0","Incomplete SDK MCP message; no tool was dispatched.");
@@ -200,7 +249,7 @@ struct Session {
         if(method=="initialize"){serverInitialized=true;auto r=obj(),caps=obj(),info=obj();const auto* params=m->find("params");const auto version=params?str(*params,"protocolVersion"):"";caps.set("tools",obj());info.set("name",V::makeStr("ark-role"));info.set("version",V::makeStr("1"));r.set("protocolVersion",V::makeStr(version.empty()?"2025-11-25":version));r.set("capabilities",caps);r.set("serverInfo",info);response=mcpReply(*id,r);}
         else if(method=="tools/list"){need(serverInitialized,"MCP discovery before initialization.");listed=true;auto r=obj();r.set("tools",catalog);response=mcpReply(*id,r);}
         else if(method=="ping")response=mcpReply(*id,obj());
-        else if(method=="tools/call")response=mcpReply(*id,forCli(toolCall(*m,*id)));
+        else if(method=="tools/call")response=mcpReply(*id,forCli(reseedInterrupt?staleCall(*m,*id):toolCall(*m,*id)));
         else response=mcpError(*id,-32601,"MCP method is not exposed by this ARK role.");
         mcpIds.erase(id->dump());envelope.set("mcp_response",response);return envelope;}
     void systemPacket(const V& packet){const auto subtype=str(packet,"subtype");
@@ -215,7 +264,8 @@ struct Session {
             const auto* metadata=packet.find("compact_metadata");const auto trigger=metadata?str(*metadata,"trigger"):"";const auto preTokens=count(metadata,"pre_tokens");
             const auto observedTrigger=trigger=="auto"||trigger=="manual"?trigger:std::string("unknown");
             const auto reason="Claude Code compacted its active context ("+observedTrigger+(preTokens?", pre_tokens "+std::to_string(*preTokens):std::string())+").";
-            requireContextInspection(reason);emit(AssistantEvent::Status,"Claude Code context compacted; current document inspection is required before writing.");return;
+            requireContextInspection(reason);emit(AssistantEvent::Status,"Claude Code context compacted; current document inspection is required before writing.");
+            ++result.performance.cliCompactions;compaction(observedTrigger,preTokens);return;
         }
         if(subtype=="api_retry")emit(AssistantEvent::Status,"Claude Code is retrying a provider request",true);}
     void control(const V& packet){const auto id=str(packet,"request_id");need(validId(id),"Invalid Claude Code control request ID.");need(controlIds.insert(id).second,"Repeated Claude Code control request ID; no operation was replayed.");
@@ -243,6 +293,10 @@ struct Session {
             if(outcome.status)reason+=" / HTTP "+std::to_string(*outcome.status);
             throw AssistantTransportError(reason+". "+outcome.advice+" Prior receipts remain; inspect current doc_info before further writes. Goal completion was not declared.");
         }
+        // 083D: the interrupt sent for a compaction restart normally ends the turn
+        // with an error result. A turn that completed before it took effect is
+        // accepted as today; a later turn of this run then starts restarted.
+        if(reseedInterrupt){reseedInterrupt=false;if(!outcome.failed&&!(text.empty()?promptText:text).empty()&&pendingMessages.arr.empty())restart=false;}
         if((!hooks.inputPending||hooks.inputPending())&&consume())restart=true;
         need(restart||!hooks.requestCurrent||hooks.requestCurrent(),"Host steering/ownership changed; the old Claude Code final reply was not accepted. Inspect current context before continuing.");
         bool feedbackUnresolved=false;
@@ -254,7 +308,7 @@ struct Session {
             default:break;}
             if(!restart&&hooks.completionCheck){auto check=hooks.completionCheck();const auto* accepted=check.find("allowed");need(accepted&&accepted->t==V::Bool,"ARK completion check unavailable; prior work retained.");if(!accepted->b){auto issue=str(check,"error");need(!issue.empty()&&issue!=lastCompletionIssue,"ARK finalization remains blocked; inspect the retained evidence.");lastCompletionIssue=issue;auto reminder=message("developer",issue);result.conversation.arr.push_back(reminder);pendingMessages.arr.push_back(reminder);restart=true;}else if(!str(check,"summary").empty())promptText+="\n\n"+str(check,"summary");}
             if(!restart&&hooks.acceptCompletion&&!hooks.acceptCompletion())restart=true;}
-        if(restart){checkpoint();if(config.maxRounds&&result.rounds>=config.maxRounds)throw AssistantRoundLimit(config.maxRounds);prompt(false);return false;}
+        if(restart){checkpoint();if(config.maxRounds&&result.rounds>=config.maxRounds)throw AssistantRoundLimit(config.maxRounds);if(reseedPending)reseed();else prompt(false);return false;}
         result.text=assistant_feedback::withHeldReply(heldReply,promptText);
         if(feedbackUnresolved){result.text+="\n\n"+feedback.note();result.conversation.arr.push_back(feedback.record());checkpoint();emit(AssistantEvent::Status,feedback.status());}
         result.feedback=feedback.summary();emit(AssistantEvent::Text,result.text);return true;}
@@ -281,6 +335,9 @@ struct Session {
         const auto* account=initResponse.find("account");const auto route=account?clean(str(*account,"apiProvider")):"";
         result.conversation.arr.push_back(message("developer","ARK_CLI_MODEL_NEGOTIATED: provider claude-code, CLI account"+(route.empty()?std::string():" ("+route+")")+", model "+(negotiatedModel.empty()?std::string("CLI default"):negotiatedModel)+". Usage comes from CLI result receipts."));}
     void loop(){for(;;){stopped(cancel);if(hooks.checkpoint)hooks.checkpoint();
+        // 083D: packets are handled one at a time, so a tool call that began
+        // before the compaction notice has completed and been recorded here.
+        if(active&&!restart&&reseedPending){auto request=obj();request.set("subtype",V::makeStr("interrupt"));io->send(controlRequest("ark_interrupt_"+std::to_string(++interrupts),request));restart=reseedInterrupt=true;}
         if(active&&!restart&&(!hooks.inputPending||hooks.inputPending())&&consume()){auto request=obj();request.set("subtype",V::makeStr("interrupt"));io->send(controlRequest("ark_interrupt_"+std::to_string(++interrupts),request));restart=true;emit(AssistantEvent::Status,"User steering received; interrupting the old Claude Code turn before further writes");}
         auto packet=io->receive(std::chrono::milliseconds(20));
         if(!packet){need(Clock::now()-lastPacket<std::chrono::seconds(config.timeoutSeconds),"Claude Code inactivity timeout; prior receipts retained. Inspect the current revision.");continue;}
@@ -342,9 +399,9 @@ std::vector<std::string> assistantClaudeCodeModels(const AssistantConfig& config
 AssistantResult runAssistantClaudeCode(const AssistantConfig& config,const V& input,const V& tools,const AssistantTool& callTool,const AssistantEvents& events,const std::atomic_bool* cancel,const AssistantInbox& inbox,const AssistantHistory& history,const AssistantRetryHooks& hooks){
     validateAssistantClaudeCodeConfig(config);stopped(cancel);
     Session session{config,tools,callTool,events,cancel,inbox,history,hooks};session.begin(input);
-    const auto request=assistantRequest(config,session.result.conversation,tools);const auto systemPrompt=kRolePreamble+str(request,"instructions");
-    need(systemPrompt.size()<=config.maxConversationBytes,"Claude Code role instructions exceeded the configured conversation bound.");
-    session.io=channel(config,tools,systemPrompt,cancel);need((bool)session.io,"Missing Claude Code channel.");
+    const auto request=assistantRequest(config,session.result.conversation,tools);session.systemPrompt=kRolePreamble+str(request,"instructions");
+    need(session.systemPrompt.size()<=config.maxConversationBytes,"Claude Code role instructions exceeded the configured conversation bound.");
+    session.io=channel(config,tools,session.systemPrompt,cancel);need((bool)session.io,"Missing Claude Code channel.");
     try{session.checkpoint();session.handshake();session.negotiate();session.prompt(true);session.loop();return session.result;}
     catch(...){session.interrupted();throw;}
 }

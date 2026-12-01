@@ -17,6 +17,9 @@ arkjson::Value assistantAdaptRequest(const AssistantConfig&,const arkjson::Value
 // on a model that accepts mid-conversation tool changes.
 bool assistantMessagesToolAdditions(const AssistantConfig&);
 arkjson::Value assistantNormalizeResponse(const AssistantConfig&,const arkjson::Value& providerResponse);
+// Opt-in ARK_ASSISTANT_TRACE diagnostics: appends one JSON row when the variable
+// names a file. Rows are never sent to a provider.
+void appendAssistantTraceRow(const arkjson::Value& row);
 // Read-only GET /models, no inference. Returns actual IDs without choosing one.
 std::vector<std::string> assistantProviderModels(const AssistantConfig&,const AssistantTransport& offlineTransport={});
 // Read-only Ollama /api/show metadata for the chosen installed model; no inference

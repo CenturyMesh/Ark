@@ -1,5 +1,11 @@
 # ARK roadmap A–G
 
+083D (**A.03/A.04/D.02 — Verificado no escopo local**) states shared onboarding
+sections once, keeps agent requests an exact extension between projection
+epochs and rolls old tool excerpts into a host-built task ledger on every
+connector route. No provider was called; no cost or quality claim is made.
+[Smaller agent harness and bounded request context](iterations/083D.md)
+
 082D (**B.01/D.02 — Verificado no escopo local**) lets users attach the current
 Studio view to a question or steer an active CAD turn with several views.
 [Viewport snapshots in chat](iterations/082D.md)

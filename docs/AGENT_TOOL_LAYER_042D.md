@@ -125,7 +125,9 @@ never replace `expected_revision`, and the digest is not validation.
 
 ## Request options for A/B runs (A.04)
 
-These options are off by default. Studio reads them when a run starts:
+These options are off by default. Studio reads them when a run starts. From
+083D, Studio enables stable projection by default and adds a task-ledger
+roll-up; see [CONTEXT_EPOCHS_083D.md](CONTEXT_EPOCHS_083D.md).
 
 | Variable | Option | Bounds |
 |---|---|---|
@@ -176,7 +178,8 @@ result without calling the tool again.
 the projected prefix is kept byte-identical. New items are appended verbatim
 until the request grows by `projectionStepBytes`; then the history is projected
 again.
-- This path skips graph deduplication, because it rewrites earlier items.
+- In 042D this path skipped graph deduplication, because it rewrites earlier
+  items. From 083D an epoch boundary applies it once and freezes the result.
 - It costs more request bytes per round than projecting every round. It helps
   only when the provider actually caches the prefix, so it must be measured per
   provider.
