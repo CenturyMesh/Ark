@@ -13,8 +13,11 @@
 #include <IGESControl_Writer.hxx>
 #include <IGESControl_Reader.hxx>
 #include <IFSelect_ReturnStatus.hxx>
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -23,6 +26,7 @@
 #undef NONLS
 #endif
 #include <windows.h>
+#include <psapi.h>
 #include <tlhelp32.h>
 #include <winnls.h>
 #include <stringapiset.h>
@@ -30,7 +34,28 @@
 using namespace ark::occt;
 #include "../occt/cad_import.inl"
 namespace {
-bool nativeCacheProducerLocal() noexcept{
+#ifdef _WIN32
+// 084A: the audit below depends only on the loaded module list and its paths.
+// This signature reads the same loader list without opening any file; any load
+// or unload changes it and reruns the complete audit.
+std::wstring loadedModuleSignature084A(){
+    try{
+        std::vector<HMODULE> modules(512);DWORD needed=0;
+        for(int attempt=0;attempt<4;++attempt){
+            if(!K32EnumProcessModules(GetCurrentProcess(),modules.data(),DWORD(modules.size()*sizeof(HMODULE)),&needed))return {};
+            if(needed<=modules.size()*sizeof(HMODULE))break;modules.resize(needed/sizeof(HMODULE)+64);needed=0;
+        }
+        if(!needed||needed>modules.size()*sizeof(HMODULE))return {};modules.resize(needed/sizeof(HMODULE));
+        std::wstring signature,name(32768,L'\0');
+        for(HMODULE module:modules){
+            const DWORD length=GetModuleFileNameW(module,name.data(),DWORD(name.size()));if(!length||length>=name.size())return {};
+            signature+=std::to_wstring(reinterpret_cast<std::uintptr_t>(module));signature+=L'|';signature.append(name.data(),length);signature+=L'\n';
+        }
+        return signature;
+    }catch(...){return {};}
+}
+#endif
+bool nativeCacheProducerLocalAudit() noexcept{
 #ifdef _WIN32
     try{
         std::wstring executable(32768,L'\0'),windowsDirectory(32768,L'\0');const DWORD executableLength=GetModuleFileNameW(nullptr,executable.data(),(DWORD)executable.size()),windowsLength=GetWindowsDirectoryW(windowsDirectory.data(),(UINT)windowsDirectory.size());
@@ -46,6 +71,22 @@ bool nativeCacheProducerLocal() noexcept{
     }catch(...){return false;}
 #else
     return false;
+#endif
+}
+// A resident worker serves many requests with one module list. Only a passed
+// audit is remembered, keyed by the exact list it examined; a failed or
+// unverifiable audit is repeated on the next request, as before.
+bool nativeCacheProducerLocal() noexcept{
+#ifdef _WIN32
+    static std::wstring verified;
+    const auto before=loadedModuleSignature084A();
+    if(!before.empty()&&before==verified)return true;
+    const bool local=nativeCacheProducerLocalAudit();
+    // The audit can load nothing itself; still require the same list after it.
+    if(local&&!before.empty()&&loadedModuleSignature084A()==before)verified=before;
+    return local;
+#else
+    return nativeCacheProducerLocalAudit();
 #endif
 }
 }

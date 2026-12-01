@@ -1,4 +1,5 @@
 #include "ark/native_body_cache_074b.hpp"
+#include "ark/open_profile_084a.hpp"
 #include "ark/native_result_identity_074b.hpp"
 #include "ark/sha256_074b.hpp"
 #include "ark/step_export.hpp"
@@ -20,6 +21,10 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <exception>
+#include <system_error>
+#include <thread>
+#include <vector>
 #include <cwctype>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -271,13 +276,35 @@ DocumentDerivedPayloads nativeDocumentResults(const Document& document,NativeDoc
         total+=bytes.size();records.push_back({identity->str,std::move(bytes)});
     }publish();return records;
 }
+namespace {
+// 084A: run independent, side-effect-free checks on bounded threads (the
+// caller included). Results are consumed afterwards in the original order.
+template<class Body> void independentChecks084A(size_t count,Body body){
+    unsigned cpu=1;try{cpu=std::max(1u,currentResourcePolicy071D().cpuThreads);}catch(...){}
+    const unsigned threads=count<4?1u:(unsigned)std::min<size_t>(count,std::min(8u,cpu));
+    // An exception reaches the caller as the one-thread loop would raise it:
+    // the lowest failing index wins.
+    std::atomic<size_t> next{0};std::mutex mutex;size_t failedIndex=count;std::exception_ptr failure;
+    auto run=[&]{for(size_t i=next++;i<count;i=next++)try{body(i);}catch(...){std::lock_guard<std::mutex> lock(mutex);if(i<failedIndex){failedIndex=i;failure=std::current_exception();}}};
+    std::vector<std::thread> helpers;try{for(unsigned i=1;i<threads;++i)helpers.emplace_back(run);}catch(const std::system_error&){}
+    run();for(auto& helper:helpers)helper.join();if(failure)std::rethrow_exception(failure);
+}
+struct StagedEntry084A {bool decoded=false,provenance=false,portable=false;std::string request;};
+}
 V stageNativeDocumentResults(Document& document,DocumentDerivedPayloads records){
     std::map<std::string,std::string> staged,requests;std::set<std::string> ambiguous;size_t total=0,rejected=0,legacy=0;
-    for(auto& record:records){
-        if(record.key.size()!=64||record.key.find_first_not_of("0123456789abcdef")!=std::string::npos||record.bytes.size()>NativeResultCache::maxEntry||record.bytes.size()>maxDocumentDerivedBytes-total){++rejected;continue;}
-        V checked;if(!NativeResultCache::decode(record.key,record.bytes,checked)){++rejected;continue;}
-        std::string request,producer;const bool portable=NativeResultCache::portableIdentity(checked,request,producer);
-        if(checked.find("native_cache_provenance")&&!portable){++rejected;continue;}
+    auto plausible=[](const DocumentDerivedPayload& record){return record.key.size()==64&&record.key.find_first_not_of("0123456789abcdef")==std::string::npos&&record.bytes.size()<=NativeResultCache::maxEntry;};
+    // Each entry's digest check and parse is independent and has no side
+    // effects; only the outcome needed below is retained, never the parse.
+    std::vector<StagedEntry084A> entries(records.size());
+    {OpenPhase084A phase("load.stage.sub_entry_hash_parse");independentChecks084A(records.size(),[&](size_t i){
+        if(!plausible(records[i]))return;V checked;if(!NativeResultCache::decode(records[i].key,records[i].bytes,checked))return;
+        auto& entry=entries[i];entry.decoded=true;std::string producer;entry.portable=NativeResultCache::portableIdentity(checked,entry.request,producer);entry.provenance=checked.find("native_cache_provenance")!=nullptr;});}
+    for(size_t index=0;index<records.size();++index){auto& record=records[index];const auto& entry=entries[index];
+        if(!plausible(record)||record.bytes.size()>maxDocumentDerivedBytes-total){++rejected;continue;}
+        if(!entry.decoded){++rejected;continue;}
+        const std::string& request=entry.request;const bool portable=entry.portable;
+        if(entry.provenance&&!portable){++rejected;continue;}
         const auto bytes=record.bytes.size();
         if(!staged.emplace(record.key,std::move(record.bytes)).second){++rejected;continue;}total+=bytes;
         if(portable){if(!requests.emplace(request,record.key).second)ambiguous.insert(request);}else ++legacy;
@@ -293,20 +320,27 @@ static V cachedNativeRequest(const V& request){
     if(nativeCancelled())throw std::runtime_error(nativeCancelText);
     ++nativeRequests;++totalNativeRequests;
     V bounded=request;bounded.set("native_threads",V::makeNum(effectiveNativeBudget()));
+    OpenPhase084A identityPhase("native.cache_identity");
     const auto worker=workerPath();NativeResultCache cache(bounded,worker);V hit;
+    identityPhase.stop();OpenPhase084A lookupPhase("native.local_lookup");
     if(cache.lookup(hit)){if(activeNativeDocumentResults)activeNativeDocumentResults->discard(cache.key,cache.resolvedRequestIdentity);++totalNativeCacheHits;return cache.identified(std::move(hit));}
+    lookupPhase.stop();
     if(!cache.entry.empty())++totalNativeCacheMisses;
-    std::string portable,storedKey;
+    std::string portable,storedKey;OpenPhase084A takePhase("native.saved_take_decode");
     if(!cache.entry.empty()&&activeNativeDocumentResults&&activeNativeDocumentResults->take(cache.key,cache.resolvedRequestIdentity,storedKey,portable)&&NativeResultCache::decode(storedKey,portable,hit)){
+        takePhase.stop();
         std::string savedRequest,savedProducer;const bool hasIdentity=NativeResultCache::portableIdentity(hit,savedRequest,savedProducer);
         // Old opaque keys remain usable only under the original exact-key rule.
         // A new receipt is independently matched to the current effective input.
         const bool mismatch=(hasIdentity&&savedRequest!=cache.resolvedRequestIdentity)||(!hasIdentity&&storedKey!=cache.key);
         V restore=V::makeObj();restore.set("operation",V::makeStr("restore_native_result"));restore.set("resolved_request",bounded);restore.set("saved_result",std::move(hit));restore.set("native_threads",V::makeNum(effectiveNativeBudget()));
-        try{if(mismatch)throw std::runtime_error("Saved native request identity mismatch");auto result=executeNativeRequest(restore,worker,cache.producerIdentity);if(hasIdentity)result.set("native_snapshot_source_producer_sha256",V::makeStr(savedProducer));++totalNativeDocumentRestores;result=cache.identified(std::move(result));cache.store(result);return result;}
+        try{if(mismatch)throw std::runtime_error("Saved native request identity mismatch");OpenPhase084A restorePhase("native.saved_restore_worker");auto result=executeNativeRequest(restore,worker,cache.producerIdentity);restorePhase.stop();if(hasIdentity)result.set("native_snapshot_source_producer_sha256",V::makeStr(savedProducer));++totalNativeDocumentRestores;result=cache.identified(std::move(result));OpenPhase084A storePhase("native.local_store");cache.store(result);return result;}
         catch(const std::exception& error){++totalNativeDocumentRejections;std::lock_guard<std::mutex> lock(nativeDocumentRejectionMutex);nativeDocumentLastRejection=std::string(error.what()).substr(0,1200);const auto reason=nativeDocumentLastRejection.substr(0,240);if(nativeDocumentRejectionReasons.count(reason)||nativeDocumentRejectionReasons.size()<16)++nativeDocumentRejectionReasons[reason];else ++nativeDocumentRejectionReasons["other"];/* Reconstruct this request normally. */}
     }
-    auto result=cache.identified(executeNativeRequest(bounded,worker,cache.producerIdentity));cache.store(result);return result;
+    takePhase.stop();
+    OpenPhase084A evaluatePhase("native.evaluate_worker");
+    auto worked=executeNativeRequest(bounded,worker,cache.producerIdentity);evaluatePhase.stop();
+    auto result=cache.identified(std::move(worked));OpenPhase084A storePhase("native.local_store");cache.store(result);return result;
 }
 const VerifiedNativeResultIdentity074B& lastVerifiedNativeResultIdentity074B() noexcept {return verifiedNativeResult074;}
 V nativeWorkerRequest(const V& request){try{return cachedNativeRequest(request);}catch(...){verifiedNativeResult074={};throw;}}
@@ -318,6 +352,12 @@ V nativeBooleanSequenceRequest(const V& request){
 void disableProcessPowerThrottling(){
 #ifdef _WIN32
     optOutOfPowerThrottling(GetCurrentProcess());
+#endif
+}
+void prepareNativeProducerIdentity084A() noexcept{
+#ifdef _WIN32
+    // Same conditions as NativeResultCache: no identity when the cache is off.
+    try{if(const char* enabled=std::getenv("ARK_NATIVE_RESULT_CACHE");enabled&&std::string(enabled)=="0")return;OpenPhase084A phase("native.producer_prepare");(void)NativeResultCache::producer(workerPath());}catch(...){}
 #endif
 }
 NativeRequestControlScope::NativeRequestControlScope(std::function<bool()> cancelled,unsigned limitMs):previousCancel(nativeCancel),previousLimit(nativeLimitMs),cancel(std::move(cancelled)){

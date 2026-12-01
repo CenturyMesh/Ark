@@ -1,5 +1,6 @@
 #include "ark/image_validation_074b.hpp"
 #include "ark/native_body_cache_074b.hpp"
+#include "ark/open_profile_084a.hpp"
 #include <tuple>
 #include <atomic>
 #include "ark/agent_activity.hpp"
@@ -258,7 +259,7 @@ void validated(Document& d,bool geometry=true){
     verifyAssemblyExternalReferences(d);
     std::string manufacturingError;if(!validateManufacturingRoutes(d,manufacturingError))throw std::runtime_error(manufacturingError);
     if(std::any_of(d.assembly.begin(),d.assembly.end(),[](const AssemblyNode& n){return specializedAssemblyPattern(n.pattern);})){std::string patternError;if(!validateAssemblyPatternAuthoring(d,patternError))throw std::runtime_error(patternError);}
-    if(geometry)d.recompute();
+    if(geometry){OpenPhase084A phase("session.validate.sub_recompute");d.recompute();}
     else {d.recomputeMs=0;d.recomputeEvaluated=0;d.recomputeReused=d.evalBodies.size();d.recomputeProjectionBuilds=0;d.recomputeProjectionReused=0;d.parallelFeatures=0;d.peakParallelFeatures=0;resetEvaluationDiagnostics074B(d,"placement_only");}
     if(!d.parameterError.empty())throw std::runtime_error(d.parameterError);
     for(auto& r:d.lastResults)if(!r.ok)throw std::runtime_error("Feature #"+std::to_string(r.id)+": "+r.error);
@@ -1566,8 +1567,10 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
         }
         if(tool=="doc_load"){
             Document next;std::string error;
-            if(!loadDocument(str(args,"path").c_str(),next,&error))throw std::runtime_error(error);
-            validated(next);remember(true);document=std::move(next);memorySessionScope.clear();++revision;prepared_.clear();return result(info());
+            {OpenPhase084A phase("session.load_document");if(!loadDocument(str(args,"path").c_str(),next,&error))throw std::runtime_error(error);}
+            {OpenPhase084A phase("session.validate_and_recompute");validated(next);}
+            {OpenPhase084A phase("session.remember_previous");remember(true);}
+            OpenPhase084A publishPhase("session.publish_info");document=std::move(next);memorySessionScope.clear();++revision;prepared_.clear();return result(info());
         }
         if(tool=="mesh_inspect"){
             auto& cached=meshCache(args);V report=cached.report.json();report.set("topology_fingerprint",V::makeStr(meshTopologyFingerprint(cached.mesh)));

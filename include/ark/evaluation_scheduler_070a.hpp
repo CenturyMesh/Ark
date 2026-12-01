@@ -16,6 +16,11 @@ struct EvaluationSchedulerDiagnostics070A {
     std::uint64_t minimumPayloadLimitBytes=0;
     unsigned peakOwnerNativeThreads=0;
     std::uint64_t peakAdmittedPayloadBytes=0,largestJobSnapshotBytes=0,sharedInputBytesReferenced=0;
+    // 084A: saved-sketch extrusions whose closure was proven static, and how
+    // many of them were actually evaluated as pool jobs in this recompute.
+    std::size_t staticSketchExtrusions084A=0,staticSketchExtrusionJobs084A=0;
+    // 084A: most completed results held before their ordered publication.
+    std::size_t peakUnpublishedResults084A=0;
 };
 EvaluationSchedulerDiagnostics070A evaluationSchedulerDiagnostics070A();
 }
