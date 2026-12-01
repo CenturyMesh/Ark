@@ -116,13 +116,13 @@ static void studioDefaultChecks(){
     };
     check(ark::AssistantConfig{}.projectionStepBytes==0&&ark::AssistantConfig{}.projectionResetEpochs==0,"core defaults stay off so external hosts opt in");
     check(ark::assistantProactiveProjectionBytes(ark::assistantProviderPreset("openai"))==512*1024&&ark::assistantProactiveProjectionBytes(ark::assistantProviderPreset("ollama"))==96*1024,"proactive projection thresholds are unchanged");
-    check(apply("openai",{})==std::make_pair(std::size_t(128*1024),3u)&&apply("claude",{})==std::make_pair(std::size_t(128*1024),3u),"Studio default step is a quarter of the 512 KiB cloud threshold, ledger every third epoch");
-    check(apply("ollama",{})==std::make_pair(std::size_t(24*1024),3u),"Studio default step is a quarter of the 96 KiB Ollama threshold");
+    check(apply("openai",{})==std::make_pair(std::size_t(256*1024),3u)&&apply("claude",{})==std::make_pair(std::size_t(256*1024),3u),"Studio default step is half the 512 KiB cloud threshold, ledger every third epoch");
+    check(apply("ollama",{})==std::make_pair(std::size_t(48*1024),3u),"Studio default step is half the 96 KiB Ollama threshold");
     check(apply("openai",{{"ARK_PROJECTION_STEP_BYTES","0"},{"ARK_PROJECTION_RESET_EPOCHS","0"}})==std::make_pair(std::size_t(0),0u),"an explicit 0 disables stable projection and the ledger");
     check(apply("openai",{{"ARK_PROJECTION_STEP_BYTES","65536"},{"ARK_PROJECTION_RESET_EPOCHS","7"}})==std::make_pair(std::size_t(65536),7u),"explicit values are used");
     check(apply("openai",{{"ARK_PROJECTION_STEP_BYTES","100"},{"ARK_PROJECTION_RESET_EPOCHS","5000"}})==std::make_pair(std::size_t(16*1024),1024u),"explicit values keep their bounds");
     check(apply("openai",{{"ARK_PROJECTION_STEP_BYTES","99999999999"}}).first==4*1024*1024,"step upper bound is 4 MiB");
-    check(apply("openai",{{"ARK_PROJECTION_STEP_BYTES","abc"},{"ARK_PROJECTION_RESET_EPOCHS","-1"}})==std::make_pair(std::size_t(128*1024),3u),"unparsable values keep the Studio default");
+    check(apply("openai",{{"ARK_PROJECTION_STEP_BYTES","abc"},{"ARK_PROJECTION_RESET_EPOCHS","-1"}})==std::make_pair(std::size_t(256*1024),3u),"unparsable values keep the Studio default");
 }
 
 // ---------------------------------------------------------------- ledger unit checks (d)

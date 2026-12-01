@@ -58,7 +58,7 @@ available when another role matters.
 | `id` | 1–32 letters, digits, `_` or `-`; unique in the batch |
 | `{"$ref":"id.path"}` | Anywhere in `args`: the value at `path` in an earlier row's full result |
 | `paths` | 1–32 nested values to return instead of the whole result; not combined with `fields` |
-| `max_bytes` | 256–262,144; a larger row returns its shape instead of its data |
+| `max_bytes` | 256–262,144 bytes. From 085A an estimate above 256 can be waived for a small successful row. The row reports the requested and actual sizes in `max_bytes_waived`. |
 
 **Paths.** A path joins steps with dots. Each step is one of:
 - `key`;
@@ -98,8 +98,9 @@ keys available there.
 |---|---|
 | `QUERY_BATCH_ROW_SKIPPED` | The row references a row that failed |
 | `QUERY_BATCH_REF_UNRESOLVED` | A reference names an absent value |
-| `QUERY_BATCH_PATH_MISSING` | A requested path is absent; returns the available fields, without a full result dump |
-| `QUERY_BATCH_ROW_TOO_LARGE` | The row is above `max_bytes`; returns each top-level field's type, count and bytes, and from 047D the child key names of object fields (up to 32, `keys_truncated` beyond) |
+| `QUERY_BATCH_PATH_MISSING` | `missing_paths` names each absent path. `resolved_paths` carries the requested values that exist. If their combined size exceeds the explicit `max_bytes`, `resolved_paths_bytes` reports their sizes. |
+| `QUERY_BATCH_FIELD_MISSING` | The row lists missing and available fields. `observed_result` carries the original result up to the explicit limit or 64 KiB by default. Larger results carry `result_keys` and the selected fields that fit or their sizes. |
+| `QUERY_BATCH_ROW_TOO_LARGE` | An oversized row returns field types, counts, byte sizes and up to 32 child names per object. A 256-byte estimate always returns the shape of an oversized result. With a higher estimate, a successful row up to 16 KiB, or an `agent_onboard` guide up to 64 KiB, can be returned whole. |
 
 Other rows are unaffected. Batches without these fields keep the
 [032D contract](AGENT_CONTRACTS_032D.md).
@@ -125,15 +126,16 @@ never replace `expected_revision`, and the digest is not validation.
 
 ## Request options for A/B runs (A.04)
 
-These options are off by default. Studio reads them when a run starts. From
-083D, Studio enables stable projection by default and adds a task-ledger
-roll-up; see [CONTEXT_EPOCHS_083D.md](CONTEXT_EPOCHS_083D.md).
+Studio reads these options when a run starts. It enables stable projection,
+rolls old results into the task ledger and, from 085A, sends a role-specific
+cache key on the ChatGPT plan route. [Context epochs](CONTEXT_EPOCHS_083D.md)
 
 | Variable | Option | Bounds |
 |---|---|---|
 | `ARK_RESULT_HANDLE_BYTES` | `AssistantConfig::resultHandleBytes` | 4096–1,048,576 |
 | `ARK_PROJECTION_STEP_BYTES` | `AssistantConfig::projectionStepBytes` | 16,384–4,194,304 |
 | `ARK_PROMPT_CACHE_KEY=role` | `AssistantConfig::stablePromptCacheKey` | API-key OpenAI only |
+| `ARK_PROMPT_CACHE_KEY=none` | `AssistantConfig::planPromptCacheKey=false` | Disables the Studio default for the ChatGPT plan route |
 | `ARK_DEFER_SPECIALIST_TOOLS=0` | `AssistantConfig::deferSpecialistTools=false` | — |
 | `ARK_ANTHROPIC_TOOL_ADDITIONS=1` | `AssistantConfig::anthropicToolAdditions` | first-party Claude Messages only |
 
@@ -157,7 +159,9 @@ list, at the cost of more schema bytes in every round.
 
 **Stable cache key.** `ARK_PROMPT_CACHE_KEY=role` keys OpenAI prompt caching by
 model, instructions, role and leading guide, without the tool list or the
-projection header. The ChatGPT plan path stays unkeyed.
+projection header. From 085A Studio sends that same role key on the ChatGPT
+plan path unless `ARK_PROMPT_CACHE_KEY=none`
+([085A](iterations/085A.md)).
 
 **Result handles.** A successful read whose structured result is larger than
 `resultHandleBytes` enters history as a handle receipt. The receipt contains:
@@ -183,6 +187,10 @@ again.
 - It costs more request bytes per round than projecting every round. It helps
   only when the provider actually caches the prefix, so it must be measured per
   provider.
+- From 085A Studio uses a step of half the proactive threshold (256 KiB for
+  cloud models, 48 KiB for Ollama) when the variable is absent. `0` restores
+  projection in every round. The core default of
+  `AssistantConfig::projectionStepBytes` is still zero.
 
 ## Cache-stable Messages notes (A.04)
 

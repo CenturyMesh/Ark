@@ -189,6 +189,14 @@ void testPromptCacheKey(){
     check(a.find("prompt_cache_key")->str.find("First turn")==std::string::npos&&a.find("prompt_cache_key")->str.size()==36,"prompt cache key is an opaque digest, not request text");
     const V readOnly=json(R"([{"name":"doc_info","description":"Inspect current document","inputSchema":{"type":"object"}}])");check(assistantRequest(openai,first,readOnly).find("prompt_cache_key")->str!=a.find("prompt_cache_key")->str,"roles with different tool catalogs use different cache keys");
     auto plan=openai;plan.authMode=AssistantAuthMode::ChatGptPlan;check(!assistantRequest(plan,first,tools).find("prompt_cache_key"),"ChatGPT plan Responses requests stay unkeyed (keyed plan runs reported no cached tokens)");
+    // 085A: the core leaves the plan route unkeyed; a host opts in, and Studio
+    // does unless the option is "none".
+    check(assistantPlanCacheKeyOption(nullptr)&&assistantPlanCacheKeyOption("")&&assistantPlanCacheKeyOption("plan")&&assistantPlanCacheKeyOption("role")&&!assistantPlanCacheKeyOption("none"),"the plan cache key is on for a host run unless the option is none");
+    auto keyedPlan=plan;applyAssistantProjectionDefaults(keyedPlan,{});keyedPlan.traceRole="assistant";const auto keyed=assistantRequest(keyedPlan,first,tools);const auto* planKey=keyed.find("prompt_cache_key");
+    check(planKey&&planKey->str.rfind("ark-",0)==0&&planKey->str.size()==36,"an opted-in ChatGPT plan request sends an opaque role key");
+    {const std::string sent=planKey->str;check(assistantRequest(keyedPlan,later,readOnly).find("prompt_cache_key")->str==sent,"the plan role key survives history growth and tool loads");}
+    applyAssistantProjectionDefaults(keyedPlan,[](const char* name){return std::string(name)=="ARK_PROMPT_CACHE_KEY"?"none":nullptr;});
+    check(!assistantRequest(keyedPlan,first,tools).find("prompt_cache_key"),"the Studio off switch removes the plan key from the wire request");
     for(auto config:{configured("grok"),configured("custom")})check(!assistantRequest(config,first,tools).find("prompt_cache_key"),"other Responses providers receive no OpenAI-specific cache field");
     // 042D A/B option: one key per role across topic loads and projection.
     auto stable=openai;stable.stablePromptCacheKey=true;stable.traceRole="lead";const auto key=assistantRequest(stable,first,tools).find("prompt_cache_key")->str;

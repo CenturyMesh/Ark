@@ -1,5 +1,9 @@
 # ARK roadmap A–G
 
+085A (**A.04/D.02 — Parcial**) increases the default projection step, adds
+role-specific cache routing for ChatGPT plan requests and preserves usable
+results from partially successful batch projections. [085A evidence](iterations/085A.md)
+
 084A (**A.02/A.04 — Verificado no escopo local**) opens documents and rebuilds
 after edits with less fixed work per native request and more parallel feature
 evaluation, with identical geometry, journal checks and rejections. Measured

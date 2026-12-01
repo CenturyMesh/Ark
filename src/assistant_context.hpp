@@ -418,7 +418,10 @@ inline V project(const V& history,std::size_t byteLimit,std::size_t recencyBytes
             if(!batchRowMatchesQuery(query,row,j)||!error||error->t!=V::Bool)continue;
             const auto* returned=row.find("args");
             const auto key=readEvidenceKey(tool,*values),executedKey=readEvidenceKey(tool,returned?*returned:*values);if(successful(row)){resolvedRead(key);resolvedRead(executedKey);continue;}if(!error->b)continue;
-            V evidence=V::makeObj();evidence.set("query_index",V::makeNum((double)j));evidence.set("tool",V::makeStr(tool));evidence.set("arguments",*values);evidence.set("receipt",payload(row));
+            // The retained packet names what to correct. Values a partly
+            // resolved projection returned were evidence of that round only.
+            V packet=payload(row);if(packet.t==V::Obj)packet.obj.erase(std::remove_if(packet.obj.begin(),packet.obj.end(),[](const auto& entry){return entry.first=="resolved_paths";}),packet.obj.end());
+            V evidence=V::makeObj();evidence.set("query_index",V::makeNum((double)j));evidence.set("tool",V::makeStr(tool));evidence.set("arguments",*values);evidence.set("receipt",std::move(packet));
             if(returned&&executedKey!=key)evidence.set("executed_arguments",*returned);
             resolvedRead(key);resolvedRead(executedKey);failedReads.insert_or_assign(key,FailedRead{i,executedKey,std::move(evidence)});
         }

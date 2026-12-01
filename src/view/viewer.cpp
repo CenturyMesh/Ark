@@ -3289,6 +3289,7 @@ static void askAgentAboutBody(int body){
 // ARK_DEFER_SPECIALIST_TOOLS=0 and ARK_ANTHROPIC_TOOL_ADDITIONS=1. 083D CLI routes:
 // the Claude Code compaction restart (ARK_CLI_COMPACTION_RESEED=0 turns it off)
 // and the opt-in lower session-start threshold ARK_CLI_SESSION_PROJECTION_BYTES.
+// From 085A the ChatGPT plan route uses a role key unless ARK_PROMPT_CACHE_KEY=none.
 // The single assistant's conversation carries its projection epochs and task
 // ledger across runs (g_assistantProjectionState); a run starts it clean when
 // g_conversation was replaced, cleared or edited. Team roles own one state each.
