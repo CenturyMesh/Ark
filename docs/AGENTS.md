@@ -239,6 +239,12 @@ changed. Fingerprints detect change; `expected_revision` still governs writes.
 Failed reads stay visible but no longer block completion by default. See
 [042D](iterations/042D.md) and [the tool layer](AGENT_TOOL_LAYER_042D.md).
 
+From 086D, an oversized successful `query_batch` row carries an outline and
+the original revision. Pass `select_query` or `next_query` directly to
+`query_batch`. For an absent selector, inspect `available_paths` at the
+failing object. Use actual measured values from the selection or pages for
+engineering decisions. [Retained reads and recovery](iterations/086D.md)
+
 041D read receipts include `team_progress.next_action`. Follow the actual
 target-specific recovery; repeated coordination evidence is not a new design
 checkpoint. A rejected selector is superseded automatically only when later full

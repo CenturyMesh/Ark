@@ -1,5 +1,9 @@
 # ARK roadmap A–G
 
+086D (**A.04/D.02 — Parcial**) retains large inspection results for bounded
+reads at the observed revision. Studio distinguishes outlines from rejected
+queries and shows the reason for a rejection. [Verification](iterations/086D.md)
+
 085A (**A.04/D.02 — Parcial**) increases the default projection step, adds
 role-specific cache routing for ChatGPT plan requests and preserves usable
 results from partially successful batch projections. [085A evidence](iterations/085A.md)

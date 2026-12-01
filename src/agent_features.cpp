@@ -86,7 +86,10 @@ std::pair<std::string,std::string> batchTarget(const std::string& reference){con
 bool resolveBatchReferences(V& value,const std::map<std::string,V>& outputs,std::string& failure){
     if(batchReference(value)){
         const auto [id,path]=batchTarget(value.obj.front().second.str);const auto& source=outputs.at(id);
-        if(path.empty()){value=source;return true;}
+        if(path.empty()){
+            if(source.dump().size()>64*1024){failure=id+" resolves to more than 64 KiB; select a field or array slice";return false;}
+            value=source;return true;
+        }
         V resolved;std::string where;if(!selectResultPath(source,path,resolved,where)){failure=value.obj.front().second.str+" is absent at "+where;return false;}
         if(resolved.dump().size()>64*1024){failure=value.obj.front().second.str+" resolves to more than 64 KiB; select fewer values";return false;}
         value=std::move(resolved);return true;
@@ -127,33 +130,96 @@ V suggestedFields(const std::string& missing,const V& result){
     static const std::map<std::string,std::string> synonyms={{"separation","distance"},{"clearance","distance"},{"gap","distance"},{"centre","center"},{"centroid","center"},{"weight","mass"},{"result","value"},{"output","value"}};
     auto stem=[](const std::string& a,const std::string& b){const size_t n=std::min(a.size(),b.size());return n>=4&&a.compare(0,n,b,0,n)==0;};
     V out=V::makeArr();
-    for(const auto& field:result.obj){bool match=false;
+    for(const auto& field:result.obj){if(field.first.size()>80)continue;bool match=false;
         for(auto wanted:words(missing)){if(const auto alias=synonyms.find(wanted);alias!=synonyms.end())wanted=alias->second;for(const auto& candidate:words(field.first))if(stem(wanted,candidate))match=true;}
         if(match&&out.arr.size()<4)out.arr.push_back(V::makeStr(field.first));}
     return out;
 }
 // Each top-level field's type, count and bytes, with one level of child names,
 // so a narrower projection is chosen without guessing.
-V batchResultShape(const V& data){
-    V keys=V::makeObj();for(const auto& field:data.obj){V shape=V::makeObj();const auto& value=field.second;shape.set("type",V::makeStr(value.t==V::Obj?"object":value.t==V::Arr?"array":value.t==V::Str?"string":value.t==V::Num?"number":value.t==V::Bool?"boolean":"null"));if(value.t==V::Arr)shape.set("count",V::makeNum((double)value.arr.size()));shape.set("bytes",V::makeNum((double)value.dump().size()));
-        if(value.t==V::Obj){V names=V::makeArr();for(const auto& child:value.obj){if(names.arr.size()==32){shape.set("keys_truncated",V::makeBool(true));break;}names.arr.push_back(V::makeStr(child.first));}shape.set("keys",names);}
-        keys.set(field.first,shape);}
+bool selectableKey(const std::string& key){return !key.empty()&&key.size()<=80&&key.find_first_of(".[]")==std::string::npos;}
+V batchAvailableFields(const V& data){
+    V names=V::makeArr();
+    for(const auto& field:data.obj){
+        if(names.arr.size()==32)break;
+        if(field.first.size()<=80)names.arr.push_back(V::makeStr(field.first));
+    }
+    return names;
+}
+V batchResultShape(const V& data,V* examples=nullptr){
+    V keys=V::makeObj();
+    size_t shapeBytes=2;
+    auto add=[&](const std::string& key,const V& value){
+        if(keys.obj.size()>=24||!selectableKey(key)||keys.find(key.c_str()))return;
+        V shape=V::makeObj();
+        const char* type=value.t==V::Obj?"object":value.t==V::Arr?"array":value.t==V::Str?"string":value.t==V::Num?"number":value.t==V::Bool?"boolean":"null";
+        shape.set("type",V::makeStr(type));
+        shape.set("bytes",V::makeNum((double)value.dump().size()));
+        const V* sample=nullptr;
+        if(value.t==V::Arr){
+            shape.set("count",V::makeNum((double)value.arr.size()));
+            if(!value.arr.empty())sample=&value.arr.front();
+        }else if(value.t==V::Obj)sample=&value;
+        else if(value.t!=V::Str||value.str.size()<=48)shape.set("value",value);
+        if(sample&&sample->t==V::Obj){
+            V names=V::makeArr();
+            for(const auto& field:sample->obj){
+                if(selectableKey(field.first)&&names.arr.size()<6)names.arr.push_back(V::makeStr(field.first));
+            }
+            if(names.arr.size()<sample->obj.size())shape.set("keys_truncated",V::makeBool(true));
+            shape.set(value.t==V::Arr?"item_keys":"keys",std::move(names));
+        }
+        const auto cost=V::makeStr(key).dump().size()+shape.dump().size()+2;
+        if(shapeBytes+cost>3072)return;
+        shapeBytes+=cost;
+        if(examples&&examples->arr.size()<6&&sample){
+            std::string path=key;
+            if(value.t==V::Arr)path+="[0:2]";
+            if(sample->t==V::Obj){
+                const V* names=shape.find(value.t==V::Arr?"item_keys":"keys");
+                if(names&&!names->arr.empty())path+="."+names->arr.front().str;
+            }
+            examples->arr.push_back(V::makeStr(path));
+        }
+        keys.set(key,std::move(shape));
+    };
+    // Surface the domain collections even when profiling counters precede them.
+    for(const char* key:{"revision","units","feature_count","instances","nodes","items","pairs","clearance","results","objects","features","assembly_nodes","mates","bom"}){
+        if(const auto* value=data.find(key))add(key,*value);
+    }
+    for(const auto& field:data.obj)if(field.second.t==V::Arr||field.second.t==V::Obj)add(field.first,field.second);
+    for(const auto& field:data.obj)add(field.first,field.second);
     return keys;
 }
 constexpr size_t batchShapeProbeBytes=256,batchSmallRowBytes=16*1024,batchGuideBytes=64*1024;
+struct BatchDelivery {
+    AgentSession& session;
+    QueryResultPages::Pins pins;
+    size_t inlineBytes=0,outlines=0;
+    size_t remaining() const{return inlineBytes>=64*1024?0:64*1024-inlineBytes;}
+    std::string hold(const std::string& tool,std::string bytes){
+        return session.queryResultPages->retain(tool,session.revision,std::move(bytes),pins);
+    }
+};
+V selectPage(const std::string& handle,const V& paths){
+    V page=V::makeObj(),args=V::makeObj();
+    page.set("handle",V::makeStr(handle));page.set("paths",paths);
+    args.set("page",std::move(page));return args;
+}
 V batchFieldSizes(const V& selected){
     V sizes=V::makeObj();
     for(const auto& entry:selected.obj)sizes.set(entry.first,V::makeNum((double)entry.second.dump().size()));
     return sizes;
 }
-void projectBatchRow(V& row,const V& query,size_t index){
+void projectBatchRow(V& row,const V& query,size_t index,BatchDelivery& delivery){
     const auto* fields=query.find("fields");if(!fields||required(row,"isError").b)return;
     const V full=required(row,"structuredContent");V compact=V::makeObj(),missing=V::makeArr();
     // "structuredContent" names the whole tool payload, not a field inside it.
     if(std::any_of(fields->arr.begin(),fields->arr.end(),[](const V& key){return key.t==V::Str&&key.str=="structuredContent";}))return;
     for(const auto& key:fields->arr){if(const auto* value=full.find(key.str.c_str()))compact.set(key.str,*value);else missing.arr.push_back(key);}
     if(missing.arr.empty()){batchContent(row,compact);return;}
-    V available=V::makeArr();std::string names;for(const auto& field:full.obj){available.arr.push_back(V::makeStr(field.first));if(!names.empty())names+=", ";names+=field.first;}
+    V available=batchAvailableFields(full);std::string names;for(const auto& field:available.arr){if(!names.empty())names+=", ";names+=field.str;}
+    if(available.arr.size()<full.obj.size())names+=" ...";
     V suggestions=V::makeObj();std::string hint;for(const auto& key:missing.arr){auto candidates=suggestedFields(key.str,full);if(candidates.arr.empty())continue;std::string list;for(const auto& c:candidates.arr)list+=(list.empty()?"":"|")+c.str;hint+=(hint.empty()?"; did you mean ":", ")+key.str+" -> "+list;suggestions.set(key.str,candidates);}
     V error=V::makeObj(),recovery=V::makeObj();error.set("error_code",V::makeStr("QUERY_BATCH_FIELD_MISSING"));error.set("error",V::makeStr("Requested result field is absent: "+missing.arr.front().str+hint+"; available fields: "+names));if(!suggestions.obj.empty())error.set("suggested_fields",suggestions);error.set("query_index",V::makeNum((double)index));error.set("tool",required(query,"tool"));error.set("requested_fields",*fields);error.set("missing_fields",missing);error.set("available_fields",available);error.set("tool_succeeded",V::makeBool(true));
     // 085A: the echo of the whole result is bounded. A guessed field name on a
@@ -161,35 +227,61 @@ void projectBatchRow(V& row,const V& query,size_t index){
     // caller's own max_bytes. Past the bound the row keeps the requested
     // fields that exist and the shape of the rest.
     const auto* cap=query.find("max_bytes");
-    const size_t bytes=full.dump().size(),limit=cap?static_cast<size_t>(cap->num):batchGuideBytes;
-    if(bytes<=limit){error.set("observed_result",full);
+    if(available.arr.size()<full.obj.size())error.set("available_fields_truncated",V::makeBool(true));
+    const size_t bytes=full.dump().size(),limit=std::min(delivery.remaining(),cap?static_cast<size_t>(cap->num):batchGuideBytes);
+    if(bytes<=limit){error.set("observed_result",full);delivery.inlineBytes+=bytes;
         recovery.set("action",V::makeStr("reuse_observed_result"));recovery.set("hint",V::makeStr("The tool already ran once. Read observed_result and its actual available_fields; the other successful queries need no repeat. To record this evidence (and clear a retained team error), call only the tool/args below once with valid fields or without a fields projection."));
     }else{
         V omitted=V::makeObj();omitted.set("bytes",V::makeNum((double)bytes));omitted.set("limit",V::makeNum((double)limit));error.set("observed_result_omitted",omitted);error.set("result_keys",batchResultShape(full));
         if(!compact.obj.empty()){
-            if(compact.dump().size()<=limit)error.set("resolved_fields",compact);
+            const auto selectedBytes=compact.dump().size();
+            if(selectedBytes<=limit){error.set("resolved_fields",compact);delivery.inlineBytes+=selectedBytes;}
             else error.set("resolved_fields_bytes",batchFieldSizes(compact));
         }
         recovery.set("action",V::makeStr("select_available_fields"));recovery.set("hint",V::makeStr("The tool already ran once. Its result is larger than the limit, so result_keys gives its shape and resolved_fields the requested fields that exist. Request the missing values by their actual names from available_fields; the other successful queries need no repeat."));
     }
     recovery.set("tool",required(query,"tool"));recovery.set("args",required(query,"args"));error.set("recovery",recovery);
+    if(bytes>limit){
+        const auto handle=delivery.hold(text(query,"tool"),full.dump());
+        if(!handle.empty()){
+            error.set("read_query",QueryResultPages::request(handle));
+            V paths=V::makeArr();
+            for(const auto& field:suggestions.obj)for(const auto& match:field.second.arr){
+                if(paths.arr.size()<6&&selectableKey(match.str)&&std::none_of(paths.arr.begin(),paths.arr.end(),[&](const V& p){return p.str==match.str;}))paths.arr.push_back(match);
+            }
+            const auto next=paths.arr.empty()?QueryResultPages::request(handle):selectPage(handle,paths);
+            if(!paths.arr.empty())error.set("select_query",next);
+            recovery.set("tool",V::makeStr("query_batch"));recovery.set("args",next);
+            recovery.set("hint",V::makeStr("Inspect the retained result at this revision. Use the observed field names for a new selection."));
+            error.set("recovery",recovery);
+        }
+    }
     row.set("isError",V::makeBool(true));batchContent(row,error);
 }
 V batchRecovery(const V& query,const char* hint){V recovery=V::makeObj();recovery.set("action",V::makeStr("narrow_paths"));recovery.set("hint",V::makeStr(hint));recovery.set("tool",required(query,"tool"));recovery.set("args",required(query,"args"));return recovery;}
 // paths keep only the selected values, keyed by path, plus the observed revision.
-void projectBatchPaths(V& row,const V& query,size_t index){
+void projectBatchPaths(V& row,const V& query,size_t index,BatchDelivery& delivery){
     const auto* paths=query.find("paths");if(!paths||required(row,"isError").b)return;
-    const V full=required(row,"structuredContent");V compact=V::makeObj(),missing=V::makeArr();std::string first;
+    const V full=required(row,"structuredContent");V compact=V::makeObj(),missing=V::makeArr(),availablePaths=V::makeArr();std::string first;
     for(const auto& path:paths->arr){V value;std::string where;
-        if(selectResultPath(full,path.str,value,where)){compact.set(path.str,value);continue;}
-        V absent=V::makeObj();absent.set("path",path);absent.set("at",V::makeStr(where));missing.arr.push_back(absent);
+        std::vector<std::string> alternatives;
+        if(selectResultPath(full,path.str,value,where,&alternatives)){compact.set(path.str,value);continue;}
+        V absent=V::makeObj(),choices=V::makeArr();
+        absent.set("path",path);absent.set("at",V::makeStr(where));
+        for(const auto& alternative:alternatives){
+            choices.arr.push_back(V::makeStr(alternative));
+            if(availablePaths.arr.size()<6&&std::none_of(availablePaths.arr.begin(),availablePaths.arr.end(),[&](const V& p){return p.str==alternative;}))availablePaths.arr.push_back(V::makeStr(alternative));
+        }
+        if(!choices.arr.empty())absent.set("available_paths",std::move(choices));
+        missing.arr.push_back(std::move(absent));
         if(first.empty())first=path.str+" at "+where;
     }
     if(missing.arr.empty()){
         if(const auto* revision=full.find("revision");revision&&!compact.find("revision"))compact.set("revision",*revision);
         batchContent(row,compact);return;
     }
-    V error=V::makeObj(),available=V::makeArr();for(const auto& field:full.obj)available.arr.push_back(V::makeStr(field.first));
+    V error=V::makeObj(),available=batchAvailableFields(full);
+    if(available.arr.size()<full.obj.size())error.set("available_fields_truncated",V::makeBool(true));
     error.set("error_code",V::makeStr("QUERY_BATCH_PATH_MISSING"));error.set("error",V::makeStr("Requested result path is absent: "+first));error.set("query_index",V::makeNum((double)index));error.set("tool",required(query,"tool"));error.set("requested_paths",*paths);error.set("missing_paths",missing);error.set("available_fields",available);error.set("tool_succeeded",V::makeBool(true));
     // 085A: the row stays an explicit error, and the values that did resolve
     // are kept. A guessed name then costs one corrected path, not the read.
@@ -197,39 +289,72 @@ void projectBatchPaths(V& row,const V& query,size_t index){
     const char* hint="The tool already ran. Choose paths from available_fields, or run the tool/args below without a projection.";
     if(!compact.obj.empty()){
         const auto* cap=query.find("max_bytes");
-        if(!cap||compact.dump().size()<=static_cast<size_t>(cap->num)){error.set("resolved_paths",compact);hint="The tool already ran. resolved_paths holds the requested values that exist; request only a corrected path for each entry of missing_paths, chosen from available_fields.";}
+        const auto limit=std::min(delivery.remaining(),cap?static_cast<size_t>(cap->num):batchGuideBytes);
+        const auto selectedBytes=compact.dump().size();
+        if(selectedBytes<=limit){error.set("resolved_paths",compact);delivery.inlineBytes+=selectedBytes;hint="The tool already ran. resolved_paths holds the requested values that exist; request only a corrected path for each entry of missing_paths, chosen from available_fields.";}
         else{error.set("resolved_paths_bytes",batchFieldSizes(compact));hint="The tool already ran. The paths that exist are larger than max_bytes; resolved_paths_bytes lists their sizes. Correct the entries of missing_paths from available_fields and narrow or raise max_bytes.";}
     }
     if(const auto* revision=full.find("revision"))error.set("revision",*revision);
-    error.set("recovery",batchRecovery(query,hint));
-    row.set("isError",V::makeBool(true));batchContent(row,error);
-}
-// The smallest estimate always asks for the shape of an oversized result.
-void capBatchRow(V& row,const V& query,const V& executed,size_t index){
-    const auto* cap=query.find("max_bytes");if(!cap||required(row,"isError").b)return;
-    const V& data=required(row,"structuredContent");const auto bytes=data.dump().size();if(bytes<=(size_t)cap->num)return;
-    const bool guide=text(query,"tool")=="agent_onboard";
-    if(cap->num>batchShapeProbeBytes&&bytes<=(guide?batchGuideBytes:batchSmallRowBytes)){
-        V waived=V::makeObj();
-        waived.set("reason",V::makeStr(guide?"A static onboarding guide is returned whole.":"A small row is returned whole."));
-        waived.set("bytes",V::makeNum((double)bytes));
-        waived.set("max_bytes",*cap);
-        row.set("max_bytes_waived",std::move(waived));
-        return;
-    }
-    V keys=batchResultShape(data);
-    V error=V::makeObj();error.set("error_code",V::makeStr("QUERY_BATCH_ROW_TOO_LARGE"));error.set("error",V::makeStr("Result is "+std::to_string(bytes)+" bytes, above max_bytes "+std::to_string((size_t)cap->num)+"; select the needed values with paths."));error.set("query_index",V::makeNum((double)index));error.set("tool",required(query,"tool"));error.set("tool_succeeded",V::makeBool(true));error.set("bytes",V::makeNum((double)bytes));error.set("max_bytes",*cap);error.set("result_keys",keys);
-    if(const auto* revision=data.find("revision"))error.set("revision",*revision);
-    V recovery=batchRecovery(query,"Other successful rows remain usable. Retry only this row if its values are needed. Narrow the selected paths or use the observed size.");
-    recovery.set("args",executed);
-    if(bytes<=262144){
-        V retry=V::makeObj();retry.set("tool",required(query,"tool"));retry.set("args",executed);
-        for(const char* field:{"paths","fields"})if(const auto* selected=query.find(field))retry.set(field,*selected);
-        retry.set("max_bytes",V::makeNum((double)bytes));
-        recovery.set("retry_query",std::move(retry));
+    V recovery=batchRecovery(query,hint);
+    const auto handle=delivery.hold(text(query,"tool"),full.dump());
+    if(!handle.empty()){
+        error.set("read_query",QueryResultPages::request(handle));
+        const auto next=availablePaths.arr.empty()?QueryResultPages::request(handle):selectPage(handle,availablePaths);
+        if(!availablePaths.arr.empty())error.set("select_query",next);
+        recovery.set("action",V::makeStr("read_retained_paths"));recovery.set("tool",V::makeStr("query_batch"));recovery.set("args",next);
+        recovery.set("hint",V::makeStr("The paths listed at the failing object exist in this read. Select the one that matches the measurement you need."));
     }
     error.set("recovery",std::move(recovery));
     row.set("isError",V::makeBool(true));batchContent(row,error);
+}
+// A large successful read carries a selectable, revision-bound outline.
+// Small scalar rows stay inline even after a batch reaches its inline target.
+void capBatchRow(V& row,const V& query,const V& executed,BatchDelivery& delivery){
+    if(required(row,"isError").b)return;
+    const auto* cap=query.find("max_bytes");
+    const auto& data=required(row,"structuredContent");
+    std::string serialized=data.dump();
+    const auto bytes=serialized.size();
+    const bool guide=text(query,"tool")=="agent_onboard";
+    const size_t limit=cap?static_cast<size_t>(cap->num):(guide?batchGuideBytes:32*1024);
+    const bool waive=cap&&limit>batchShapeProbeBytes&&bytes>limit&&bytes<=(guide?batchGuideBytes:batchSmallRowBytes);
+    if((bytes<=limit||waive)&&(bytes<=512||bytes<=delivery.remaining())){
+        delivery.inlineBytes+=bytes;
+        if(waive){
+            V waived=V::makeObj();
+            waived.set("bytes",V::makeNum((double)bytes));waived.set("max_bytes",*cap);
+            waived.set("reason",V::makeStr(guide?"A static onboarding guide is returned whole.":"A small row is returned whole."));
+            row.set("max_bytes_waived",std::move(waived));
+        }
+        return;
+    }
+    V outline=V::makeObj(),paths=V::makeArr();
+    auto shape=batchResultShape(data,&paths);
+    if(shape.obj.size()!=data.obj.size())outline.set("keys_truncated",V::makeBool(true));
+    outline.set("result_keys",std::move(shape));outline.set("bytes",V::makeNum((double)bytes));
+    outline.set("complete",V::makeBool(false));outline.set("revision",V::makeNum((double)delivery.session.revision));
+    if(cap)outline.set("max_bytes",*cap);
+    const auto handle=delivery.hold(text(query,"tool"),std::move(serialized));
+    if(handle.empty()){
+        outline.set("tool_succeeded",V::makeBool(true));
+        outline.set("error_code",V::makeStr("QUERY_RESULT_CAPACITY"));
+        outline.set("error",V::makeStr("This result cannot be retained. Request a narrower field or array slice from this row."));
+        outline.set("available_paths",paths);
+        if(!paths.arr.empty()&&executed.dump().size()<=2048){
+            V narrower=V::makeObj(),queries=V::makeArr(),args=V::makeObj(),recovery=V::makeObj();
+            narrower.set("tool",required(query,"tool"));narrower.set("args",executed);narrower.set("paths",paths);
+            queries.arr.push_back(std::move(narrower));args.set("queries",std::move(queries));
+            recovery.set("tool",V::makeStr("query_batch"));recovery.set("args",std::move(args));
+            outline.set("recovery",std::move(recovery));
+        }
+        row.set("isError",V::makeBool(true));
+    }else{
+        outline.set("delivery",V::makeStr("outline"));outline.set("handle",V::makeStr(handle));
+        outline.set("next_query",QueryResultPages::request(handle));
+        if(!paths.arr.empty())outline.set("select_query",selectPage(handle,paths));
+        ++delivery.outlines;
+    }
+    batchContent(row,outline);
 }
 V queryValue(AgentSession& s,const V& spec){
     const auto tool=text(spec,"tool");if(!queryTools.count(tool))throw std::runtime_error("Condition requires an allowed read-only query");
@@ -377,15 +502,21 @@ bool callAgentFeature(AgentSession& s,const std::string& tool,const V& args,V& o
     else if(tool=="pattern_plan")out=pattern(s,args);
     else if(tool=="design_solve")out=solve(s,args);
     else if(tool=="query_batch"){
-        for(const auto& field:args.obj)if(field.first!="queries")throw std::runtime_error("query_batch unknown field: "+field.first+"; accepted: queries");
+        if(const auto* page=args.find("page")){
+            if(args.obj.size()!=1)throw QueryPageError("INVALID_ARGUMENT","Pass page or queries to query_batch, one at a time.");
+            out=s.queryResultPages->read(*page,s.revision);return true;
+        }
+        for(const auto& field:args.obj)if(field.first!="queries")throw std::runtime_error("query_batch unknown field: "+field.first+"; pass queries or page");
         const auto& queries=required(args,"queries");if(queries.t!=V::Arr||queries.arr.empty()||queries.arr.size()>128)throw std::runtime_error("Batch needs 1..128 read-only queries");
-        V rows=V::makeArr();std::set<std::string> ids;
+        V rows=V::makeArr();std::set<std::string> ids;std::map<std::string,size_t> remainingUses;
         // Every structure, path and reference is checked before any row runs.
         for(size_t i=0;i<queries.arr.size();++i){const auto& query=queries.arr[i];validateBatchQuery(query,i);const std::string prefix="query_batch queries["+std::to_string(i)+"]";
             std::vector<std::string> references;batchReferences(required(query,"args"),references);
             for(const auto& reference:references){const auto [id,path]=batchTarget(reference);if(!ids.count(id))throw std::runtime_error(prefix+" $ref must name an earlier query id: "+reference);if(!path.empty())try{validateResultPath(path);}catch(const std::exception& error){throw std::runtime_error(prefix+" "+error.what());}}
+            for(const auto& reference:references)++remainingUses[batchTarget(reference).first];
             if(const auto* id=query.find("id");id&&!ids.insert(id->str).second)throw std::runtime_error(prefix+" id must be unique in the batch: "+id->str);}
         std::map<std::string,V> outputs;std::set<std::string> unavailable;
+        BatchDelivery delivery{s,{}};
         size_t errors=0;for(size_t i=0;i<queries.arr.size();++i){const auto& query=queries.arr[i];auto start=std::chrono::steady_clock::now();const auto& submitted=required(query,"args");
             std::vector<std::string> references;batchReferences(submitted,references);std::string blocked,failure;for(const auto& reference:references)if(unavailable.count(batchTarget(reference).first)){blocked=batchTarget(reference).first;break;}
             V executed=submitted,row;
@@ -394,11 +525,19 @@ bool callAgentFeature(AgentSession& s,const std::string& tool,const V& args,V& o
             else if(text(query,"tool")=="surface_control"&&surfaceControlRetainsCandidate068B(executed))throw std::runtime_error("Surface candidate plans require a direct owning-session call, not a resolved batch reference");
             else row=s.call(text(query,"tool"),executed);
             // References read the full result, before this row's own projection.
-            if(const auto* id=query.find("id")){if(required(row,"isError").b)unavailable.insert(id->str);else outputs[id->str]=required(row,"structuredContent");}
-            projectBatchRow(row,query,i);projectBatchPaths(row,query,i);capBatchRow(row,query,executed,i);
+            if(const auto* id=query.find("id");id&&remainingUses.count(id->str)){if(required(row,"isError").b)unavailable.insert(id->str);else outputs[id->str]=required(row,"structuredContent");}
+            for(const auto& reference:references){
+                const auto sourceId=batchTarget(reference).first;
+                if(--remainingUses.at(sourceId)==0)outputs.erase(sourceId);
+            }
+            projectBatchRow(row,query,i,delivery);projectBatchPaths(row,query,i,delivery);capBatchRow(row,query,executed,delivery);
+            if(text(query,"tool")=="bom_inspect"&&!required(row,"isError").b){
+                const auto& delivered=required(row,"structuredContent");
+                if(delivered.find("items")&&delivered.find("authoring_sha256"))s.observeBomInspection(delivered);
+            }
             row.set("query_index",V::makeNum((double)i));row.set("tool",required(query,"tool"));row.set("args",submitted);if(!references.empty()&&blocked.empty()&&failure.empty())row.set("resolved_args",executed);
             row.set("elapsed_ms",V::makeNum(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()));if(required(row,"isError").b)++errors;rows.arr.push_back(row);}
-        out=V::makeObj();out.set("results",rows);out.set("revision",V::makeNum((double)s.revision));out.set("error_count",V::makeNum((double)errors));
+        out=V::makeObj();out.set("results",std::move(rows));out.set("revision",V::makeNum((double)s.revision));out.set("error_count",V::makeNum((double)errors));out.set("outline_count",V::makeNum((double)delivery.outlines));
     }else return false;
     return true;
 }
@@ -493,7 +632,7 @@ void appendAgentFeatureTools(V& tools){
       {"geometry_query","Batch 1..128 exact queries on one feature id/name. actions: references (filter kind, surface, oriented normal, unoriented axis, radius_mm, near+within_mm, coaxial_origin, adjacent_to; unique rejects ambiguity), properties (reference?, density_g_cm3?), curve (reference,count?,margin_mm?,fraction?), surface (reference,u?,v?), section (origin,normal), continuity (a,b,fraction_a?,fraction_b?), point_distance(point). Coordinates are feature-local mm; curve fractions use arc length. Results have index and ok; failed queries never invent values.",R"({"type":"object","properties":{"id":{"type":["integer","string"]},"queries":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"action":{"type":"string","enum":["references","properties","curve","surface","section","continuity","point_distance"]}},"required":["action"]}}},"required":["id","queries"]})"},
       {"math_eval","Deterministic vector and rigid-frame math. op add/subtract/dot/cross/distance/angle uses a,b xyz; norm/normalize uses a; frame uses origin,z,x_hint; transform_point/direction uses a,from_frame,to_frame (16 column-major values); project_plane uses a,origin,normal; line_plane also direction. convert uses value,from,to: mm/cm/m/in, deg/rad, g/kg. Incompatible units and degenerate directions reject.",R"({"type":"object","properties":{"op":{"type":"string","enum":["add","subtract","dot","cross","distance","angle","norm","normalize","frame","transform_point","transform_direction","project_plane","line_plane","convert"]},"a":{"type":"array"},"b":{"type":"array"},"origin":{"type":"array"},"normal":{"type":"array"},"direction":{"type":"array"},"z":{"type":"array"},"x_hint":{"type":"array"},"from_frame":{"type":"array"},"to_frame":{"type":"array"},"value":{"type":"number"},"from":{"type":"string"},"to":{"type":"string"}},"required":["op"]})"},
       {"doc_preview","Evaluate commands/checks on an isolated candidate, or explicitly refresh this session's retained candidate_id at the observed current expected_revision without resending commands. Refresh verifies retained targets/dependencies and supported authoring scope, rejects real conflicts, and returns a new candidate for the current document. It never commits or silently rebases an old apply. Candidates expire 300 seconds after preparation is ready; at most four are cached. Memory retention has an adaptive soft target: older proposals may be evicted, but the newest validated candidate remains retained even above it. There is no fixed per-edit memory ceiling; project boundaries invalidate candidates. recipe retains expanded commands; valid previews return candidate_id for an atomic apply without a second geometry evaluation. detail:changes returns compact partial evidence. Live document, revision and undo remain unchanged.",R"({"type":"object","properties":{"expected_revision":{"type":"integer"},"candidate_id":{"type":"string","minLength":1},"detail":{"type":"string","enum":["design","changes"],"description":"changes returns explicitly partial changed-feature summaries; design retains full compact design inventories"},"commands":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object"}},"checks":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object"}}},"required":["expected_revision"],"oneOf":[{"required":["commands"],"not":{"required":["candidate_id"]}},{"required":["candidate_id"],"not":{"anyOf":[{"required":["commands"]},{"required":["checks"]}]}}]})"},
-      {"query_batch","Run 1..128 read-only calls against one revision, once per query. Invalid structure/forbidden tools reject the batch before execution. agent_onboard requires detail:guide; object_context retains its 64-object/256KiB bounds. fields selects 1..32 distinct top-level structuredContent names, not dot paths. paths instead selects nested values (key, key[n], key[a:b], or key[] for each element), keyed by path, plus revision. An optional id lets a later query take a value from this row's full result: put {\"$ref\":\"id.path\"} anywhere in its args; the row echoes args and adds resolved_args. A reference to a failed row skips that row explicitly. max_bytes (256..262144) makes a larger row return its shape instead of its data. max_bytes 256 asks for the shape itself; a larger value is an estimate, and a row of up to 16 KiB (an agent_onboard guide up to 64 KiB) is returned whole with max_bytes_waived. Missing fields produce only that row's QUERY_BATCH_FIELD_MISSING error with available_fields, the actual observed_result when it fits that bound (otherwise result_keys and resolved_fields) and executable recovery tool/args. A missing path produces that row's QUERY_BATCH_PATH_MISSING error with missing_paths, and resolved_paths keeps the requested values that exist. Reuse retained evidence; request a fresh read only when needed. Tool/projection errors preserve all other rows. Every row has query_index (zero-based), tool, args, structuredContent/content/isError and elapsed_ms. Outer results/revision/error_count require checking each row. Prefer doc_info detail:revision and native_inspect detail:properties.",R"({"type":"object","properties":{"queries":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"},"fields":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1},"description":"Exact top-level structuredContent names. Missing fields are an individual row error with available_fields and retained observed_result; other rows remain available."},"id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,32}$","description":"Name later queries use in {\"$ref\":\"id.path\"}."},"paths":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256},"description":"Nested values to return instead of the whole result; not combined with fields."},"max_bytes":{"type":"integer","minimum":256,"maximum":262144}},"required":["tool","args"],"additionalProperties":false}}},"required":["queries"],"additionalProperties":false})"},
+      {"query_batch","Read 1..128 tools at one revision using queries, or fetch a retained result using page. Each row runs once. An id can supply a later argument with {\"$ref\":\"id.path\"}. Select fields or paths (key, key[n], key[a:b], key[]). A 256-byte probe returns the shape of an oversized result. Large reads return a successful outline: pass select_query or next_query directly to query_batch. Pages read the original result. Check complete, error_count and each row's isError. Missing paths name observed alternatives. agent_onboard requires detail:guide.",R"({"type":"object","properties":{"queries":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"},"fields":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1},"description":"Exact top-level structuredContent names. Missing fields are an individual row error with available_fields and retained observed_result; other rows remain available."},"id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,32}$","description":"Name later queries use in {\"$ref\":\"id.path\"}."},"paths":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256},"description":"Nested values to return instead of the whole result; not combined with fields."},"max_bytes":{"type":"integer","minimum":256,"maximum":262144}},"required":["tool","args"],"additionalProperties":false}},"page":{"type":"object","properties":{"handle":{"type":"string","maxLength":64},"paths":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","maxLength":256}},"offset":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":256,"maximum":65536}},"required":["handle"],"additionalProperties":false}},"additionalProperties":false,"oneOf":[{"required":["queries"]},{"required":["page"]}]})"},
       {"placement_plan","Preview a rigid placement of a free instance. node is name/id; reference defaults origin. target is {node|feature,reference?,copy?,fraction?}, {plane:name} or {frame:16-column-major-values}; mode align matches frames, center aligns area/volume centroids by translation. offset xyz uses target coordinates. Refuses grounded/mated instances and nested placements in mated assemblies. Returns doc_apply payload; use mates for persistent relations.",R"({"type":"object","properties":{"expected_revision":{"type":"integer"},"node":{"type":["integer","string"]},"reference":{"type":"string"},"target":{"type":"object"},"mode":{"type":"string","enum":["align","center"]},"offset":{"type":"array"}},"required":["expected_revision","node","target"]})"},
       {"pattern_plan","Preview equally arc-length spaced instances or point datums along one semantic edge. path is feature id/name; reference is edge name; count 2..128; margin_mm at each end; name is unique prefix. instances requires feature and optional x_hint (local Z follows curve tangent). instances/points are snapshots in path feature coordinates. solid/holes create linked version-19 native features; holes requires feature target, normal,radius,depth and optional offset. solid duplicates the feature with semantic copy.N names. 044B solid (version 47): references[] auto-chains edges into one arc-length path (first edge fixes direction/seam; reverse), no reference uses a whole wire curve feature or spline cable centerline; count 2..2048 or pitch_mm with pitch_mode fit|truncate; start_margin_mm,end_margin_mm, closed loops space without seam duplicate (phase_mm); skip[] station indices; orientation translate|x_hint|frenet|surface; surface uses support feature or the path body faces, support_faces[], project, offset_mm, flip_normal, max_deviation_mm; reference_scheme copies (<=512 names) or compact with named_copies[]. See docs/CURVE_PATTERNS_044B.md. Linked counts/margins/offsets remain editable in native payloads. Returns revision-bound doc_apply commands.",R"({"type":"object","properties":{"expected_revision":{"type":"integer"},"path":{"type":["integer","string"]},"reference":{"type":"string"},"count":{"type":"integer","minimum":2,"maximum":2048},"references":{"type":"array","items":{"type":"string"}},"pitch_mm":{"type":"number"},"pitch_mode":{"type":"string","enum":["fit","truncate"]},"start_margin_mm":{"type":"number"},"end_margin_mm":{"type":"number"},"phase_mm":{"type":"number"},"skip":{"type":"array","items":{"type":"integer"}},"reverse":{"type":"boolean"},"orientation":{"type":"string","enum":["translate","x_hint","frenet","surface"]},"support":{"type":["integer","string"]},"support_faces":{"type":"array","items":{"type":"string"}},"project":{"type":"boolean"},"offset_mm":{"type":"number"},"flip_normal":{"type":"boolean"},"max_deviation_mm":{"type":"number"},"reference_scheme":{"type":"string","enum":["copies","compact"]},"named_copies":{"type":"array","items":{"type":"integer"}},"margin_mm":{"type":"number"},"name":{"type":"string"},"mode":{"type":"string","enum":["instances","points","solid","holes"]},"offset":{"type":"array"},"normal":{"type":"array"},"radius":{"type":"number"},"depth":{"type":"number"},"feature":{"type":["integer","string"]},"x_hint":{"type":"array"}},"required":["expected_revision","path","name"]})"},
       {"design_solve","Read-only scalar parameter target solve by bounded bisection; requires a continuous bracket, aborts invalid geometry. parameter,lower,upper,target,tolerance; objective:{tool,args,path} selects a finite scalar using dot paths including array indices. max_evaluations 3..64 (default32), max_seconds <=120 (default30, checked between operations). Returns apply only on convergence. mode sensitivity returns a finite-interval secant. No global optimum or topology continuity certification.",R"({"type":"object","properties":{"expected_revision":{"type":"integer"},"parameter":{"type":"string"},"lower":{"type":"number"},"upper":{"type":"number"},"target":{"type":"number"},"tolerance":{"type":"number","exclusiveMinimum":0},"objective":{"type":"object"},"max_evaluations":{"type":"integer","minimum":3,"maximum":64},"max_seconds":{"type":"number"},"mode":{"type":"string","enum":["target","sensitivity"]}},"required":["expected_revision","parameter","lower","upper","objective"]})"}
@@ -506,7 +645,7 @@ void appendAgentFeatureTools(V& tools){
         if(std::string(d.name)=="surface_control"){schema=surfaceControlSchema059();extendSurfaceQualitySchema068B(schema);extendSurfaceNetworkSchema068B(schema);extendSurfaceOperationsSchema068B(schema);extendSurfaceOffsetSchema068B(schema);V required=V::makeArr();required.arr={V::makeStr("action"),V::makeStr("expected_revision")};schema.set("required",required);}
         if(std::string(d.name)=="query_batch"){
             V props=*schema.find("properties"),queries=*props.find("queries"),item=*queries.find("items"),fields=*item.find("properties"),name=*fields.find("tool"),names=V::makeArr();for(const auto& allowed:queryTools)names.arr.push_back(V::makeStr(allowed));names.arr.push_back(V::makeStr("agent_onboard"));name.set("enum",names);fields.set("tool",name);item.set("properties",fields);queries.set("items",item);props.set("queries",queries);schema.set("properties",props);
-            arkjson::parse(R"({"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"query_index":{"type":"integer","minimum":0},"tool":{"type":"string"},"args":{"type":"object"},"isError":{"type":"boolean"},"structuredContent":{"type":"object","description":"A result or explicit row error. QUERY_BATCH_FIELD_MISSING includes query_index, tool, requested_fields, missing_fields, available_fields, tool_succeeded:true, observed_result and recovery:{action:reuse_observed_result,tool,args,hint}."},"content":{"type":"array"},"resolved_args":{"type":"object","description":"Arguments actually executed after resolving $ref values."},"elapsed_ms":{"type":"number","minimum":0}},"required":["query_index","tool","args","structuredContent","content","isError","elapsed_ms"]}},"revision":{"type":"integer"},"error_count":{"type":"integer","minimum":0,"maximum":128}},"required":["results","revision","error_count"]})",output);
+            arkjson::parse(R"({"type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"query_index":{"type":"integer","minimum":0},"tool":{"type":"string"},"args":{"type":"object"},"isError":{"type":"boolean"},"structuredContent":{"type":"object","description":"Complete result, retained outline with continuation, or typed row error."},"content":{"type":"array"},"resolved_args":{"type":"object","description":"Arguments actually executed after resolving $ref values."},"elapsed_ms":{"type":"number","minimum":0}},"required":["query_index","tool","args","structuredContent","content","isError","elapsed_ms"]}},"revision":{"type":"integer"},"error_count":{"type":"integer","minimum":0,"maximum":128},"outline_count":{"type":"integer","minimum":0,"maximum":128},"handle":{"type":"string"},"delivery":{"enum":["selection","json_page"]},"complete":{"type":"boolean"},"values":{"type":"object"},"offset":{"type":"integer","minimum":0},"total_bytes":{"type":"integer","minimum":0},"json_fragment":{"type":"string"},"next_query":{"type":"object"}},"required":["revision"],"anyOf":[{"required":["results","error_count"]},{"required":["delivery","handle","complete"]},{"required":["error","error_code"]}]})",output);
         }else output.set("type",V::makeStr("object"));
         tool.set("name",V::makeStr(d.name));tool.set("description",V::makeStr(d.description));tool.set("inputSchema",schema);tool.set("outputSchema",output);annotations.set("readOnlyHint",V::makeBool(std::string(d.name)!="failure_export"));tool.set("annotations",annotations);tools.arr.push_back(tool);}
 }

@@ -80,6 +80,32 @@ static void correctedPreviewRecovery038d(){
         const auto snapshot=team.snapshot();check(executed==2&&snapshot.unresolvedErrors==0&&snapshot.goalState==ark::AgentGoalState::Completed,"corrected preview recipe cannot leave an impossible exact-argument blocker");
     }
 }
+static void outlinedTeamRead086d(){
+    ark::AgentTeam team;ark::AgentTeamConfig config;config.readFailuresBlockCompletion=true;config.focusedWorkflow=true;config.roles={role("engineer")};
+    int round=0,inspections=0;
+    config.roles[0].transport=[&](auto&,const V&,auto*){
+        ++round;
+        if(round==1||round==4)return call("native_"+std::to_string(round),"reference_inspect",R"({"id":7,"reference":"face.left"})");
+        if(round==2)return call("outline","query_batch",R"({"queries":[{"tool":"reference_inspect","args":{"id":7,"reference":"face.left"},"max_bytes":256}]})");
+        if(round==3){
+            check(team.snapshot().roles[0].unresolvedToolErrors==1,"An outline cleared a failed native inspection");
+            return call("page","query_batch",R"({"page":{"handle":"qr-fixture","paths":["revision"]}})");
+        }
+        if(round==5){
+            check(team.snapshot().roles[0].unresolvedToolErrors==0,"A valid continuation added a receipt-association failure");
+            return call("finish","team_finish_goal",R"({"state":"completed","summary":"Checked complete reference evidence."})");
+        }
+        return done("Verified.");
+    };
+    team.start(config,"Retain actual read failures through outlines",ark::AgentSession::tools(),[&](const std::string& name,const V& args){
+        if(name=="reference_inspect"&&++inspections==1)return json(R"({"isError":true,"structuredContent":{"error_code":"REFERENCE_MISSING","error":"missing reference","revision":3}})");
+        if(name=="query_batch"&&args.find("queries"))return json(R"({"isError":false,"structuredContent":{"revision":3,"error_count":0,"outline_count":1,"results":[{"query_index":0,"tool":"reference_inspect","args":{"id":7,"reference":"face.left"},"isError":false,"structuredContent":{"delivery":"outline","complete":false,"revision":3}}]}})");
+        if(name=="query_batch")return json(R"({"isError":false,"structuredContent":{"delivery":"selection","complete":true,"values":{"revision":3},"revision":3}})");
+        return json(R"({"isError":false,"structuredContent":{"id":7,"reference":"face.left","revision":3}})");
+    });
+    complete(team);
+    check(team.snapshot().goalState==ark::AgentGoalState::Completed&&inspections==2,"A retained page was mistaken for an exact new inspection");
+}
 static void batchReceiptAssociationRecovery038d(){
     ark::AgentTeam team;ark::AgentTeamConfig config;config.readFailuresBlockCompletion=true;config.focusedWorkflow=true;config.roles={role("engineer")};int round=0;
     config.roles[0].transport=[&](auto&,const V&,auto*){

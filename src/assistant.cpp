@@ -567,6 +567,47 @@ static V preloadedGuideReceipt(const V& args){
     V content=V::makeArr(),part=V::makeObj();part.set("type",V::makeStr("text"));part.set("text",V::makeStr(out.dump()));content.arr.push_back(part);
     V result=V::makeObj();result.set("content",content);result.set("structuredContent",out);result.set("isError",V::makeBool(false));return result;
 }
+namespace {
+V* schemaMember(V& object,const char* name){
+    for(auto& child:object.obj)if(child.first==name)return &child.second;
+    return nullptr;
+}
+void removeSchemaHelp(V& schema){
+    if(schema.t!=V::Obj)return;
+    schema.obj.erase(std::remove_if(schema.obj.begin(),schema.obj.end(),[](const auto& member){
+        return member.first=="description"||member.first=="examples"||member.first=="title"||member.first=="$comment";
+    }),schema.obj.end());
+    for(auto& [key,child]:schema.obj){
+        if(key=="properties"||key=="patternProperties"||key=="$defs"||key=="definitions"||key=="dependentSchemas"){
+            // These names belong to the payload, including properties literally named "description".
+            for(auto& named:child.obj)removeSchemaHelp(named.second);
+        }else if(key=="oneOf"||key=="allOf"||key=="anyOf"||key=="prefixItems"){
+            for(auto& item:child.arr)removeSchemaHelp(item);
+        }else if(key=="items"||key=="additionalProperties"||key=="contains"||key=="not"||key=="if"||key=="then"||key=="else"||key=="propertyNames"){
+            if(child.t==V::Arr){for(auto& item:child.arr)removeSchemaHelp(item);}
+            else removeSchemaHelp(child);
+        }
+    }
+}
+}
+void compactSharedCommandHelp(V& catalogue,const char* schemaField){
+    V *apply=nullptr,*preview=nullptr;
+    for(auto& tool:catalogue.arr){
+        const auto name=field(tool,"name");
+        if(name!="doc_apply"&&name!="doc_preview")continue;
+        if(const auto* deferred=tool.find("ark_deferred");deferred&&deferred->b)continue;
+        V* schema=schemaMember(tool,schemaField);
+        for(const char* key:{"properties","commands","items"})if(schema)schema=schemaMember(*schema,key);
+        if(name=="doc_apply")apply=schema;else preview=schema;
+    }
+    if(!apply||!preview||apply->t!=V::Obj||preview->t!=V::Obj)return;
+    const auto original=preview->dump();
+    if(apply->dump()!=original)return;
+    V compact=*preview;
+    removeSchemaHelp(compact);
+    compact.set("description",V::makeStr("The identical doc_apply.commands item in this catalogue contains the field descriptions and examples."));
+    if(compact.dump().size()<original.size())*preview=std::move(compact);
+}
 V assistantFunctionTools(const V& tools){
     require(tools.t==V::Arr&&tools.arr.size()<=128,"Assistant tools must be an MCP tool array (maximum 128).");
     V functions=V::makeArr();std::set<std::string> names;
@@ -586,7 +627,7 @@ V assistantFunctionTools(const V& tools){
         if(const auto* loaded=tool.find("ark_loaded_by");loaded&&loaded->t==V::Str)fn.set("ark_loaded_by",*loaded);
         functions.arr.push_back(std::move(fn));
     }
-    return functions;
+    compactSharedCommandHelp(functions,"parameters");return functions;
 }
 // 083D CLI session start: one projection with the session threshold (window
 // half of it); force rolls up even below the threshold (compaction restart).
@@ -786,7 +827,7 @@ static V withResultGetTool(const V& tools){
     tool.set("inputSchema",schema);annotations.set("readOnlyHint",V::makeBool(true));tool.set("annotations",annotations);out.arr.push_back(std::move(tool));return out;
 }
 static bool heldResultEligible(const std::string& name,const V& tools,const V& args,const V& result,std::size_t threshold){
-    static const std::set<std::string> excluded={"result_get","tool_feedback","activity_info","agent_onboard","snapshot","doc_preview","memory_context","usage_record"};
+    static const std::set<std::string> excluded={"result_get","query_batch","tool_feedback","activity_info","agent_onboard","snapshot","doc_preview","memory_context","usage_record"};
     if(excluded.count(name)||name.rfind("team_",0)==0||name.rfind("snapshot",0)==0||args.t!=V::Obj||!assistantToolReadOnly(tools,name,args))return false;
     const auto* failed=result.find("isError");if(!failed||failed->t!=V::Bool||failed->b)return false;
     const auto* data=result.find("structuredContent");return data&&data->t==V::Obj&&data->dump().size()>threshold;

@@ -273,6 +273,9 @@ std::shared_ptr<AssistantProjectionState> makeAssistantProjectionState();
 arkjson::Value assistantProjectionStateSummary(const AssistantProjectionState& state);
 bool assistantKeyAvailable(const AssistantConfig& config);
 arkjson::Value assistantFunctionTools(const arkjson::Value& mcpTools);
+// Deduplicate annotations only when both visible tools expose identical command
+// items. schemaField is inputSchema for compact MCP and parameters for providers.
+void compactSharedCommandHelp(arkjson::Value& catalogue,const char* schemaField);
 arkjson::Value assistantRequest(const AssistantConfig& config,const arkjson::Value& conversation,const arkjson::Value& mcpTools,bool* historyProjected=nullptr);
 // 083D CLI routes: the canonical request whose input is the retained context
 // that starts a Claude Code or ACP session. Without both ledger options, or at
