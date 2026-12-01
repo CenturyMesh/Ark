@@ -28,6 +28,18 @@ ferramentas CAD continua em [docs/AGENTS.md](docs/AGENTS.md).
   Os grafos navegam contexto; revisão atual, `object_context`, inspeção nativa
   e as regras de publicação continuam a governar edições.
 
+## Fecho de branches após o merge
+
+- Manter ativa no GitHub a eliminação automática da branch de origem após o
+  merge. O commit final continua recuperável em `refs/pull/<n>/head`.
+- Na cópia local, voltar à branch de destino com o worktree limpo e atualizar
+  as referências com `git fetch --prune`. Antes de retirar uma branch de
+  trabalho, confirmar que a sua ponta está integrada no destino ou coincide
+  com a ponta arquivada do PR já integrado por squash ou rebase. Guardar o
+  commit numa nova referência local sob `refs/archive/`.
+- Preservar a branch predefinida e qualquer branch com trabalho por integrar,
+  necessária a um PR aberto ou em uso noutro worktree.
+
 ## Identificação das iterações — obrigatório
 
 1. A identidade pública de uma iteração tem **três dígitos sequenciais e uma
