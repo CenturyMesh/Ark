@@ -96,6 +96,10 @@ struct AssistantConfig {
     // and the leading guide, not by tools or the projection header, so loading
     // a topic or projecting history keeps the same cache routing.
     bool stablePromptCacheKey=false;
+    // ChatGPT plan only: send that same role key as prompt_cache_key. Unkeyed
+    // plan requests are routed by prefix alone. Off in the core; Studio turns
+    // it on through applyAssistantProjectionDefaults (085A).
+    bool planPromptCacheKey=false;
     // First-party Claude Messages with deferSpecialistTools: send the whole tool
     // list from the start with specialist tools deferred, and surface a loaded
     // topic with tool_addition blocks, so the tool list never changes.
@@ -251,14 +255,17 @@ void validateAssistantConfig(const AssistantConfig& config);
 // History size above which completed tool exchanges are proactively projected:
 // 96 KiB for Ollama, 512 KiB for other HTTP connectors.
 std::size_t assistantProactiveProjectionBytes(const AssistantConfig& config);
-// 083D Studio defaults (the core defaults stay off). env returns a variable's
-// value or null. ARK_PROJECTION_STEP_BYTES defaults to a quarter of the
+std::size_t assistantProjectionStepOption(const AssistantConfig& config,const char* value);
+bool assistantPlanCacheKeyOption(const char* value);
+// Studio defaults (the core defaults stay off). env returns a variable's
+// value or null. ARK_PROJECTION_STEP_BYTES defaults to half of the
 // proactive threshold (bounds 16 KiB..4 MiB); ARK_PROJECTION_RESET_EPOCHS
 // defaults to 3 (bounds 1..1024). An explicit 0 disables either; an unset or
 // unparsable value keeps the default. ARK_CLI_COMPACTION_RESEED=0 turns the
 // Claude Code compaction restart off (default on). ARK_CLI_SESSION_PROJECTION_BYTES
 // opts into a lower CLI session-start threshold (bounds 16 KiB..the proactive
 // threshold); unset, 0 or unparsable leaves the thresholds unchanged.
+// ARK_PROMPT_CACHE_KEY=none turns the ChatGPT plan role key off.
 void applyAssistantProjectionDefaults(AssistantConfig& config,const std::function<const char*(const char*)>& env);
 std::shared_ptr<AssistantProjectionState> makeAssistantProjectionState();
 // Diagnostics only: epochs, ledger_resets, frozen_prefix_items, ledger_calls,

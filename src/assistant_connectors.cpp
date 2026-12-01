@@ -132,16 +132,12 @@ V assistantAdaptRequest(const AssistantConfig& config,const V& canonicalRequest)
                 throw std::runtime_error("Invalid Responses history parameter input["+std::to_string(i)+"].call_id: expected a nonempty tool ID of at most 64 characters without whitespace or control characters. Inspect the retained tool pair before resuming; history has been preserved.");
         }
         out.set("input",input);
-        // OpenAI routes prompt caching by prefix hash plus prompt_cache_key. With
-        // store:false and no key, every role and turn competes for the same
-        // short shared prefix. Key by this role's stable prefix (model,
-        // instructions, tools and leading guide), never by user content.
-        // ChatGPT plan requests are not keyed: with the key a gpt-6-astra team
-        // reported 0 cached tokens over rounds whose requests were 88-98%
-        // byte-identical, while earlier unkeyed team runs reported 41-53%.
-        if(config.provider=="openai"&&config.authMode!=AssistantAuthMode::ChatGptPlan&&config.endpoint=="https://api.openai.com/v1/responses"){
+        // Studio uses the role's stable request prefix for the ChatGPT plan.
+        // API-key callers can also select that key when their tool list changes.
+        const bool plan=config.authMode==AssistantAuthMode::ChatGptPlan;
+        if(config.provider=="openai"&&(!plan||config.planPromptCacheKey)&&config.endpoint=="https://api.openai.com/v1/responses"){
             std::string prefix=text(out,"model")+'|'+text(out,"instructions")+'|';
-            if(config.stablePromptCacheKey){
+            if(config.stablePromptCacheKey||plan){
                 // 042D A/B option: one routing key per role for the whole run.
                 prefix+=config.traceRole+'|';
                 for(const auto& item:input.arr){const auto role=text(item,"role");if(role!="developer"&&role!="system")break;if(text(item,"content").rfind("ARK_REQUEST_HISTORY_PROJECTION_V1",0)==0)continue;prefix+=item.dump();break;}

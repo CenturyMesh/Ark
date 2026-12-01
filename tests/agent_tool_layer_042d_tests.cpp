@@ -54,6 +54,15 @@ void batchExplicitFailures(){
     batch=call(s,"query_batch",R"({"queries":[{"tool":"doc_info","args":{},"paths":["features[].id","no_such_field"]}]})");
     const auto& missing=field(row(batch,0),"structuredContent");
     check(field(missing,"error_code").str=="QUERY_BATCH_PATH_MISSING"&&field(missing,"tool_succeeded").b&&!missing.find("observed_result"),"a missing path is a row error without a full result dump");
+    check(field(row(batch,0),"isError").b&&field(field(missing,"resolved_paths"),"features[].id").arr.size()==4&&field(missing,"missing_paths").arr.size()==1&&field(field(missing,"missing_paths").arr[0],"path").str=="no_such_field"&&field(field(missing,"missing_paths").arr[0],"at").str.find("available")!=std::string::npos,"085A: the row stays an error and keeps the requested paths that exist beside the named missing path");
+    batch=call(s,"query_batch",R"({"queries":[{"tool":"doc_info","args":{},"paths":["features","no_such_field"],"max_bytes":300},{"tool":"doc_info","args":{},"fields":["revision","no_such_field"],"max_bytes":300}]})");
+    const auto& bounded=field(row(batch,0),"structuredContent");
+    check(field(bounded,"error_code").str=="QUERY_BATCH_PATH_MISSING"&&!bounded.find("resolved_paths")&&field(field(bounded,"resolved_paths_bytes"),"features").num>300,"085A: resolved values above max_bytes are reported by size only");
+    const auto& missingField=field(row(batch,1),"structuredContent");
+    check(!missingField.find("observed_result")&&field(field(missingField,"observed_result_omitted"),"limit").num==300&&field(missingField,"resolved_fields").find("revision"),"085A: missing-field evidence respects the caller's cap on small rows");
+    batch=call(s,"query_batch",R"({"queries":[{"tool":"doc_info","args":{},"paths":["nope_a","nope_b"]}]})");
+    const auto& none=field(row(batch,0),"structuredContent");
+    check(!none.find("resolved_paths")&&!none.find("resolved_paths_bytes")&&field(none,"missing_paths").arr.size()==2&&field(none,"error").str.find("nope_a")!=std::string::npos,"085A: every missing path is named and nothing is invented when none resolves");
     batch=call(s,"query_batch",R"({"queries":[{"tool":"doc_info","args":{},"max_bytes":256},{"tool":"doc_info","args":{},"paths":["feature_count"],"max_bytes":256}]})");
     const auto& large=field(row(batch,0),"structuredContent");
     check(field(large,"error_code").str=="QUERY_BATCH_ROW_TOO_LARGE"&&field(large,"bytes").num>256&&field(field(large,"result_keys"),"features").find("count"),"a row above max_bytes returns its shape, not its data");
@@ -61,9 +70,25 @@ void batchExplicitFailures(){
     V retry=V::makeObj(),queries=V::makeArr();queries.arr.push_back(field(field(large,"recovery"),"retry_query"));retry.set("queries",queries);
     const auto retried=accepted(s.call("query_batch",retry));
     check(!field(row(retried,0),"isError").b&&field(row(retried,0),"structuredContent").find("features"),"the suggested query recovers the oversized row without replaying the batch");
-    batch=call(s,"query_batch",R"({"queries":[{"tool":"agent_onboard","args":{"detail":"guide"},"max_bytes":256}]})");
-    const auto& shaped=field(field(row(batch,0),"structuredContent"),"result_keys");const auto* nested=shaped.find("modeling_031B");
-    check(nested&&field(*nested,"type").str=="object"&&field(*nested,"keys").t==V::Arr&&!field(*nested,"keys").arr.empty(),"047D: an oversized row names one level of child keys for object fields");
+    batch=call(s,"query_batch",R"({"queries":[{"tool":"doc_info","args":{"detail":"digest"},"max_bytes":256},{"tool":"doc_info","args":{"detail":"design"},"max_bytes":256},{"tool":"assembly_info","args":{},"max_bytes":256},{"tool":"plane_inspect","args":{"name":"XY"},"max_bytes":256}]})");
+    bool nestedKeys=false;std::string shapes;
+    for(const auto& oversized:field(batch,"results").arr){const auto* keys=field(oversized,"structuredContent").find("result_keys");if(!keys)continue;
+        for(const auto& entry:keys->obj){shapes+=entry.first+":"+field(entry.second,"type").str+" ";if(field(entry.second,"type").str=="object"&&entry.second.find("keys")&&field(entry.second,"keys").t==V::Arr&&!field(entry.second,"keys").arr.empty())nestedKeys=true;}}
+    check(nestedKeys,"047D: an oversized row names one level of child keys for object fields; observed "+shapes);
+    batch=call(s,"query_batch",R"({"queries":[{"tool":"agent_onboard","args":{"detail":"guide"},"max_bytes":2400},{"tool":"doc_info","args":{},"max_bytes":300},{"tool":"doc_info","args":{},"max_bytes":256},{"tool":"agent_onboard","args":{"detail":"guide"},"max_bytes":256}]})");
+    const auto& guide=row(batch,0);const auto& waived=field(guide,"max_bytes_waived");
+    check(!field(guide,"isError").b&&field(field(guide,"structuredContent"),"detail").str=="guide"&&field(waived,"max_bytes").num==2400&&field(waived,"bytes").num>2400&&field(waived,"bytes").num==(double)field(guide,"structuredContent").dump().size(),"085A: a static guide above a size estimate is returned whole and the row says the bound was not applied");
+    check(!field(row(batch,1),"isError").b&&field(field(row(batch,1),"max_bytes_waived"),"bytes").num>300&&field(field(row(batch,1),"structuredContent"),"features").arr.size()==4,"085A: a small row above a size estimate is returned whole");
+    check(field(row(batch,2),"isError").b&&field(row(batch,3),"isError").b&&!row(batch,2).find("max_bytes_waived")&&field(field(row(batch,3),"structuredContent"),"error_code").str=="QUERY_BATCH_ROW_TOO_LARGE"&&field(batch,"error_count").num==2,"085A: max_bytes 256 still returns the shape of any row");
+    AgentSession big;setup(big,120);{std::string more="[";for(int i=0;i<120;++i){if(i)more+=",";more+=R"({"op":"feature.add","type":"box","name":"More )"+std::to_string(i+1)+R"(","p":{"dx":4,"dy":5,"dz":6}})";}applyCommands(big,more+"]");}
+    const auto wholeBytes=call(big,"doc_info","{}").dump().size();
+    check(wholeBytes>16*1024&&wholeBytes<=64*1024,"fixture: a read between the small-row bound and the echo bound, bytes "+std::to_string(wholeBytes));
+    batch=call(big,"query_batch",R"({"queries":[{"tool":"doc_info","args":{},"max_bytes":4096},{"tool":"doc_info","args":{},"fields":["revision","no_such_field"],"max_bytes":4096},{"tool":"doc_info","args":{},"fields":["revision","no_such_field"]}]})");
+    check(field(field(row(batch,0),"structuredContent"),"error_code").str=="QUERY_BATCH_ROW_TOO_LARGE"&&!row(batch,0).find("max_bytes_waived"),"085A: a row above both the estimate and the small-row bound still returns its shape");
+    const auto& echoed=field(row(batch,1),"structuredContent");
+    check(field(echoed,"error_code").str=="QUERY_BATCH_FIELD_MISSING"&&!echoed.find("observed_result")&&field(field(echoed,"observed_result_omitted"),"bytes").num==(double)wholeBytes&&field(field(echoed,"resolved_fields"),"revision").t==V::Num&&field(field(echoed,"result_keys"),"features").find("count")&&field(field(echoed,"recovery"),"action").str=="select_available_fields"&&echoed.dump().size()<8*1024,"085A: a missing field on a large read keeps the fields that exist and the shape, not the whole read");
+    const auto& unbounded=field(row(batch,2),"structuredContent");
+    check(unbounded.find("observed_result")&&field(field(unbounded,"recovery"),"action").str=="reuse_observed_result","a missing field without max_bytes still echoes a result of up to 64 KiB");
     for(const auto& [args,text]:std::initializer_list<std::pair<const char*,const char*>>{
         {R"({"queries":[{"tool":"object_context","args":{"ids":{"$ref":"later.value"}}},{"id":"later","tool":"doc_info","args":{}}]})","earlier"},
         {R"({"queries":[{"id":"a","tool":"doc_info","args":{}},{"id":"a","tool":"doc_info","args":{}}]})","unique"},

@@ -235,6 +235,22 @@ static void traceAttributionChecks(){
     check(first.find("tools_bytes")->num>0&&first.find("input_composition_bytes")->find("user")&&provider[1].find("input_composition_bytes")->find("tool_results")&&provider[1].find("input_composition_bytes")->find("tool_calls"),"trace splits request bytes by schema and history kind");
     check(tool[0].find("role")->asStr()=="lead","tool rows carry the role");
 }
+// 085A: a provider round records the effort asked for and the labels the
+// provider reported, and leaves an unreported label absent.
+static void traceEffortChecks085a(){
+    const auto path=std::filesystem::temp_directory_path()/("ark-trace-085a-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".jsonl");
+    setTraceEnvironment(path.string());
+    ark::AssistantConfig config;config.model="offline-trace";config.reasoningEffort="high";int rounds=0;
+    try{ark::runAssistant(config,V::makeStr("Inspect the revision"),ark::AgentSession::tools(),[](const std::string&,const V&){return json(R"({"isError":false,"structuredContent":{"revision":4}})");},{},nullptr,
+        [&](auto&,auto&,auto*){if(++rounds>1)return finalResponse();auto response=toolResponse("effort_read","doc_info",R"({"detail":"revision"})");response.set("reasoning",json(R"({"effort":"low","summary":null})"));response.set("model",V::makeStr("served-model"));response.set("service_tier",V::makeStr("default"));return response;});}
+    catch(...){setTraceEnvironment("");throw;}
+    setTraceEnvironment("");
+    std::vector<V> provider;{std::ifstream file(path);for(std::string line;std::getline(file,line);){auto row=json(line);if(row.find("provider_round"))provider.push_back(std::move(row));}}
+    std::filesystem::remove(path);
+    check(provider.size()==2&&provider[0].find("reasoning_effort_requested")->asStr()=="high"&&provider[1].find("reasoning_effort_requested")->asStr()=="high","each provider round records the requested effort");
+    check(provider[0].find("reasoning_effort_reported")->asStr()=="low"&&provider[0].find("response_model")->asStr()=="served-model"&&provider[0].find("service_tier")->asStr()=="default","the labels a provider reports are recorded as returned");
+    check(!provider[1].find("reasoning_effort_reported")&&!provider[1].find("response_model")&&!provider[1].find("service_tier"),"a label the provider did not report stays absent");
+}
 static V lastToolOutput(const V& request){const auto& input=request.find("input")->arr;for(auto it=input.rbegin();it!=input.rend();++it)if(it->find("type")&&it->find("type")->asStr()=="function_call_output")return json(it->find("output")->asStr());return V{};}
 static const V& payloadOf(const V& result){const auto* data=result.find("structuredContent");return data?*data:result;}
 // 042D A/B option: a large read enters history as a handle that result_get reads.
@@ -371,6 +387,38 @@ static void stableProjectionChecks(){
         [&](auto&,const V& request,auto*){inputs.push_back(*request.find("input"));++rounds;return rounds<5?toolResponse(("new_"+std::to_string(rounds)).c_str(),"doc_info",(R"({"detail":"revision","n":)"+std::to_string(100+rounds)+"}").c_str()):finalResponse();});
     check(inputs.size()==5&&inputs[0].arr.front().find("content")->asStr().rfind("ARK_REQUEST_HISTORY_PROJECTION_V1",0)==0,"the oversized history is projected");
     for(size_t k=1;k<inputs.size();++k){const auto& previous=inputs[k-1].arr;const auto& next=inputs[k].arr;bool prefix=next.size()>previous.size();for(size_t i=0;prefix&&i<previous.size();++i)prefix=previous[i].dump()==next[i].dump();check(prefix,"each request extends the previous projected request byte for byte");}
+}
+// 085A: Studio keeps the projected prefix stable unless the option is "0".
+// Both arms replay the same fourteen requests over the same oversized history.
+static void stableProjectionDefaultChecks085a(){
+    ark::AssistantConfig cloud;cloud.model="offline-stable-default";ark::AssistantConfig local=cloud;local.provider="ollama";
+    check(ark::assistantProactiveProjectionBytes(cloud)==512u*1024u&&ark::assistantProactiveProjectionBytes(local)==96u*1024u,"local models keep the smaller projection bound");
+    check(ark::assistantProjectionStepOption(cloud,nullptr)==256u*1024u&&ark::assistantProjectionStepOption(cloud,"")==256u*1024u&&ark::assistantProjectionStepOption(local,nullptr)==48u*1024u,"an absent option selects half the proactive bound");
+    check(ark::assistantProjectionStepOption(cloud,"0")==0,"0 selects projection in every round");
+    check(ark::assistantProjectionStepOption(cloud,"65536")==65536u&&ark::assistantProjectionStepOption(cloud,"1")==16u*1024u&&ark::assistantProjectionStepOption(cloud,"99999999999999999999999")==4u*1024u*1024u,"an explicit step is clamped to its bounds");
+    check(ark::assistantProjectionStepOption(cloud,"-5")==256u*1024u&&ark::assistantProjectionStepOption(cloud,"64k")==256u*1024u,"an unparsable option keeps the default");
+    struct Reuse {size_t pairs=0,extensions=0,reused=0,sent=0;};
+    auto measure=[&](const char* option){
+        V history=json(R"([{"role":"user","content":"Inspect every bracket."}])");const std::string bulk(8000,'x'),fresh(30000,'y');
+        for(int i=0;i<80;++i){const auto id="old_"+std::to_string(i);V call=V::makeObj();call.set("type",V::makeStr("function_call"));call.set("call_id",V::makeStr(id));call.set("name",V::makeStr("doc_info"));call.set("arguments",V::makeStr("{\"detail\":\"revision\",\"n\":"+std::to_string(i)+"}"));history.arr.push_back(call);
+            V output=V::makeObj();output.set("type",V::makeStr("function_call_output"));output.set("call_id",V::makeStr(id));output.set("output",V::makeStr(R"({"isError":false,"structuredContent":{"revision":4,"notes":")"+bulk+std::to_string(i)+R"("}})"));history.arr.push_back(output);}
+        auto config=cloud;config.projectionStepBytes=ark::assistantProjectionStepOption(config,option);std::vector<V> inputs;int rounds=0;
+        ark::runAssistant(config,history,ark::AgentSession::tools(),[&](const std::string&,const V& args){V out=json(R"({"isError":false,"structuredContent":{"revision":4}})");member(out,"structuredContent").set("n",*args.find("n"));member(out,"structuredContent").set("notes",V::makeStr(fresh+args.find("n")->dump()));return out;},{},nullptr,
+            [&](auto&,const V& request,auto*){inputs.push_back(*request.find("input"));++rounds;return rounds<14?toolResponse(("grow_"+std::to_string(rounds)).c_str(),"doc_info",(R"({"detail":"revision","n":)"+std::to_string(100+rounds)+"}").c_str()):finalResponse();});
+        Reuse out;
+        for(size_t k=1;k<inputs.size();++k){const auto& previous=inputs[k-1].arr;const auto& next=inputs[k].arr;size_t same=0;
+            while(same<previous.size()&&same<next.size()&&previous[same].dump()==next[same].dump())++same;
+            ++out.pairs;if(same==previous.size()&&next.size()>previous.size())++out.extensions;
+            for(size_t i=0;i<next.size();++i){const auto bytes=next[i].dump().size();out.sent+=bytes;if(i<same)out.reused+=bytes;}}
+        return out;
+    };
+    const auto stable=measure(nullptr),moving=measure("0");
+    std::cout<<"STABLE_PROJECTION_DEFAULT_085A {\"follow_up_requests\":"<<stable.pairs<<",\"stable_extensions\":"<<stable.extensions<<",\"stable_history_reuse\":"<<(double)stable.reused/(double)stable.sent<<",\"stable_mean_history_bytes\":"<<stable.sent/std::max<size_t>(stable.pairs,1)
+        <<",\"every_round_extensions\":"<<moving.extensions<<",\"every_round_history_reuse\":"<<(double)moving.reused/(double)moving.sent<<",\"every_round_mean_history_bytes\":"<<moving.sent/std::max<size_t>(moving.pairs,1)<<",\"provider_tokens_measured\":false}\n";
+    check(stable.pairs==13&&moving.pairs==13,"both arms send the same fourteen requests");
+    check(stable.extensions<stable.pairs&&stable.extensions+2>=stable.pairs,"the default projects again only after the request grows by its step");
+    check(stable.reused*100>=stable.sent*75,"the default shares most history bytes with the previous request");
+    check(moving.extensions==0&&moving.reused*100<=moving.sent*50,"projection in every round moves the cut, so each request diverges early");
 }
 static void batchedCallsKeepOneWritePerResponse(){
     ark::AssistantConfig config;config.model="offline-batch";int rounds=0;std::vector<std::string> executed;
@@ -629,5 +677,5 @@ int main(int argc,char** argv){try{
         [&](const auto& e){if(e.kind==ark::AssistantEvent::Usage)partial=e.usage;},nullptr,
         [&](auto&,auto&,auto*){return incompleteCounted;});},"incomplete response remains rejected");
     check(partial.totalTokens==15,"usage from incomplete response survives via event");
-    reasoningChecks();deferredToolChecks();repeatedReadChecks();traceAttributionChecks();heldReplyAfterFeedbackChecks();runScopedFeedbackChecks076a();heldResultChecks();stableProjectionChecks();batchedCallsKeepOneWritePerResponse();requestContextChecks();unratedFeedbackProjectionChecks();payloadAndPerformanceChecks();nestedReceiptChecks();transientHttpRetryChecks();visionChecks();userImageAuthoringChecks();assistantSteeringChecks();std::cout<<checks<<" assistant checks passed\n";return 0;
+    reasoningChecks();deferredToolChecks();repeatedReadChecks();traceAttributionChecks();traceEffortChecks085a();heldReplyAfterFeedbackChecks();runScopedFeedbackChecks076a();heldResultChecks();stableProjectionChecks();stableProjectionDefaultChecks085a();batchedCallsKeepOneWritePerResponse();requestContextChecks();unratedFeedbackProjectionChecks();payloadAndPerformanceChecks();nestedReceiptChecks();transientHttpRetryChecks();visionChecks();userImageAuthoringChecks();assistantSteeringChecks();std::cout<<checks<<" assistant checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<"assistant test failed: "<<e.what()<<'\n';return 1;}}

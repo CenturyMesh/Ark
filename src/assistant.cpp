@@ -371,12 +371,25 @@ void validateAssistantConfig(const AssistantConfig& config){
     if(config.authMode==AssistantAuthMode::ChatGptPlan)require(config.endpoint=="https://api.openai.com/v1/responses"&&config.protocol==AssistantProtocol::Responses&&config.provider=="openai","ChatGPT plan use requires the official OpenAI Responses connector.");
 }
 std::size_t assistantProactiveProjectionBytes(const AssistantConfig& config){return config.provider=="ollama"?96u*1024u:512u*1024u;}
+std::size_t assistantProjectionStepOption(const AssistantConfig& config,const char* value){
+    const auto fallback=assistantProactiveProjectionBytes(config)/2;
+    if(!value||!*value)return fallback;
+    constexpr std::size_t minimum=16*1024,maximum=4*1024*1024;
+    std::size_t step=0;
+    for(const char* digit=value;*digit;++digit){
+        if(*digit<'0'||*digit>'9')return fallback;
+        step=std::min(maximum,step*10+static_cast<std::size_t>(*digit-'0'));
+    }
+    return step?std::max(minimum,step):0;
+}
+bool assistantPlanCacheKeyOption(const char* value){return !value||std::string(value)!="none";}
 void applyAssistantProjectionDefaults(AssistantConfig& config,const std::function<const char*(const char*)>& env){
     auto option=[&](const char* name,unsigned long long fallback,unsigned long long lowest,unsigned long long highest)->unsigned long long{
         const char* value=env?env(name):nullptr;if(!value||!*value)return fallback;
         if(!std::all_of(value,value+std::strlen(value),[](unsigned char c){return c>='0'&&c<='9';})||std::strlen(value)>12)return fallback;
         const auto parsed=std::strtoull(value,nullptr,10);return parsed==0?0:std::clamp(parsed,lowest,highest);};
-    config.projectionStepBytes=(std::size_t)option("ARK_PROJECTION_STEP_BYTES",assistantProactiveProjectionBytes(config)/4,16*1024,4*1024*1024);
+    config.projectionStepBytes=assistantProjectionStepOption(config,env?env("ARK_PROJECTION_STEP_BYTES"):nullptr);
+    config.planPromptCacheKey=assistantPlanCacheKeyOption(env?env("ARK_PROMPT_CACHE_KEY"):nullptr);
     config.projectionResetEpochs=(unsigned)option("ARK_PROJECTION_RESET_EPOCHS",3,1,1024);
     // 083D CLI routes: the compaction restart is on unless explicitly 0; the
     // lower session-start threshold is an opt-in A/B arm and never raises it.
@@ -975,6 +988,13 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
             row.set("round_kind",V::makeStr(assistantRoundKind(response,writeTools)));V calledTools=V::makeArr();if(const auto* output=response.find("output");output&&output->t==V::Arr)for(const auto& item:output->arr)if(field(item,"type")=="function_call"&&calledTools.arr.size()<32)calledTools.arr.push_back(V::makeStr(field(item,"name")));row.set("calls",calledTools);
             row.set("tools_bytes",V::makeNum((double)performance.lastToolSchemaBytes));row.set("instruction_bytes",V::makeNum((double)performance.lastInstructionBytes));row.set("tool_result_bytes",V::makeNum((double)performance.lastToolResultBytes));row.set("message_bytes",V::makeNum((double)performance.lastMessageBytes));row.set("input_composition_bytes",assistantWireComposition(wire));
             if(const auto* key=request.find("prompt_cache_key");key&&key->t==V::Str)row.set("prompt_cache_key",*key);
+            // 085A: what was asked and what the provider says it applied.
+            // Categorical labels only; an absent field stays absent.
+            auto label=[](const V* source,const char* name)->const V*{if(!source||source->t!=V::Obj)return nullptr;const auto* value=source->find(name);return value&&value->t==V::Str&&value->str.size()<=64?value:nullptr;};
+            if(const auto* effort=label(request.find("reasoning"),"effort"))row.set("reasoning_effort_requested",*effort);
+            if(const auto* effort=label(response.find("reasoning"),"effort"))row.set("reasoning_effort_reported",*effort);
+            if(const auto* reported=label(&response,"model"))row.set("response_model",*reported);
+            if(const auto* tier=label(&response,"service_tier"))row.set("service_tier",*tier);
             row.set("reasoning_sent",V::makeNum(sent.first));row.set("reasoning_sent_encrypted",V::makeNum(sent.second));row.set("reasoning_sent_encrypted_bytes",V::makeNum(sentBytes));row.set("reasoning_received",V::makeNum(received.first));row.set("reasoning_received_encrypted",V::makeNum(received.second));row.set("reasoning_received_encrypted_bytes",V::makeNum(receivedBytes));
             row.set("input_tokens",V::makeNum((double)usage.inputTokens));row.set("cached_input_tokens",V::makeNum((double)usage.cachedInputTokens));row.set("reasoning_tokens",V::makeNum((double)usage.reasoningTokens));row.set("output_tokens",V::makeNum((double)usage.outputTokens));row.set("projected",V::makeBool(projected));row.set("prefix_reuse_bytes",V::makeNum((double)performance.lastPrefixReuseBytes));row.set("prefix_break",V::makeStr(performance.lastPrefixBreak));
             // 083D attribution: the run's epoch serial, whether this round opened

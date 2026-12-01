@@ -260,7 +260,11 @@ verifies expose a compaction or context-usage signal. On ACP, the 083D scope
 is therefore the session start. Whether the CLI compacts internally is not
 observable here.
 
-## Options
+## Options in 083D and 084A
+
+From 085A the default projection step is 256 KiB for cloud connectors and
+48 KiB for Ollama. The measurements below use the 083D settings.
+[085A request options](iterations/085A.md)
 
 | Variable | Option | Core default | Studio default | Bounds |
 |---|---|---|---|---|
