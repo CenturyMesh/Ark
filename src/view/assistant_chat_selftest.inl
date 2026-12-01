@@ -26,6 +26,15 @@ static int testAssistantChat(const std::string& path){
         if(g_chatLog.size()!=2||g_chatLog[0].second!="Tool: doc_apply / succeeded / revision 12"||
             g_chatLog[1].second.find("1/2 reads succeeded / revision 12 / object_context exceeded the requested size")==std::string::npos)
             return fail(883,"Chat must show the committed revision and the partial verification on their actual action rows");
+        arkjson::Value mixed;
+        arkjson::parse(R"({"isError":false,"structuredContent":{"revision":18,"results":[{"tool":"assembly_info","isError":false,"structuredContent":{"delivery":"outline","complete":false}},{"tool":"doc_info","isError":false},{"tool":"bom_inspect","isError":true,"structuredContent":{"error_code":"BOM_SELECTION_NOT_COUNTED","error":"Choose a counted physical definition."}}]}})",mixed);
+        const auto mixedLabel=assistantToolOutcome("query_batch",mixed);
+        if(mixedLabel.find("2/3 reads succeeded / revision 18 / 1 outline available / bom_inspect / Choose a counted physical definition.")==std::string::npos)
+            return fail(883,"Chat must distinguish retained outlines from the tool that actually rejected its inputs");
+        arkjson::Value page;
+        arkjson::parse(R"({"isError":false,"structuredContent":{"revision":18,"delivery":"selection","complete":true,"values":{"instances[0].name":"Fixture part"}}})",page);
+        g_chatLog[1]={"Action",assistantToolOutcome("query_batch",page)};
+        g_chatLog.push_back({"Action",mixedLabel});
         g_chatBusy=true;g_assistantStatus="Round 3 / waiting for model";layout();sync(true);
         captureChat(window,path+".tool-outcomes.png");
         g_chatBusy=false;g_assistantStatus.clear();

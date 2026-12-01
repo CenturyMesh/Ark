@@ -76,7 +76,10 @@ arkjson::Value AgentSession::bomTaskScope()const{
     if(bomTaskActive_){const auto current=taskDefinitions(document);for(const auto& [id,value]:current){const auto before=bomTaskBaseline_.find(id);if(before==bomTaskBaseline_.end()||before->second!=value)affected.arr.push_back(V::makeNum((double)id));}for(const auto& [id,value]:bomTaskBaseline_)if(!current.count(id))removed.arr.push_back(V::makeNum((double)id));}
     out.set("affected_feature_ids",affected);out.set("removed_feature_ids",removed);out.set("authority",V::makeStr("Host-observed task delta. Explicit completion:task requires all affected counted definitions; removals require project review. No global completion authority."));return out;
 }
-void AgentSession::observeBomInspection(const V& bom){auto hash=text(bom,"authoring_sha256");if(bomInspectedRevision_!=revision||bomInspectedHash_!=hash){bomInspectedItems_.clear();bomInspectedHash_=hash;bomInspectedRevision_=revision;}for(const auto& row:bom.find("items")->arr)bomInspectedItems_.insert((u64)row.find("feature")->num);}
+void AgentSession::observeBomInspection(const V& bom){
+    // The owning batch records only the BOM items actually delivered after projection.
+    if(callDepth_>1)return;
+    auto hash=text(bom,"authoring_sha256");if(bomInspectedRevision_!=revision||bomInspectedHash_!=hash){bomInspectedItems_.clear();bomInspectedHash_=hash;bomInspectedRevision_=revision;}for(const auto& row:bom.find("items")->arr)bomInspectedItems_.insert((u64)row.find("feature")->num);}
 arkjson::Value AgentSession::reviewBom(const V& args){
     for(const auto& entry:args.obj)if(entry.first!="expected_revision"&&entry.first!="scope"&&entry.first!="pending_notes"&&entry.first!="fastening_review"&&entry.first!="ids"&&entry.first!="completion")throw std::runtime_error("Unknown BOM review field: "+entry.first);
     const auto completion=args.find("completion")?text(args,"completion"):"project";

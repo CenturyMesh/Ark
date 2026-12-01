@@ -19,8 +19,9 @@ std::string exactJobRejection046B(const std::string& tool,const arkjson::Value& 
 inline bool exactJobAllowed046B(const std::string& tool,const arkjson::Value& args){return exactJobRejection046B(tool,args).empty();}
 // Copy on the owner thread. Immutable evaluated geometry is shared; the live
 // activity ledger and staged saved geometry are detached. The copy has no undo,
-// candidates, failures or BOM review state, so its caches are discarded with it.
-std::unique_ptr<AgentSession> captureExactSession046B(const Document& live,u64 revision);
+// candidates, failures or BOM review state. An owning session may share its
+// bounded read-result store so retained pages survive the worker snapshot.
+std::unique_ptr<AgentSession> captureExactSession046B(const Document& live,u64 revision,std::shared_ptr<QueryResultPages> pages={});
 // Result envelope labelled with the revision the read observed.
 arkjson::Value exactJobLabel046B(arkjson::Value result,u64 id,u64 observedRevision,double queueMs,double runMs);
 arkjson::Value exactJobError046B(const std::string& tool,u64 observedRevision,const std::string& code,const std::string& message);

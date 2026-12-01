@@ -119,7 +119,9 @@ inline V internReadReceipts(const V& history){
             // partial failures. They have separate lifetime/recovery contracts.
             if(data&&data->t==V::Obj&&!data->find("ark_receipt_reference")&&!data->find("ark_result_handle")&&!data->find("candidate_id")&&!data->find("candidate_cached")&&!data->find("error_code")&&
                 !(data->find("valid")&&data->find("valid")->t==V::Bool&&!data->find("valid")->b)&&
-                !(data->find("error_count")&&data->find("error_count")->asNum()>0)&&!data->find("activity_boundary")){
+                !(data->find("error_count")&&data->find("error_count")->asNum()>0)&&
+                !(data->find("outline_count")&&data->find("outline_count")->asNum()>0)&&
+                !(data->find("handle")&&data->find("delivery"))&&!data->find("activity_boundary")){
                 bool contentExact=true;
                 if(const auto* content=read.receipt.find("content")){
                     contentExact=content->t==V::Arr;
@@ -187,7 +189,9 @@ inline V feedbackContext(const V& call,const V& args,const V& receipt,const std:
     auto add=[&](const char* key,const V& value){V candidate=out;candidate.set(key,value);if(candidate.dump().size()<=1024)out=std::move(candidate);};
     const auto* error=receipt.find("isError");const auto* valid=data.find("valid"),*failures=data.find("error_count");
     const bool failed=(error&&error->t==V::Bool&&error->b)||receipt.find("error")||data.find("error")||(valid&&valid->t==V::Bool&&!valid->b);
-    add("outcome",V::makeStr(failed?"failed":failures&&failures->t==V::Num&&failures->num>0?"partial_failure":successful(receipt)?"success":"unknown"));
+    const auto* outlines=data.find("outline_count");
+    const bool partial=(outlines&&outlines->asNum()>0)||(data.find("delivery")&&data.find("complete")&&!data.find("complete")->b);
+    add("outcome",V::makeStr(failed?"failed":failures&&failures->t==V::Num&&failures->num>0?"partial_failure":partial?"partial_delivery":successful(receipt)?"success":"unknown"));
     // Selector fields identify the actual read, never its geometry, source text,
     // commands or an invented action description. Large selectors are omitted.
     V selectors=V::makeObj();const auto actual=observedReadArguments(text(call,"name"),args,receipt);
@@ -270,7 +274,7 @@ inline bool inspectedDocumentRevision(const std::string& tool,const V& args,cons
         const auto& row=rows->arr[i];const auto& query=queries->arr[i];
         const auto* index=row.find("query_index"),*actual=payload(row).find("revision");
         if(text(query,"tool")=="doc_info"&&text(row,"tool")=="doc_info"&&index&&row.find("args")&&batchRowMatchesQuery(query,row,i)&&
-           successful(row)&&actual&&actual->t==V::Num&&actual->num==revision->num)return true;
+           successful(row)&&text(payload(row),"delivery")!="outline"&&actual&&actual->t==V::Num&&actual->num==revision->num)return true;
     }
     return false;
 }
@@ -417,7 +421,12 @@ inline V project(const V& history,std::size_t byteLimit,std::size_t recencyBytes
         for(std::size_t j=0;j<queries->arr.size();++j){const auto& query=queries->arr[j];const auto& row=results->arr[j];const auto* values=query.find("args"),*error=row.find("isError");const auto tool=text(query,"tool");
             if(!batchRowMatchesQuery(query,row,j)||!error||error->t!=V::Bool)continue;
             const auto* returned=row.find("args");
-            const auto key=readEvidenceKey(tool,*values),executedKey=readEvidenceKey(tool,returned?*returned:*values);if(successful(row)){resolvedRead(key);resolvedRead(executedKey);continue;}if(!error->b)continue;
+            const auto key=readEvidenceKey(tool,*values),executedKey=readEvidenceKey(tool,returned?*returned:*values);
+            if(successful(row)){
+                if(text(payload(row),"delivery")!="outline"){resolvedRead(key);resolvedRead(executedKey);}
+                continue;
+            }
+            if(!error->b)continue;
             // The retained packet names what to correct. Values a partly
             // resolved projection returned were evidence of that round only.
             V packet=payload(row);if(packet.t==V::Obj)packet.obj.erase(std::remove_if(packet.obj.begin(),packet.obj.end(),[](const auto& entry){return entry.first=="resolved_paths";}),packet.obj.end());

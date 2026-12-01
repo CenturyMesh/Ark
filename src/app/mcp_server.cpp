@@ -26,7 +26,11 @@ int main(int argc,char** argv){
     // --core-tools: list core tools plus topics loaded through agent_onboard, as the
     // in-app agents do; any catalogue tool is still executed when called.
     V onboarded=V::makeArr();unsigned onboardingCalls=0;
-    auto listedTools=[&]{return coreTools?ark::assistantActiveTools(availableTools,onboarded,""):availableTools;};
+    auto listedTools=[&]{
+        if(!coreTools)return availableTools;
+        auto listed=ark::assistantActiveTools(availableTools,onboarded,"");
+        ark::compactSharedCommandHelp(listed,"inputSchema");return listed;
+    };
     std::string line;bool listChanged=false;McpInput070A input(endpoint);
     while(input.next(line)){
         V req,response=V::makeObj();response.set("jsonrpc",V::makeStr("2.0"));

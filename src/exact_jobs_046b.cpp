@@ -35,8 +35,9 @@ std::string exactJobRejection046B(const std::string& tool,const V& args){
     if(!exactReadTools.count(tool))return tool+" is not on the 046B background exact-read allow-list";
     return {};
 }
-std::unique_ptr<AgentSession> captureExactSession046B(const Document& live,u64 revision){
+std::unique_ptr<AgentSession> captureExactSession046B(const Document& live,u64 revision,std::shared_ptr<QueryResultPages> pages){
     auto session=std::make_unique<AgentSession>();session->document=live;
+    if(pages)session->queryResultPages=std::move(pages);
     // The ledger is shared by ordinary copies; staged saved geometry is consumed
     // by recompute. Both belong to the live document only.
     session->document.agentActivity.reset();session->document.pendingNativeGeometry.reset();session->document.evaluatingBodies=nullptr;

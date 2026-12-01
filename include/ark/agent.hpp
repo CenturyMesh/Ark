@@ -3,6 +3,7 @@
 #include "ark/mesh_query.hpp"
 #include "ark/mesh_analysis.hpp"
 #include "ark/failure_record.hpp"
+#include "ark/query_result_pages.hpp"
 #include <chrono>
 #include <set>
 #include <map>
@@ -35,6 +36,7 @@ public:
     };
     Document document;
     u64 revision=0;
+    std::shared_ptr<QueryResultPages> queryResultPages=std::make_shared<QueryResultPages>();
     // Unsaved sessions have a private ephemeral memory scope. Persistent CAD
     // identities use their saved project key; no scope is written to .ark.
     std::string memorySessionScope;

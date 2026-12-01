@@ -816,6 +816,8 @@ struct AgentTeam::Impl {
                 // the lead cannot repair it, and a revision conflict is concurrency, not design.
                 if(field(detail,"error_code")!="REVISION_CONFLICT")share(index,"Tool failure diagnostic (data): "+compact.dump()+" Inspect the cause before another proposal; choose a correction from design intent, not an identical blind retry.",true);
             }else {
+                if(field(detail,"delivery")=="outline"||(tool=="query_batch"&&
+                    (queryArgs.find("page")||(detail.find("outline_count")&&detail.find("outline_count")->asNum()>0))))return;
                 std::uint64_t measuredRevision=0;const bool measured=receiptRevision(detail,measuredRevision)||(queryIndex>=0&&receiptRevision(payload(result),measuredRevision));
                 if(documentMutation(tool)&&!measured)return;
                 std::lock_guard lock(mutex);auto& role=roles[index];
@@ -866,7 +868,8 @@ struct AgentTeam::Impl {
                 role.lastToolFailure=role.unresolvedToolFailures.empty()?V{}:role.unresolvedToolFailures.rbegin()->second;
             }
         };
-        if(name=="query_batch"&&!isError(result)){
+        const bool pageRead=name=="query_batch"&&args.find("page")&&!args.find("queries");
+        if(name=="query_batch"&&!pageRead&&!isError(result)){
             const auto batchArgs=compactTeamArguments(name,args);const auto* queries=batchArgs.find("queries");const auto* rows=payload(result).find("results");
             bool associated=queries&&queries->t==V::Arr&&rows&&rows->t==V::Arr&&queries->arr.size()==rows->arr.size();
             // Validate all associations before discharging any failed read. Old
@@ -883,7 +886,7 @@ struct AgentTeam::Impl {
             // executed, so a recovery read never repeats an unresolvable reference.
             else {retainOutcome(name,args,result,-1);for(std::size_t i=0;i<queries->arr.size();++i){const auto* executed=rows->arr[i].find("resolved_args");retainOutcome(field(queries->arr[i],"tool"),executed&&executed->t==V::Obj?*executed:*queries->arr[i].find("args"),rows->arr[i],(int)i);}}
         }else retainOutcome(name,args,result,-1);
-        if((name=="doc_info"||name=="object_context"||name=="reference_inspect"||name=="query_batch")&&!isError(result)){
+        if((name=="doc_info"||name=="object_context"||name=="reference_inspect"||(name=="query_batch"&&!pageRead))&&!isError(result)){
             std::uint64_t observed=0;if(receiptRevision(payload(result),observed)){
                 std::lock_guard lock(mutex);auto& role=roles[index];V progress=V::makeObj(),evidence=V::makeObj();
                 evidence.set("revision",V::makeNum((double)observed));evidence.set("project_epoch",V::makeNum((double)preparedProjectEpoch));evidence.set("steering_version",V::makeNum((double)role.steeringVersion));evidence.set("mail_version",V::makeNum((double)role.mailVersion));evidence.set("committed_steps",V::makeNum(role.view.stepsApplied));evidence.set("task_state",V::makeStr(role.view.taskState));V failures=V::makeArr();for(const auto& failure:role.unresolvedToolFailures)failures.arr.push_back(failure.second);evidence.set("failures",failures);

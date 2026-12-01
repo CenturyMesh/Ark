@@ -58,7 +58,7 @@ available when another role matters.
 | `id` | 1–32 letters, digits, `_` or `-`; unique in the batch |
 | `{"$ref":"id.path"}` | Anywhere in `args`: the value at `path` in an earlier row's full result |
 | `paths` | 1–32 nested values to return instead of the whole result; not combined with `fields` |
-| `max_bytes` | 256–262,144 bytes. From 085A an estimate above 256 can be waived for a small successful row. The row reports the requested and actual sizes in `max_bytes_waived`. |
+| `max_bytes` | 256–262,144 bytes. Use 256 to discover an oversized result. A small successful row can waive a higher estimate and reports both sizes in `max_bytes_waived`. |
 
 **Paths.** A path joins steps with dots. Each step is one of:
 - `key`;
@@ -100,10 +100,14 @@ keys available there.
 | `QUERY_BATCH_REF_UNRESOLVED` | A reference names an absent value |
 | `QUERY_BATCH_PATH_MISSING` | `missing_paths` names each absent path. `resolved_paths` carries the requested values that exist. If their combined size exceeds the explicit `max_bytes`, `resolved_paths_bytes` reports their sizes. |
 | `QUERY_BATCH_FIELD_MISSING` | The row lists missing and available fields. `observed_result` carries the original result up to the explicit limit or 64 KiB by default. Larger results carry `result_keys` and the selected fields that fit or their sizes. |
-| `QUERY_BATCH_ROW_TOO_LARGE` | An oversized row returns field types, counts, byte sizes and up to 32 child names per object. A 256-byte estimate always returns the shape of an oversized result. With a higher estimate, a successful row up to 16 KiB, or an `agent_onboard` guide up to 64 KiB, can be returned whole. |
+| `QUERY_RESULT_CAPACITY` | A read exceeded the session's retention capacity. Use a narrower field or slice from `available_paths`. |
 
-Other rows are unaffected. Batches without these fields keep the
-[032D contract](AGENT_CONTRACTS_032D.md).
+From 086D, a large successful read returns `delivery: "outline"` and
+`complete: false`. Its values remain accessible at the observed revision.
+`outline_count` counts these rows separately from `error_count`. Pass
+`select_query` directly to `query_batch` for selected values, or follow
+`next_query` to read the complete JSON in pages. Earlier recorded runs may
+show `QUERY_BATCH_ROW_TOO_LARGE`. [086D](iterations/086D.md)
 
 ## Revision digest (E.01, D.04)
 

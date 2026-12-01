@@ -50,6 +50,9 @@ std::shared_ptr<AgentActivityLedger> readAgentActivity(const V& value){
     return ledger;
 }
 V recordAgentActivity(Document& d,const std::string& tool,const V& args,const V& actor,V result,std::uint64_t before,std::uint64_t after,double elapsed){
+    // Successful pages deliver bytes from an action that was already audited.
+    // Failed continuations still enter the ledger with their own diagnostic.
+    if(tool=="query_batch"&&args.find("page")&&!args.find("queries")&&!agentActivityFailed(tool,result))return result;
     if(!d.agentActivity){d.agentActivity=std::make_shared<AgentActivityLedger>();d.agentActivity->id=newBomDocumentId();}
     auto& log=*d.agentActivity;++log.serial;
     // Logging does not stop CAD work or discard old evidence when capacity is
@@ -65,9 +68,20 @@ V recordAgentActivity(Document& d,const std::string& tool,const V& args,const V&
     char stamp[32]{};std::strftime(stamp,sizeof stamp,"%Y-%m-%dT%H:%M:%SZ",&utc);row.set("utc",V::makeStr(stamp));
     row.set("id",V::makeStr(id));row.set("tool",V::makeStr(tool));for(const auto* key:{"kind","id","role","model","run"})if(const auto* value=actor.find(key);value&&value->t==V::Str)identity.set(key,V::makeStr(clipped(value->str,256)));row.set("actor",identity);row.set("revision_before",V::makeNum((double)before));row.set("revision_after",V::makeNum((double)after));row.set("elapsed_ms",V::makeNum(std::max(0.,elapsed)));row.set("timing_scope",V::makeStr("host core call; excludes provider and UI queue wait"));
     const auto* payload=result.find("structuredContent");if(!payload)payload=&result;const auto* error=result.find("isError");const bool outerFailed=error&&error->t==V::Bool&&error->b;bool actionFailed=outerFailed;
+    if(tool=="query_batch"&&!outerFailed&&payload->find("delivery")&&payload->find("complete")){
+        row.set("delivery",*payload->find("delivery"));row.set("result_complete",*payload->find("complete"));
+        if(!payload->find("complete")->b)row.set("outcome",V::makeStr("partial_delivery"));
+    }
     if(tool=="query_batch")if(const auto* results=payload->find("results");results&&results->t==V::Arr){
-        size_t failures=0;for(const auto& result:results->arr)if(const auto* failed=result.find("isError");failed&&failed->t==V::Bool&&failed->b)++failures;
-        actionFailed=actionFailed||failures!=0;row.set("query_count",V::makeNum((double)results->arr.size()));row.set("error_count",V::makeNum((double)failures));row.set("outcome",V::makeStr(outerFailed?"failed":!failures?"success":failures==results->arr.size()?"all_failed":"partial_failure"));
+        size_t failures=0,outlines=0;
+        for(const auto& result:results->arr){
+            if(const auto* failed=result.find("isError");failed&&failed->t==V::Bool&&failed->b)++failures;
+            else if(const auto* detail=result.find("structuredContent");detail&&text(*detail,"delivery")=="outline")++outlines;
+        }
+        actionFailed=actionFailed||failures!=0;
+        row.set("query_count",V::makeNum((double)results->arr.size()));row.set("error_count",V::makeNum((double)failures));
+        row.set("outline_count",V::makeNum((double)outlines));
+        row.set("outcome",V::makeStr(outerFailed?"failed":failures?(failures==results->arr.size()?"all_failed":"partial_failure"):outlines?"partial_delivery":"success"));
         V diagnostics=V::makeArr();size_t omitted=0;const auto* queries=args.find("queries");
         for(size_t i=0;i<results->arr.size();++i){const auto& result=results->arr[i];const auto* failed=result.find("isError");if(!failed||failed->t!=V::Bool||!failed->b)continue;
             V diagnostic=V::makeObj();diagnostic.set("query_index",V::makeNum((double)i));if(queries&&queries->t==V::Arr&&i<queries->arr.size())diagnostic.set("tool",V::makeStr(clipped(text(queries->arr[i],"tool"),80)));

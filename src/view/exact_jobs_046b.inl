@@ -25,7 +25,7 @@ static void labelExactDelivery046(ExactJobScheduler046B::Completion& done){
 static u64 startExactJob046(const std::string& tool,const arkjson::Value& args,std::function<bool()> cancelled,const std::string& label,std::function<void(ExactJobScheduler046B::Completion&)> finish){
     if(!exactJobAllowed046B(tool,args))return 0;
     ExactJobScheduler046B::Request job;job.tool=tool;job.args=args;job.label=label.empty()?tool:label;job.revision=g_session.revision;job.epoch=g_objectDocumentEpoch;job.cancelled=std::move(cancelled);
-    const auto copyStarted=RealtimeClock030::now();job.session=captureExactSession046B(g_doc,g_session.revision);g_exactSnapshotMs046=realtimeMs030(copyStarted);
+    const auto copyStarted=RealtimeClock030::now();job.session=captureExactSession046B(g_doc,g_session.revision,g_session.queryResultPages);g_exactSnapshotMs046=realtimeMs030(copyStarted);
     job.done=[finish=std::move(finish)](ExactJobScheduler046B::Completion completion)mutable{{std::lock_guard lock(g_exactDoneMutex046);g_exactDone046.push_back({std::move(completion),std::move(finish)});}if(!g_closing&&g_window)PostMessage(g_window,WM_ARK_EXACT,0,0);};
     return exactJobs046().submit(std::move(job));
 }

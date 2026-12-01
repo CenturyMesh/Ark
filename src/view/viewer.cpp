@@ -3347,26 +3347,49 @@ static void sendTeam(const std::string& explicitPrompt={},const std::array<Assis
 static std::string assistantToolOutcome(const std::string& name,const arkjson::Value& receipt){
     using V=arkjson::Value;
     if(name!="doc_apply"&&name!="query_batch")return {};
+    auto reasonLabel=[](const std::string& message){
+        auto end=std::min<std::size_t>(140,message.size());
+        while(end<message.size()&&end&&(static_cast<unsigned char>(message[end])&0xc0)==0x80)--end;
+        std::string label=message.substr(0,end);
+        std::replace_if(label.begin(),label.end(),[](char c){return c=='\n'||c=='\r'||c=='\t';},' ');
+        return label;
+    };
     const auto* failed=receipt.find("isError"),*data=receipt.find("structuredContent");
     if(!failed||failed->t!=V::Bool)return {};
-    if(failed->b)return "Tool: "+name+" / failed";
+    if(failed->b){
+        const auto* detail=data?data->find("error"):nullptr;
+        return "Tool: "+name+" / failed"+(detail&&detail->t==V::Str?" / "+reasonLabel(detail->str):"");
+    }
     if(!data)return {};
     const auto* rev=data->find("revision");
     const std::string revision=rev&&rev->t==V::Num?" / revision "+rev->dump():"";
     if(name=="doc_apply")return "Tool: doc_apply / succeeded"+revision;
-    const auto* rows=data->find("results");if(!rows||rows->t!=V::Arr||rows->arr.empty())return {};
-    size_t successes=0;std::string issue;
+    const auto* rows=data->find("results");if(!rows||rows->t!=V::Arr||rows->arr.empty()){
+        if(const auto* delivery=data->find("delivery");delivery&&delivery->t==V::Str){
+            const auto* complete=data->find("complete");
+            const bool fragment=delivery->str=="json_page";
+            return std::string("Tool: query_batch / ")+(fragment?"result page":"selected values")+
+                (complete&&complete->b?(fragment?" / end of result":" / complete"):" / more available")+revision;
+        }
+        return {};
+    }
+    size_t successes=0,outlines=0;std::string issue;
     for(const auto& row:rows->arr){
         const auto* error=row.find("isError");if(!error||error->t!=V::Bool)return {};
-        if(!error->b){++successes;continue;}
         const auto* detail=row.find("structuredContent");const auto* code=detail?detail->find("error_code"):nullptr;
+        if(!error->b){++successes;if(detail&&detail->find("delivery")&&detail->find("delivery")->asStr()=="outline")++outlines;continue;}
         if(issue.empty()&&code&&code->t==V::Str){
             const auto* tool=row.find("tool");
-            issue=code->str=="QUERY_BATCH_ROW_TOO_LARGE"&&tool&&tool->t==V::Str?
-                " / "+tool->str.substr(0,64)+" exceeded the requested size":" / "+code->str.substr(0,80);
+            if(code->str=="QUERY_BATCH_ROW_TOO_LARGE"&&tool&&tool->t==V::Str)issue=" / "+tool->str.substr(0,64)+" exceeded the requested size";
+            else{
+                const auto* reason=detail->find("error");
+                issue=" / "+(tool&&tool->t==V::Str?tool->str.substr(0,64)+" / ":"")+
+                    (reason&&reason->t==V::Str&&!reason->str.empty()?reasonLabel(reason->str):code->str.substr(0,80));
+            }
         }
     }
-    return "Tool: query_batch / "+std::to_string(successes)+"/"+std::to_string(rows->arr.size())+" reads succeeded"+revision+issue;
+    return "Tool: query_batch / "+std::to_string(successes)+"/"+std::to_string(rows->arr.size())+" reads succeeded"+revision+
+        (outlines?" / "+std::to_string(outlines)+(outlines==1?" outline available":" outlines available"):"")+issue;
 }
 static void sendAssistant(const std::string& explicitPrompt="",const AssistantTransport& transport={},const arkjson::Value* queuedMessage=nullptr,const std::string& queuedVisible={}){
     if(claudeReconnect071::busy()){g_status="Finish or cancel the Claude Code account operation before starting or resuming a task.";return;}
