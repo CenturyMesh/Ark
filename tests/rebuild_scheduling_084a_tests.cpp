@@ -192,16 +192,25 @@ void reopenedIdenticalRequestsAreDeterministic(const fs::path& root){
     auto reopen=[&](const char* workers,int index){
         const auto cache=root/("reopen-"+std::string(workers)+"-"+std::to_string(index));fs::create_directories(cache);
         Env directory("ARK_NATIVE_CACHE_DIRECTORY",cache.string());Env enabled("ARK_NATIVE_RESULT_CACHE","1");Env count("ARK_FEATURE_THREADS",workers);Env cpu("ARK_CPU_THREADS","16");
+        const auto restoresBefore=field(nativeKernelInfo(),"native_document_restores").num;
         Document document;std::string error;check(loadDocument(path.c_str(),document,&error),"Reopen failed: "+error);document.recompute();
         for(const auto& result:document.lastResults)check(result.ok,"Reopened recompute failed: "+result.error);
+        check(!document.evalBodies.empty()&&document.evalBodies.size()==author.document.evalBodies.size(),"Reopened fixture lost bodies");
+        const auto restoresAfter=field(nativeKernelInfo(),"native_document_restores").num;
+#ifdef _WIN32
+        check(restoresAfter>restoresBefore,"Reopened fixture restored no saved native result");
+#else
+        // ELF dependency identity is not verified yet. Each reopen must rebuild.
+        check(restoresAfter==restoresBefore,"Reopen reused a saved result without a verified producer");
+        check(fs::is_empty(cache),"Reopen populated the disabled persistent cache");
+#endif
         return document;
     };
-    const auto restoresBefore=field(nativeKernelInfo(),"native_document_restores").num;
     const auto reference=reopen("1",0);
-    check(field(nativeKernelInfo(),"native_document_restores").num>restoresBefore,"Reopened fixture restored no saved native result");
     for(int repeat=1;repeat<=4;++repeat)sameEvaluation(reference,reopen("8",repeat),"parallel reopen "+std::to_string(repeat));
 }
 
+#ifdef _WIN32
 V box(double width){V r=V::makeObj(),m=V::makeObj();m.set("op",V::makeStr("box"));m.set("width",V::makeNum(width));m.set("depth",V::makeNum(4));m.set("height",V::makeNum(5));r.set("operation",V::makeStr("model_solid"));r.set("request",std::move(m));return r;}
 size_t cacheEntries(const fs::path& directory){size_t n=0;for(const auto& e:fs::directory_iterator(directory))if(e.path().extension()==".arknative")++n;return n;}
 std::string dummyName(int i){const char* hex="0123456789abcdef";std::string name;unsigned long long v=0x9e3779b97f4a7c15ull*(unsigned long long)(i+1);for(int k=0;k<64;++k){name+=hex[(v>>((k%16)*4))&15];if(k%16==15)v=v*6364136223846793005ull+1442695040888963407ull;}return name+".arknative";}
@@ -233,6 +242,7 @@ void nativeIdentityAndCacheTrim(const fs::path& root){
     check(field(nativeKernelInfo(),"native_result_cache_hits").num==beforeHit+4,"Recent real entries did not survive the trim");
 }
 #endif
+#endif
 }
 int main(){try{
 #ifdef ARK_REBUILD_SCHEDULING_NATIVE_TESTS
@@ -240,7 +250,10 @@ int main(){try{
     const auto root=fs::temp_directory_path()/("ark-rebuild-084a-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(root/"cache");
     struct Cleanup {fs::path path;~Cleanup(){std::error_code e;fs::remove_all(path,e);}} cleanup{root};
     Env directory("ARK_NATIVE_CACHE_DIRECTORY",(root/"cache").string());
-    staticExtrusionParityAndVetoes();staticExtrusionCancellation();reopenedIdenticalRequestsAreDeterministic(root);nativeIdentityAndCacheTrim(root);
+    staticExtrusionParityAndVetoes();staticExtrusionCancellation();reopenedIdenticalRequestsAreDeterministic(root);
+#ifdef _WIN32
+    nativeIdentityAndCacheTrim(root);
+#endif
 #endif
     std::cout<<"084A rebuild scheduling: "<<checks<<" parity, veto, determinism, rollback, identity and cache-trim checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<"084A rebuild scheduling failed after "<<checks<<" checks: "<<e.what()<<"\n";return 1;}}

@@ -325,6 +325,12 @@ checks, about 14–21 s) checks:
   nothing; the first store over the bound trims exactly the 257 least recently
   used entries to 7936; recent real entries remain hits.
 
+On Windows the reopen test requires a saved result to be restored on every
+reopen and exercises eviction in the persistent cache. On Linux the worker
+recomputes the bodies because its ELF dependencies do not yet have a verified
+producer identity. The test checks the body count, serial and parallel results,
+zero restores and an empty cache directory on that path.
+
 The existing `evaluation_schedule-032d` cancellation fixture used a sketch on
 `XY` as its owner-only named consumer. That extrusion is now pool-eligible, so
 the test reported zero owner cancellations although all five requests were
