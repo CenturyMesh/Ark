@@ -107,11 +107,13 @@ $drawing = Join-Path $workspace 'saved box.ark'
 $savedEnvironment = @{}
 try {
     [IO.Directory]::CreateDirectory($workspace) | Out-Null
-    foreach ($name in @('LOCALAPPDATA','APPDATA','ARK_OCCT_WORKER','ARK_NATIVE_RESULT_CACHE','PATH')) {
+    foreach ($name in @('LOCALAPPDATA','APPDATA','ARK_MEMORY_DIRECTORY','ARK_MEMORY_ASSETS','ARK_OCCT_WORKER','ARK_NATIVE_RESULT_CACHE','PATH')) {
         $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
     }
     $env:LOCALAPPDATA = Join-Path $temporary 'local'
     $env:APPDATA = Join-Path $temporary 'roaming'
+    $env:ARK_MEMORY_DIRECTORY = Join-Path $temporary 'project memory'
+    $env:ARK_MEMORY_ASSETS = $null
     $env:ARK_OCCT_WORKER = $null
     $env:ARK_NATIVE_RESULT_CACHE = '0'
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
