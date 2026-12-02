@@ -102,6 +102,7 @@ typedef ptrdiff_t GLsizeiptr;
 #include "ark/agent_activity.hpp"
 #include "ark/bom.hpp"
 #include "ark/mesh_analysis.hpp"
+#include "ark/resource_policy_071d.hpp"
 #include "ark/mesh_model.hpp"
 #include "ark/notch.hpp"
 #include "ark/source_tube.hpp"
@@ -182,6 +183,7 @@ typedef void (APIENTRY *PFNGLUNIFORM1FPROC)(GLint,GLfloat);
 typedef void (APIENTRY *PFNGLUNIFORM2FPROC)(GLint,GLfloat,GLfloat);
 typedef void (APIENTRY *PFNGLUNIFORM3FPROC)(GLint,GLfloat,GLfloat,GLfloat);
 typedef void (APIENTRY *PFNGLUNIFORM4FPROC)(GLint,GLfloat,GLfloat,GLfloat,GLfloat);
+using DrawElementsInstancedProc = void (APIENTRY*)(GLenum, GLsizei, GLenum, const void*, GLsizei);
 typedef void (APIENTRY *PFNGLUNIFORMMATRIX4FVPROC)(GLint,GLsizei,GLboolean,const GLfloat*);
 typedef void (APIENTRY *PFNGLGENVERTEXARRAYSPROC)(GLsizei,GLuint*);
 typedef void (APIENTRY *PFNGLBINDVERTEXARRAYPROC)(GLuint);
@@ -219,6 +221,7 @@ typedef void (APIENTRY *PFNGLTEXBUFFERPROC)(GLenum,GLenum,GLuint);
  X(PFNGLUNIFORM3FPROC,           glUniform3f) \
  X(PFNGLUNIFORM2FPROC,           glUniform2f) \
  X(PFNGLUNIFORM4FPROC,           glUniform4f) \
+ X(DrawElementsInstancedProc, glDrawElementsInstanced) \
  X(PFNGLUNIFORMMATRIX4FVPROC,    glUniformMatrix4fv) \
  X(PFNGLGENVERTEXARRAYSPROC,     glGenVertexArrays) \
  X(PFNGLBINDVERTEXARRAYPROC,     glBindVertexArray) \
@@ -470,7 +473,8 @@ static std::chrono::steady_clock::time_point g_busyStarted;
 static arkjson::Value callSessionWithProgress(const std::string& tool,const arkjson::Value& args,std::function<arkjson::Value()> operation={});
 static GLuint sketchVao=0,sketchVbo=0,canvasVao=0,canvasVbo=0,g_canvasMissing=0;static bool g_sketchGpuDirty=true;static std::vector<float> g_sketchLines,g_sketchPoints,g_constraintHighlightLines,g_datumLines,g_sketchFill,g_datumFill;static AABB g_sketchBounds;
 struct CanvasTexture { std::string path; unsigned long long stamp=0; bool missing=true; GLuint tex=0; };
-static std::vector<CanvasTexture> g_canvasTextures;
+static std::vector<CanvasTexture> g_canvasTextures, g_interfaceTextures;
+static void releaseUnusedDocumentTextures();
 
 
 static std::vector<Zone>    g_zones;
@@ -804,11 +808,12 @@ void main(){
 })";
 static const char* VS_SOLID=R"(#version 330 core
 layout(location=0) in vec3 P; layout(location=1) in vec3 N;
-uniform mat4 vp,model; uniform float outline;
+uniform mat4 vp,model,modelBatch[32]; uniform bool instanced; uniform float outline;
 out vec3 nrm,wpos,lpos,lnrm;
 void main(){
  vec3 p=P; if(outline>0.)p+=N*outline;
- vec4 w=model*vec4(p,1.); wpos=w.xyz; nrm=transpose(inverse(mat3(model)))*N; lpos=P;lnrm=N;
+ mat4 world=instanced?modelBatch[gl_InstanceID]:model;
+ vec4 w=world*vec4(p,1.); wpos=w.xyz; nrm=transpose(inverse(mat3(world)))*N; lpos=P;lnrm=N;
  gl_Position=vp*w;
 })";
 static const char* FS_BUSY=R"(#version 330 core
@@ -820,8 +825,8 @@ in vec3 nrm,wpos,lpos,lnrm;out vec4 o;uniform vec3 color,eye;
 void main(){vec3 n=normalize(nrm),v=normalize(eye-wpos),l=normalize(vec3(-.35,.85,.48));float key=max(dot(n,l),0.),fill=max(dot(n,normalize(vec3(.70,.25,-.55))),0.);float gloss=.035*pow(max(dot(n,normalize(l+v)),0.),24.);o=vec4(color*(.76+.20*key+.08*fill)+vec3(gloss),1.);})";
 static const char* VS_GEOM=R"(#version 330 core
 layout(location=0) in vec3 P; layout(location=1) in vec3 N;
-uniform mat4 view,proj,model; out vec3 vpos,vn;
-void main(){vec4 v=view*model*vec4(P,1.); vpos=v.xyz; vn=mat3(view)*transpose(inverse(mat3(model)))*N; gl_Position=proj*v;}
+uniform mat4 view,proj,model,modelBatch[32]; uniform bool instanced; out vec3 vpos,vn;
+void main(){mat4 world=instanced?modelBatch[gl_InstanceID]:model; vec4 v=view*world*vec4(P,1.); vpos=v.xyz; vn=mat3(view)*transpose(inverse(mat3(world)))*N; gl_Position=proj*v;}
 )";
 static const char* FS_GEOM=R"(#version 330 core
 in vec3 vpos,vn; out vec4 o; uniform float hardSurface,depthFar,cameraOrtho;
@@ -1133,6 +1138,7 @@ static void includeCanvasBounds(){
         catch(...){}
     }
 }
+#include "scene_preparation.inl"
 static void rebuildScene(bool evaluate=false){
     g_displayMeshAllocationError078.clear();
     restoreMotionCables054B();
@@ -1141,6 +1147,7 @@ static void rebuildScene(bool evaluate=false){
     auto previousIds=g_bodyIds,previousNodes=g_instanceIds;auto previousCopies=g_instanceCopies;auto previousHidden=g_hiddenBodies;
     const bool hadSelection=selBody>=0&&(size_t)selBody<g_bodyIds.size();const u64 selectedFeature=hadSelection?g_bodyIds[(size_t)selBody]:0,selectedNode=hadSelection?g_instanceIds[(size_t)selBody]:0;const int selectedCopy=hadSelection?g_instanceCopies[(size_t)selBody]:0;
     if(evaluate)g_doc.recompute();
+    releaseUnusedDocumentTextures();
     std::unordered_map<u64,const Body*> bodies;for(const auto& body:g_doc.evalBodies)bodies.emplace(body.id,&body);
     if(g_allSheetsFlat||g_allSheetsPlaying){g_sheetProgress.clear();g_sheetFlatViews.clear();}
     g_allSheetsFlat=false;g_allSheetsPlaying=false;g_flatShowChassis=false;g_allSheetsStage=0;g_stockMode=false;g_stockFeatureId=0;g_stockReport=arkjson::Value{};
@@ -1155,30 +1162,29 @@ static void rebuildScene(bool evaluate=false){
         for(auto& b:g_doc.evalBodies)if(!consumed.count(b.id)){auto* f=g_doc.find(b.id);placements.push_back({0,b.id,f?f->name:"Body",Mat4{},true});}
     }else if(!resolveAssembly(g_doc,placements,error,&g_assemblyDiagnostics)){g_error=true;g_status=error;}
     if(g_selectedMate>=(int)g_doc.mates.size())g_selectedMate=-1;
+    auto plans=prepareSceneDefinitions(placements,bodies);
     auto oldCpu=std::move(g_cpuMeshes);auto oldPicks=std::move(g_partPicks);auto oldReports=std::move(g_reports);auto oldBvhs=std::move(g_bvhs);auto oldGpu=std::move(g_meshes);auto oldEdges=std::move(g_edgeLines);auto oldCache=std::move(g_scenePartCache);
     struct ReleasePrevious {std::vector<GPUMesh>& meshes;std::vector<GPULines>& edges;~ReleasePrevious(){for(auto& mesh:meshes)releaseMesh(mesh);for(auto& lines:edges){if(lines.vbo)glDeleteBuffers(1,&lines.vbo);if(lines.vao)glDeleteVertexArrays(1,&lines.vao);}if(g_bodyIds.empty())trimDisplayMeshCache056(0);}} releasePrevious{oldGpu,oldEdges};
     g_cpuMeshes.clear();g_partPicks.clear();g_reports.clear();g_bvhs.clear();g_meshes.clear();g_edgeLines.clear();g_scenePartCache.clear();
     g_bodyIds.clear();g_instanceIds.clear();g_instanceCopies.clear();g_instanceNames.clear();g_instanceWorld.clear();g_instancePart.clear();
     g_tubeInfo.clear();g_triangleCount=0;g_sceneBounds=AABB{};
-    std::unordered_map<u64,size_t> previousParts;for(size_t i=0;i<oldCache.size();++i)previousParts.emplace(oldCache[i].feature,i);
     std::unordered_map<u64,size_t> parts;
     for(auto& placement:placements){
         if(!placement.visible)continue;
         auto part=parts.find(placement.feature);
         if(part==parts.end()){
             auto foundBody=bodies.find(placement.feature);if(foundBody==bodies.end())continue;const Body* body=foundBody->second;
-            size_t i=g_cpuMeshes.size();auto evaluated=g_doc.evaluationCache.find(body->id);auto previous=previousParts.find(body->id);
-            const auto* source=g_doc.find(body->id);
-            // Analytic bodies can be promoted to native references by a read
-            // query without changing the evaluation cache owner. Include the
-            // actual reference registry so picking follows that promotion.
+            size_t i=g_cpuMeshes.size();
+            const auto evaluated=g_doc.evaluationCache.find(body->id);
+            auto& plan=plans.at(body->id);
+            const size_t prior=plan.prior;
             const auto nativeOwner=body->nativeData.weakOwner();
-            const bool stable=source&&source->type!=FeatureType::SheetMetal&&source->type!=FeatureType::SourceSheet&&source->type!=FeatureType::Suspension&&source->type!=FeatureType::NotchedTube&&source->type!=FeatureType::SourceTube&&source->type!=FeatureType::Tube;
-            const size_t prior=previous==previousParts.end()?oldCache.size():previous->second;
-            if(g_sceneReuseEnabled&&stable&&evaluated!=g_doc.evaluationCache.end()&&prior<oldCpu.size()&&prior<oldPicks.size()&&prior<oldReports.size()&&prior<oldBvhs.size()&&prior<oldGpu.size()&&prior<oldEdges.size()&&oldCache[prior].body.lock()==evaluated->second.body&&oldCache[prior].gpuSerial==oldGpu[prior].serial&&oldCache[prior].hadNativeOwner==(body->nativeData.ownerIdentity()!=nullptr)&&oldCache[prior].nativeOwner.lock()==nativeOwner.lock()){
+            if(plan.reuse){
                 g_cpuMeshes.push_back(std::move(oldCpu[prior]));g_partPicks.push_back(std::move(oldPicks[prior]));g_reports.push_back(oldReports[prior]);g_bvhs.push_back(std::move(oldBvhs[prior]));g_meshes.push_back(oldGpu[prior]);oldGpu[prior]={};g_edgeLines.push_back(oldEdges[prior]);oldEdges[prior]={};g_scenePartCache.push_back(oldCache[prior]);part=parts.emplace(body->id,i).first;++g_sceneReusedParts;
             }else{
-            ++g_sceneRebuiltParts;Mesh display=body->tessellate(g_doc.tessOpt);bool nativeMesh=true;
+            ++g_sceneRebuiltParts;
+            Mesh display=plan.prepared ? std::move(plan.prepared->mesh) : body->tessellate(g_doc.tessOpt);
+            bool nativeMesh=true;
             if(auto* f=g_doc.find(body->id);f&&(f->type==FeatureType::SheetMetal||f->type==FeatureType::SourceSheet)){
                 double progress=g_sheetProgress.count(body->id)?g_sheetProgress[body->id]:g_sheetFlatViews[body->id]?0.:1.;
                 if(progress<=0){if(auto* flat=body->nativeData.find("flat_mesh")){display=nativePreviewMesh(*flat);nativeMesh=false;}}
@@ -1192,9 +1198,16 @@ static void rebuildScene(bool evaluate=false){
                 while(cache.gpu.size()<cache.preview.parts.size())cache.gpu.emplace_back();
                 for(size_t part=0;part<cache.preview.parts.size();++part)uploadMesh(cache.gpu[part],cache.preview.parts[part].mesh);
             }
-            g_partPicks.push_back(nativeMesh?partPickFrom(*body):PartPick{});
+            g_partPicks.push_back(plan.prepared ? std::move(plan.prepared->pick) : nativeMesh ? partPickFrom(*body) : PartPick{});
             g_cpuMeshes.push_back(std::move(display));
-            if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::Tube){arkjson::Value a=arkjson::Value::makeObj();a.set("id",arkjson::Value::makeNum((double)body->id));auto r=g_session.call("tube_inspect",a);if(!r.find("isError")->b)g_tubeInfo[body->id]=*r.find("structuredContent");}g_reports.push_back(analyzeMesh(g_cpuMeshes.back()));g_bvhs.emplace_back(g_cpuMeshes.back());
+            if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::Tube){arkjson::Value a=arkjson::Value::makeObj();a.set("id",arkjson::Value::makeNum((double)body->id));auto r=g_session.call("tube_inspect",a);if(!r.find("isError")->b)g_tubeInfo[body->id]=*r.find("structuredContent");}
+            if(plan.prepared){
+                g_reports.push_back(std::move(plan.prepared->report));
+                g_bvhs.push_back(std::move(plan.prepared->bvh));
+            }else{
+                g_reports.push_back(analyzeMesh(g_cpuMeshes.back()));
+                g_bvhs.emplace_back(g_cpuMeshes.back());
+            }
             if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::NotchedTube){
                 auto& cache=g_notchViews[f->id];cache.preview=buildNotchPreview(notchRequestForFeature(*f,g_doc.buildEnv()));
                 while(cache.gpu.size()>cache.preview.segments.size()){releaseMesh(cache.gpu.back());cache.gpu.pop_back();}
@@ -1221,7 +1234,7 @@ static void rebuildScene(bool evaluate=false){
             const bool uploaded=uploadMesh(g_meshes[i],g_cpuMeshes.back());uploadEdges(i);part=parts.emplace(placement.feature,i).first;
             // A retained old handle after allocation failure is not a display
             // of this new body. Do not admit it into unchanged-scene reuse.
-            g_scenePartCache.push_back({body->id,uploaded&&stable&&evaluated!=g_doc.evaluationCache.end()?evaluated->second.body:std::shared_ptr<const Body>{},g_meshes[i].serial,nativeOwner,body->nativeData.ownerIdentity()!=nullptr});
+            g_scenePartCache.push_back({body->id,uploaded&&plan.stable&&evaluated!=g_doc.evaluationCache.end()?evaluated->second.body:std::shared_ptr<const Body>{},g_meshes[i].serial,nativeOwner,body->nativeData.ownerIdentity()!=nullptr});
             }
         }
         auto i=part->second;g_bodyIds.push_back(placement.feature);g_instanceIds.push_back(placement.node);g_instanceCopies.push_back(placement.copy);g_instanceNames.push_back(placement.name);g_instanceWorld.push_back(placement.world);g_instancePart.push_back(i);
@@ -1582,6 +1595,7 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     if(tool=="image_asset"&&args.find("action")&&args.find("action")->asStr()=="playback"){
         using V=arkjson::Value;V response=V::makeObj(),data;bool failed=false;try{data=mediaPlaybackTool(args);}catch(const std::exception& e){failed=true;data=V::makeObj();data.set("error",V::makeStr(e.what()));data.set("document_unchanged",V::makeBool(true));data.set("revision",V::makeNum((double)g_session.revision));}V content=V::makeArr(),item=V::makeObj();item.set("type",V::makeStr("text"));item.set("text",V::makeStr(data.dump()));content.arr.push_back(item);response.set("content",content);response.set("structuredContent",data);response.set("isError",V::makeBool(failed));g_error=failed;g_status=failed?data.find("error")->str:data.find("status")->str;return response;
     }
+    const auto revisionBeforeTool=g_session.revision;
     size_t previousVisibleBodies=g_bodyIds.size();
     g_progressTiming030={};
     flushPendingUsage();
@@ -1614,6 +1628,7 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     if(tool=="doc_apply")if(auto* content=result.find("structuredContent"))if(auto* prepared=content->find("applied_prepared");prepared&&prepared->b){const auto* changed=content->find("geometry_changed");appearanceOnly=changed&&changed->t==arkjson::Value::Bool&&!changed->b;}
     if(!g_error&&(tool=="doc_new"||tool=="doc_load"||tool=="iteration_restore")){resetDatumViewState();g_familyFilter054B.clear();g_picked.clear();g_hiddenBodies.clear();g_beforeSpotlightHidden.clear();g_spotlightActive=false;g_spotlightBody=-1;selBody=-1;}else if(!g_error&&documentWrite)sanitizeDatumViewState();
     if(!g_error&&(!appearanceOnly||placementChanged)&&(tool=="library_insert"||tool=="doc_apply"||tool=="doc_load"||tool=="iteration_restore"||tool=="doc_undo"||tool=="doc_redo"||tool=="import_step"||tool=="import_sheet_step"||tool=="import_mesh"||tool=="import_cad"||tool=="plane_authoring"||containerWrite||tool=="doc_new"))rebuildScene();
+    else if(!g_error&&g_session.revision!=revisionBeforeTool)releaseUnusedDocumentTextures();
     if(!g_error&&tool=="doc_apply"){if(auto* commands=args.find("commands");commands&&commands->t==arkjson::Value::Arr)for(const auto& command:commands->arr){auto* op=command.find("op"),*name=command.find("name");if(op&&name&&op->t==arkjson::Value::Str&&name->t==arkjson::Value::Str&&op->str.rfind("sketch.",0)==0&&op->str!="sketch.remove"&&g_doc.findSketch(name->str)){g_activeSketch=name->str;g_activePlane=g_doc.findSketch(name->str)->sk.plane;g_showSketches=true;rebuildSketchOverlay();}}
         if(!previousVisibleBodies&&!g_bodyIds.empty())frameScene();}
     if(!g_error&&(!appearanceOnly)&&(tool=="doc_apply"||tool=="plane_authoring"||tool=="doc_undo"||tool=="doc_redo")){if(tool=="doc_apply"&&!g_activeToolRole.empty())if(auto* commands=args.find("commands"))for(const auto& command:commands->arr){auto* op=command.find("op"),*name=command.find("name");if(op&&name&&op->t==arkjson::Value::Str&&name->t==arkjson::Value::Str&&op->str.rfind("sketch.",0)==0&&op->str!="sketch.remove"&&g_doc.findSketch(name->str))g_committedRoleSketches[name->str].role=g_activeToolRole;}rebuildRoleSketches();}
@@ -1631,7 +1646,7 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     }
     if(!g_error&&documentWrite)invalidateRemovedObjectTarget();
     flushPendingUsage();refreshDocumentUsage();
-    if(!g_error&&(tool=="doc_save"||tool=="doc_load")){if(auto* path=args.find("path"))g_path=path->asStr();g_savedRevision=g_session.revision;g_savedUsageSerial=tool=="doc_load"?loadedUsageSerial:g_doc.usage.serial;g_savedActivitySerial=agentActivitySerial(g_doc);const auto* actor=effectiveArgs.find("actor");const std::string actorKind=actor&&actor->find("kind")?actor->find("kind")->asStr():std::string();const auto* data=result.find("structuredContent");if((actorKind=="agent"||(actorKind=="client"&&data&&data->find("activity_id")))&&g_savedActivitySerial)--g_savedActivitySerial;}
+    if(!g_error&&(tool=="doc_save"||tool=="doc_load")){if(auto* path=args.find("path");path&&g_path!=path->asStr()){g_path=path->asStr();releaseUnusedDocumentTextures();}g_savedRevision=g_session.revision;g_savedUsageSerial=tool=="doc_load"?loadedUsageSerial:g_doc.usage.serial;g_savedActivitySerial=agentActivitySerial(g_doc);const auto* actor=effectiveArgs.find("actor");const std::string actorKind=actor&&actor->find("kind")?actor->find("kind")->asStr():std::string();const auto* data=result.find("structuredContent");if((actorKind=="agent"||(actorKind=="client"&&data&&data->find("activity_id")))&&g_savedActivitySerial)--g_savedActivitySerial;}
     if(!g_error&&tool=="doc_save")if(const auto* data=result.find("structuredContent"))if(const auto* saved=data->find("saved_geometry");saved&&saved->find("status")&&saved->find("status")->asStr()=="partial")
         g_status="Saved / "+std::to_string((long long)saved->find("entries_omitted")->asNum())+" saved geometry entries over the geometry cache capacity omitted / they recompute from authoring on open";
     if(!g_error)recoveryDocumentEvent(tool,args);
@@ -4824,8 +4839,8 @@ static void drawDraftSketches(){
 static void drawProjectionPreview(){
     if(!g_projectionPreview.active||g_projectionPreview.lines.empty())return;if(!g_projectionVao){glGenVertexArrays(1,&g_projectionVao);glGenBuffers(1,&g_projectionVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();GLfloat transform[16];for(int i=0;i<16;++i)transform[i]=(GLfloat)matrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,transform);glUniform4f(glGetUniformLocation(pSketch,"tint"),.20f,.96f,.86f,.94f);glBindVertexArray(g_projectionVao);glBindBuffer(GL_ARRAY_BUFFER,g_projectionVbo);if(g_projectionGpuDirty){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_projectionPreview.lines.size()*sizeof(float)),g_projectionPreview.lines.data(),GL_DYNAMIC_DRAW);g_projectionGpuDirty=false;}glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(3.f);glDrawArrays(GL_LINES,0,(GLsizei)g_projectionPreview.lines.size()/3);glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
-static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard;
-static GLint guView,guProj,guModel,guHard,auProj,auFocal,auOrtho,auRadius,auBias,cuOrigin,euVp,euModel;
+static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard,suModels,suInstanced;
+static GLint guView,guProj,guModel,guHard,guModels,guInstanced,auProj,auFocal,auOrtho,auRadius,auBias,cuOrigin,euVp,euModel;
 static GLint uuVp,uuRc,uuRad,uuFill,uuBorder,uuBW,uuGlyph,uuDuo;
 static GLuint quadVao,gridVao,gridVbo,textVao,textVbo,gFbo=0,gGeomTex=0,gAoTex=0,gDepthTex=0,gCubeVao=0,gCubeVbo=0,gCompassVao=0,gCompassVbo=0;
 static void drawAssistantAttachmentThumbnail(const AssistantImageAttachment& attachment,float x,float y,float w,float h){
@@ -4866,18 +4881,23 @@ static void updateAdaptiveGrid(){
     gridCount=(int)lines.size()/4;glBindVertexArray(gridVao);glBindBuffer(GL_ARRAY_BUFFER,gridVbo);glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(lines.size()*sizeof(float)),lines.data(),GL_DYNAMIC_DRAW);
 }
 static double sketchDrawingGridSpacing(){return g_adaptiveGrid.spacing;}
-static GLuint canvasTexture(const std::string& path);
-static GLuint materialTexture(const std::string& path){
-    if(path.empty())return 0;
+static GLuint canvasTexture(const std::string& path, bool interfaceResource=false);
+static std::string materialTexturePath(const std::string& path){
     std::filesystem::path file=std::filesystem::u8path(path);
     if(file.is_relative()&&!g_path.empty())file=std::filesystem::u8path(g_path).parent_path()/file;
-    auto utf8=file.u8string();GLuint tex=canvasTexture(std::string(utf8.begin(),utf8.end()));
+    auto utf8=file.u8string();return std::string(utf8.begin(),utf8.end());
+}
+static GLuint materialTexture(const std::string& path){
+    if(path.empty())return 0;
+    GLuint tex=canvasTexture(materialTexturePath(path));
     return tex==g_canvasMissing?0:tex;
 }
 #include "media_044b.inl"
 #include "stamps_render.inl"
+#include "document_textures.inl"
 #include "shadow_map_state_064a.inl"
-static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye,bool transparentOnly=false,bool selectionOverlay=false){
+#include "surface_frame.inl"
+static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye,bool transparentOnly=false,bool selectionOverlay=false){
     GLint modelLoc=geometry?guModel:suModel,hardLoc=geometry?guHard:suHard;
     if(geometry){GLfloat vm[16],pm[16];for(int i=0;i<16;++i){vm[i]=(GLfloat)view.m[i];pm[i]=(GLfloat)proj.m[i];}glUseProgram(pGeom);glUniformMatrix4fv(guView,1,GL_FALSE,vm);glUniformMatrix4fv(guProj,1,GL_FALSE,pm);glUniform1f(glGetUniformLocation(pGeom,"depthFar"),(float)g_projectionFar);glUniform1f(glGetUniformLocation(pGeom,"cameraOrtho"),g_cameraOrtho?1.f:0.f);}
     else{glUseProgram(pSolid);glUniform1f(glGetUniformLocation(pSolid,"emissionOnly"),g_emissionPass?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"cameraOrtho"),g_cameraOrtho?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"selectionOverlay"),selectionOverlay?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"satin"),g_satin?1.f:0.f);glUniformMatrix4fv(suVp,1,GL_FALSE,vpT);glUniform3f(suEye,(float)eye.x,(float)eye.y,(float)eye.z);glUniform1i(glGetUniformLocation(pSolid,"surfaceTexture"),2);
@@ -4885,23 +4905,26 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
         setBasis("studioRight",basis.right);setBasis("studioUp",basis.up);setBasis("studioBack",basis.outward);bindKeyShadow064();}
     if(!wireframe){glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,1.f);}else glDisable(GL_POLYGON_OFFSET_FILL);
     auto setModel=[&](const Mat4& world){GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)world.m[k];glUniformMatrix4fv(modelLoc,1,GL_FALSE,m);};
-    std::vector<size_t> order;
-    for(size_t i=0;i<g_bodyIds.size();++i){if(!displayInstance(i))continue;
-        const Feature* feature=g_doc.find(g_bodyIds[i]);
-        bool transparent=feature&&resolvedAppearance(g_doc,*feature).opacity<.999;
+    const auto& order=transparentOnly ? frame.transparent : frame.opaque;
+    bool defaultMaterialBound=false;
+    for(size_t position=0;position<order.size();++position){
+        const size_t i=order[position];
+        const auto& partMaterial=frame.parts[g_instancePart[i]];
+        const Feature* feature=partMaterial.feature;
         if(selectionOverlay&&(int)i!=selBody&&(int)i!=hoverBody&&std::none_of(g_picked.begin(),g_picked.end(),[&](const auto& pick){return pick.kind=="face"&&pick.feature==g_bodyIds[i]&&(!pick.instance||(pick.instance==g_instanceIds[i]&&pick.copy==g_instanceCopies[i]));}))continue;
-        if((transparentOnly&&transparent)||(!transparentOnly&&!transparent))order.push_back(i);
-    }
-    if(transparentOnly)std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
-        auto center=[&](size_t i){return g_reports[g_instancePart[i]].bounds.transformed(g_instanceWorld[i]).center();};
-        return (center(a)-eye).lensq()>(center(b)-eye).lensq();
-    });
-    for(size_t i:order){
+        if(geometry){
+            const auto count=drawSurfaceInstances(order,position,feature,true);
+            if(count){position+=count-1;continue;}
+        }
         g_mediaEmissionFeature=g_bodyIds[i];
-        if(!geometry){
+        // Isolated highlights change sel/outline. Stamps, per-face looks and
+        // special presentations can also change the material uniforms.
+        const bool plain=feature && ordinarySurfaceMesh(feature) && !sectionActive062() &&
+            feature->faceAppearances.empty() && g_doc.stamps.empty() && g_picked.empty();
+        const bool defaultMaterial=plain && feature->material.empty() && feature->appearance.isNull();
+        if(!geometry && !(defaultMaterial && defaultMaterialBound)){
             glUniform1f(glGetUniformLocation(pSolid,"stampMode"),0);
-            const Feature* feature=g_doc.find(g_bodyIds[i]);
-            Appearance a=feature?resolvedAppearance(g_doc,*feature):Appearance{};setEmission030(a);
+            const auto& a=partMaterial.appearance;setEmission030(a);
             glUniform3f(suColor,(float)a.baseColor.x,(float)a.baseColor.y,(float)a.baseColor.z);
             glUniform1f(glGetUniformLocation(pSolid,"metallic"),(float)a.metallic);
             glUniform1f(glGetUniformLocation(pSolid,"roughness"),(float)a.roughness);
@@ -4911,6 +4934,12 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
             glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),tex?1.f:0.f);
             glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,tex);glActiveTexture(GL_TEXTURE0);
         }
+        defaultMaterialBound=defaultMaterial;
+        if(!geometry && plain && !wireframe && !selectionOverlay && !transparentOnly && !g_emissionPass &&
+           partMaterial.appearance.textureAsset.empty() && !partMaterial.appearance.emissionIntensity){
+            const auto count=drawSurfaceInstances(order,position,feature,false);
+            if(count){position+=count-1;continue;}
+        }
         if(sectionActive062()){
             auto found=g_section062.parts.find(i);if(found==g_section062.parts.end())continue;auto& p=found->second;
             setModel(Mat4::identity());glUniform1f(hardLoc,0.f);glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
@@ -4919,7 +4948,7 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
             if(!geometry&&p.cap.count&&!g_emissionPass){glUniform3f(suColor,.97f,.62f,.26f);glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"metallic"),0);glUniform1f(glGetUniformLocation(pSolid,"roughness"),.8f);glUniform1f(glGetUniformLocation(pSolid,"sectionCap"),1);glPolygonOffset(-2,-2);glBindVertexArray(p.cap.vao);glDrawElements(GL_TRIANGLES,p.cap.count*3,GL_UNSIGNED_INT,nullptr);glUniform1f(glGetUniformLocation(pSolid,"sectionCap"),0);glPolygonOffset(1,1);}
             continue;
         }
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::SourceTube){
+        if(auto* f=feature;f&&f->type==FeatureType::SourceTube){
             auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);double progress=(int)i==selBody?g_foldProgress:0.;updateSourceHinges(cache,progress);
             glUniform1f(hardLoc,0.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             auto drawPart=[&](const GPUMesh& mesh,const Mat4& world){if(!mesh.count)return;setModel(world);glBindVertexArray(mesh.vao);glDrawElements(GL_TRIANGLES,mesh.count*3,GL_UNSIGNED_INT,nullptr);};
@@ -4927,17 +4956,17 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
             for(size_t k=0;k<cache.preview.bends.size();++k)drawPart(progress>0?cache.hingeGpu[k]:cache.flatHingeGpu[k],g_instanceWorld[i]*matrices[k]);
             continue;
         }
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::NotchedTube){
+        if(auto* f=feature;f&&f->type==FeatureType::NotchedTube){
             auto& cache=g_notchViews.at(f->id);auto transforms=displayedNotchTransforms(i);
             glUniform1f(hardLoc,wireframe?0.f:1.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             for(size_t segment=0;segment<transforms.size();++segment){setModel(g_instanceWorld[i]*transforms[segment]);glBindVertexArray(cache.gpu[segment].vao);glDrawElements(GL_TRIANGLES,cache.gpu[segment].count*3,GL_UNSIGNED_INT,nullptr);}
             continue;
         }
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::Suspension){
+        if(auto* f=feature;f&&f->type==FeatureType::Suspension){
             auto found=g_suspViews.find(f->id);if(found==g_suspViews.end())continue;
             glUniform1f(hardLoc,0.f);glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             if(!geometry){glUniform1f(suSel,i==(size_t)selBody?1.f:i==(size_t)hoverBody?.3f:0.f);glUniform1f(suOutline,0.f);
-                glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0.f);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)resolvedAppearance(g_doc,*f).opacity);}
+                glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0.f);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)partMaterial.appearance.opacity);}
             auto& cache=found->second;
             for(size_t part=0;part<cache.preview.parts.size()&&part<cache.gpu.size();++part){
                 const auto& item=cache.preview.parts[part];if(!geometry){glUniform3f(suColor,(float)item.color.x,(float)item.color.y,(float)item.color.z);
@@ -4947,12 +4976,12 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
             }
             continue;
         }
-        auto* materialFeature=g_doc.find(g_bodyIds[i]);glUniform1f(hardLoc,materialFeature&&(materialFeature->type==FeatureType::Extrude||materialFeature->type==FeatureType::SketchCut)&&!wireframe?1.f:0.f);
+        auto* materialFeature=feature;glUniform1f(hardLoc,materialFeature&&(materialFeature->type==FeatureType::Extrude||materialFeature->type==FeatureType::SketchCut)&&!wireframe?1.f:0.f);
         auto& gm=g_meshes[g_instancePart[i]];if(!gm.count)continue;setModel(g_instanceWorld[i]);
         if(!geometry){float sel=bodySelected062(i)?1.f:i==(size_t)hoverBody?.3f:0.f;glUniform1f(suSel,sel);glUniform1f(suOutline,0.f);}
         glBindVertexArray(gm.vao);glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);if(geometry||wireframe||selectionOverlay||!drawFaceAppearances024(i,materialFeature))glDrawElements(GL_TRIANGLES,gm.count*3,GL_UNSIGNED_INT,nullptr);
         if(!geometry&&!wireframe&&!selectionOverlay&&!g_emissionPass)drawBodyStamps024(i,materialFeature);
-        if(!geometry&&!wireframe&&!g_emissionPass&&g_instancePart[i]<g_partPicks.size()){glUniform3f(suColor,.93f,.58f,.26f);glUniform1f(suSel,1.f);glPolygonOffset(-1.f,-1.f);
+        if(!geometry&&!wireframe&&!g_emissionPass&&!g_picked.empty()&&g_instancePart[i]<g_partPicks.size()){glUniform3f(suColor,.93f,.58f,.26f);glUniform1f(suSel,1.f);glPolygonOffset(-1.f,-1.f);
             auto& pick=g_partPicks[g_instancePart[i]];
             for(const auto& item:g_picked)if(item.kind=="face"&&item.feature==g_bodyIds[i]&&(!item.instance||(item.instance==g_instanceIds[i]&&item.copy==g_instanceCopies[i])))for(size_t face=0;face<pick.faceNames.size()&&face<pick.faces.size();++face)if(faceReferenceMatches(pick,face,item.name)&&pick.faces[face].second>0)glDrawElements(GL_TRIANGLES,pick.faces[face].second*3,GL_UNSIGNED_INT,(void*)((size_t)pick.faces[face].first*3*sizeof(unsigned)));
             glPolygonOffset(1.f,1.f);
@@ -4978,11 +5007,11 @@ static bool ensureOcclusionTargets(int w,int h){
     if(!gOccReady)while(glGetError()!=GL_NO_ERROR){}
     return gOccReady;
 }
-static void applyOcclusion(const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
+static void applyOcclusion(const SurfaceFrame& frame,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
     if((g_occlusionMode==0&&!g_showEdges)||wireframe||viewW<2||viewH<2||!ensureOcclusionTargets(viewW,viewH))return;
     glBindFramebuffer(GL_FRAMEBUFFER,gFbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gGeomTex,0);
     glViewport(0,0,viewW,viewH);glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glClearColor(0.f,0.f,1.f,1.f);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-    drawSurfaces(true,view,proj,vpT,eye);
+    drawSurfaces(frame,true,view,proj,vpT,eye);
     if(g_occlusionMode==0||g_trace.active){bindViewportOutput059();glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);return;}
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gAoTex,0);glDisable(GL_DEPTH_TEST);glUseProgram(pAo);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);glUniform1i(glGetUniformLocation(pAo,"gbuf"),0);glUniform2f(glGetUniformLocation(pAo,"res"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pAo,"depthFar"),(float)g_projectionFar);
@@ -5001,14 +5030,14 @@ static void applyOcclusion(const Mat4& view,const Mat4& proj,const GLfloat vpT[1
 #include "viewport_quality_056c.inl"
 #include "emission_render.inl"
 #include "agent_presence_render.inl"
-static void drawFeatureEdges(const GLfloat vpT[16]){
+static void drawFeatureEdges(const SurfaceFrame& frame,const GLfloat vpT[16]){
     glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(GL_FALSE);
     if(gOccReady&&gOccW==viewW&&gOccH==viewH){glDisable(GL_DEPTH_TEST);glUseProgram(pContour);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);
         glUniform1i(glGetUniformLocation(pContour,"gbuf"),0);glUniform2f(glGetUniformLocation(pContour,"res"),(float)viewW,(float)viewH);glUniform2f(glGetUniformLocation(pContour,"origin"),(float)viewX,(float)(winH-viewY-viewH));glUniform1f(glGetUniformLocation(pContour,"depthFar"),(float)g_projectionFar);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);}
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glUseProgram(pFeatureEdge);glUniformMatrix4fv(glGetUniformLocation(pFeatureEdge,"vp"),1,GL_FALSE,vpT);
-    glUniform2f(glGetUniformLocation(pFeatureEdge,"viewport"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pFeatureEdge,"width"),1.22f);
-    for(size_t i=0;i<g_bodyIds.size();++i){if(!displayInstance(i)||sectionActive062())continue;
-        if(auto* feature=g_doc.find(g_bodyIds[i]);feature&&(resolvedAppearance(g_doc,*feature).opacity<.999||feature->type==FeatureType::NotchedTube||feature->type==FeatureType::SourceTube))continue;
+    glUniform2f(glGetUniformLocation(pFeatureEdge,"viewport"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pFeatureEdge,"width"),1.22f*editorDpi()/96.f);
+    for(size_t i:frame.opaque){if(sectionActive062())break;
+        if(auto* feature=frame.parts[g_instancePart[i]].feature;feature&&(feature->type==FeatureType::NotchedTube||feature->type==FeatureType::SourceTube))continue;
         size_t part=g_instancePart[i];if(part>=g_edgeLines.size()||g_edgeLines[part].verts<6)continue;GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)g_instanceWorld[i].m[k];glUniformMatrix4fv(glGetUniformLocation(pFeatureEdge,"model"),1,GL_FALSE,m);glBindVertexArray(g_edgeLines[part].vao);glDrawArrays(GL_TRIANGLES,0,g_edgeLines[part].verts);}
     glDepthMask(GL_TRUE);
 }
@@ -5181,13 +5210,14 @@ static HBITMAP candidateReviewBitmap(const std::string& path){
     constexpr int previewW=784,previewH=300;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=previewW;info.bmiHeader.biHeight=-previewH;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;void* pixels=nullptr;HBITMAP bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);if(!bitmap)return nullptr;auto* output=(unsigned char*)pixels;for(size_t i=0;i<(size_t)previewW*previewH;++i){output[i*4]=36;output[i*4+1]=31;output[i*4+2]=29;output[i*4+3]=255;}
     double scale=std::min((double)previewW/width,(double)previewH/height);int imageW=std::max(1,(int)std::floor(width*scale)),imageH=std::max(1,(int)std::floor(height*scale)),offsetX=(previewW-imageW)/2,offsetY=(previewH-imageH)/2;for(int y=0;y<imageH;++y)for(int x=0;x<imageW;++x){size_t source=((size_t)(height-1-std::min(height-1,(unsigned)(y/scale)))*width+std::min(width-1,(unsigned)(x/scale)))*4,destination=((size_t)(y+offsetY)*previewW+x+offsetX)*4;output[destination]=rgba[source+2];output[destination+1]=rgba[source+1];output[destination+2]=rgba[source];output[destination+3]=255;}return bitmap;
 }
-static GLuint canvasTexture(const std::string& path){
+static GLuint canvasTexture(const std::string& path, bool interfaceResource){
+    auto& textures = interfaceResource ? g_interfaceTextures : g_canvasTextures;
     std::wstring wide=widePath(path);auto packed=wide.find(L".arklib");
     if(packed!=std::wstring::npos&&(packed+7>=wide.size()||(wide[packed+7]!=L'/'&&wide[packed+7]!=L'\\')))packed=std::wstring::npos;
     unsigned long long stamp=wide.empty()?0:fileStamp(packed==std::wstring::npos?wide:wide.substr(0,packed+7));
     CanvasTexture* cached=nullptr;
-    for(auto& item:g_canvasTextures)if(item.path==path)cached=&item;
-    if(!cached){g_canvasTextures.push_back({path,0,true,0});cached=&g_canvasTextures.back();}
+    for(auto& item:textures)if(item.path==path){cached=&item;break;}
+    if(!cached){textures.push_back({path,0,true,0});cached=&textures.back();}
     if(cached->stamp==stamp&&(cached->tex||cached->missing))return cached->missing?g_canvasMissing:cached->tex;
     std::vector<unsigned char> rgba;unsigned w=0,h=0;
     cached->stamp=stamp;cached->missing=true;
@@ -5200,6 +5230,8 @@ static GLuint canvasTexture(const std::string& path){
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,(GLsizei)w,(GLsizei)h,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         cached->missing=false;
+    }else if(cached->tex){
+        glDeleteTextures(1,&cached->tex);cached->tex=0;
     }
     return cached->missing?g_canvasMissing:cached->tex;
 }
@@ -5259,7 +5291,8 @@ static Mat4 drawViewportScene059(bool interactive){
     Mat4 view=cameraView(),proj=cameraProjection(),vp=proj*view;
     GLfloat vpT[16];for(int i=0;i<16;++i)vpT[i]=(GLfloat)vp.m[i];
 
-    renderKeyShadow064();
+    const SurfaceFrame frame(eye);
+    renderKeyShadow064(frame);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 
@@ -5271,9 +5304,10 @@ static Mat4 drawViewportScene059(bool interactive){
     // visible world grid (Y=0); per-part minimum-Y planes produced floating
     // shadow streaks when an assembly was viewed from the side.
     for(size_t i=0;i<g_bodyIds.size()&&g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode;++i){if(!displayInstance(i))continue;
+        const auto* feature=frame.parts[g_instancePart[i]].feature;
         AABB b=g_reports[g_instancePart[i]].bounds.transformed(g_instanceWorld[i]);
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::NotchedTube){b=AABB{};auto& cache=g_notchViews.at(f->id);auto matrices=displayedNotchTransforms(i);for(size_t k=0;k<matrices.size();++k)b.grow(cache.bounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::SourceTube){b=AABB{};auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);for(size_t k=0;k<cache.preview.rigid.size();++k)b.grow(cache.rigidBounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
+        if(auto* f=feature;f&&f->type==FeatureType::NotchedTube){b=AABB{};auto& cache=g_notchViews.at(f->id);auto matrices=displayedNotchTransforms(i);for(size_t k=0;k<matrices.size();++k)b.grow(cache.bounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
+        if(auto* f=feature;f&&f->type==FeatureType::SourceTube){b=AABB{};auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);for(size_t k=0;k<cache.preview.rigid.size();++k)b.grow(cache.rigidBounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
         if(!b.valid()||b.mn.y<-.1)continue;
         Vec3 e=b.extent(),c=b.center();
         glUniform1f(glGetUniformLocation(pShadow,"strength"),(g_lightBackground?.18f:.36f)*(float)std::exp(-b.mn.y/std::max(1.,b.diagonal()*.2)));
@@ -5292,15 +5326,15 @@ static Mat4 drawViewportScene059(bool interactive){
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     drawCanvases(vpT);
-    drawSurfaces(false,view,proj,vpT,eye);
+    drawSurfaces(frame,false,view,proj,vpT,eye);
     if(sectionActive062())g_trace.active=false;else drawPathTracing(proj,eye);
-    if(g_trace.active){glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);drawSurfaces(false,view,proj,vpT,eye,false,true);glDepthMask(GL_TRUE);}
-    applyOcclusion(view,proj,vpT,eye);
-    if(g_showEdges&&!wireframe)drawFeatureEdges(vpT);
+    if(g_trace.active){glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,false,true);glDepthMask(GL_TRUE);}
+    applyOcclusion(frame,view,proj,vpT,eye);
+    if(g_showEdges&&!wireframe)drawFeatureEdges(frame,vpT);
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-    drawSurfaces(false,view,proj,vpT,eye,true);
+    drawSurfaces(frame,false,view,proj,vpT,eye,true);
     drawPlaneStamps024(vpT);
-    drawEmission030(view,proj,vpT,eye);drawRubberPreview059(vpT,eye);drawManufacturingPreview060();applyViewportAntialiasing056();if(interactive)captureVisualizeScene();
+    drawEmission030(frame,view,proj,vpT,eye);drawRubberPreview059(vpT,eye);drawManufacturingPreview060();applyViewportAntialiasing056();if(interactive)captureVisualizeScene();
     glDepthMask(GL_TRUE);
 
     if((g_showSketches&&!g_sketchLines.empty())||(g_showDatumPlanes&&!g_datumLines.empty())||!g_selectionLines.empty()||!g_selectionFaceFill.empty()){
@@ -5395,7 +5429,7 @@ static void drawFrame(HDC hdc){
         }
         auto badge=[&]{bool edit=id==127||id==122||id==125||id==395||id==398;bool remove=id==123||id==126||id==396||id==399;if(!edit&&!remove)return;float bs=size*.47f,bx=x+size-bs,by=y+size-bs;tone(bx-1,by-1,bs+2,bs+2,3,th::field);glUniform1i(uuGlyph,remove?487:486);glUniform4f(uuRc,bx,by,bs,bs);glUniform4f(uuFill,remove?.96f:.91f,remove?.39f:.79f,remove?.34f:.46f,1);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUniform1i(uuGlyph,0);};
         int icon=atlasIcon(id);static GLuint atlases[4]{};
-        if(icon>=0){auto& atlas=atlases[icon/16];int cell=icon%16;if(!atlas){auto path=toolAtlasPath(icon/16);if(!path.empty()){auto encoded=path.u8string();atlas=canvasTexture(std::string(encoded.begin(),encoded.end()));if(atlas==g_canvasMissing)atlas=0;}}
+        if(icon>=0){auto& atlas=atlases[icon/16];int cell=icon%16;if(!atlas){auto path=toolAtlasPath(icon/16);if(!path.empty()){auto encoded=path.u8string();atlas=canvasTexture(std::string(encoded.begin(),encoded.end()),true);if(atlas==g_canvasMissing)atlas=0;}}
             if(atlas){glUseProgram(pIcons);glUniform2f(glGetUniformLocation(pIcons,"vp"),W,H);const float* bounds=g_atlasContent[icon];const float bw=bounds[2]-bounds[0],bh=bounds[3]-bounds[1],scale=size*iconFill/std::max({bw,bh,.05f});glUniform4f(glGetUniformLocation(pIcons,"rc"),x+(size-bw*scale)*.5f,y+(size-bh*scale)*.5f,bw*scale,bh*scale);glUniform4f(glGetUniformLocation(pIcons,"box"),bounds[0],bounds[1],bounds[2],bounds[3]);glUniform2f(glGetUniformLocation(pIcons,"tile"),(float)(cell%4),(float)(cell/4));glUniform1f(glGetUniformLocation(pIcons,"opacity"),std::clamp(c+.15f,0.f,1.f));glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,atlas);glUniform1i(glGetUniformLocation(pIcons,"atlas"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);badge();return;}}
         glUniform1i(uuGlyph,id==579?22:id);glUniform4f(uuRc,x,y,size,size);
         glUniform4f(uuFill,c,c+.01f,c+.025f,1);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);
@@ -5424,7 +5458,7 @@ static void drawFrame(HDC hdc){
         }
     }
     panel(0,0,W,52);panel(0,(float)viewY,(float)viewX,H-viewY-32);
-    static GLuint wordmark=0;if(!wordmark){auto atlas=toolAtlasPath();if(!atlas.empty()){auto file=atlas.parent_path()/"ark-wordmark.png";auto path=file.u8string();wordmark=canvasTexture(std::string(path.begin(),path.end()));}}
+    static GLuint wordmark=0;if(!wordmark){auto atlas=toolAtlasPath();if(!atlas.empty()){auto file=atlas.parent_path()/"ark-wordmark.png";auto path=file.u8string();wordmark=canvasTexture(std::string(path.begin(),path.end()),true);}}
     if(wordmark&&wordmark!=g_canvasMissing){glUseProgram(pImage);glUniform1i(glGetUniformLocation(pImage,"topDown"),0);glUniform2f(glGetUniformLocation(pImage,"vp"),W,H);glUniform4f(glGetUniformLocation(pImage,"rc"),16,6,120,40);glUniform1i(glGetUniformLocation(pImage,"image"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,wordmark);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);}else textOut("ARK",22,12,1.55f,.779f,.811f,.838f);
     overlay(146,12,1,28,0,.12f);
     std::string filename=g_path.substr(g_path.find_last_of("/\\")+1);bool dirty=g_session.revision!=g_savedRevision||g_doc.usage.serial!=g_savedUsageSerial||agentActivitySerial(g_doc)!=g_savedActivitySerial;
@@ -5501,7 +5535,7 @@ static void drawFrame(HDC hdc){
             glEnable(GL_SCISSOR_TEST);glScissor(0,winH-bottom,viewX,stripH);glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
             glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
             if(g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode){glUseProgram(pGrid);Mat4 gridMatrix=vp*Mat4::translation({g_adaptiveGrid.centerX,0,g_adaptiveGrid.centerZ});GLfloat gridTransform[16];for(int i=0;i<16;++i)gridTransform[i]=(GLfloat)gridMatrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pGrid,"vp"),1,GL_FALSE,gridTransform);glBindVertexArray(gridVao);glDrawArrays(GL_LINES,0,gridCount);}
-            glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);drawSurfaces(false,view,proj,vpT,eye);glDepthMask(GL_FALSE);drawSurfaces(false,view,proj,vpT,eye,true);glDepthMask(GL_TRUE);glDisable(GL_DEPTH_TEST);
+            glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);const SurfaceFrame frame(eye);drawSurfaces(frame,false,view,proj,vpT,eye);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,true);glDepthMask(GL_TRUE);glDisable(GL_DEPTH_TEST);
             glActiveTexture(GL_TEXTURE0);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         }
         glViewport(0,0,winW,winH);glUseProgram(pUI);glBindVertexArray(quadVao);
@@ -6814,6 +6848,8 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "studio_render_selftest.inl"
 #include "interaction_performance.inl"
 #include "idle_redraw_selftest.inl"
+#include "session_resources_selftest.inl"
+#include "repeated_viewport_selftest.inl"
 #include "viewport_quality_selftest_056c.inl"
 #include "viewport_profile_064a.inl"
 #include "viewport_capture_selftest_059c.inl"
@@ -6823,7 +6859,7 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "surface_workflow_selftest_059c.inl"
 
 int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
-    bool idleRedrawUiTest=false;
+    bool idleRedrawUiTest=false; bool sessionResourcesTest=false, repeatedViewportTest=false;
     bool rebuildDiagnosticsUiTest074=false,bodyAuthoringUiTest074=false;
     std::string viewportProfile064;
     bool manufacturingUiTest=false,transmissionUiTest=false;
@@ -6860,6 +6896,8 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         if(a=="--self-test-surface-operations-ui"){surfaceOperationsUiTest068=true;g_headless=true;continue;}
         if(a=="--self-test-surface-offset-ui"){surfaceOffsetUiTest068=true;g_headless=true;continue;}
         if(a=="--self-test-extrusion-workflow-ui"){extrusionWorkflowUiTest073=true;g_headless=true;continue;}
+        if(a=="--self-test-repeated-viewport"){repeatedViewportTest=true;g_headless=true;continue;}
+        if(a=="--self-test-session-resources"){sessionResourcesTest=true;g_headless=true;continue;}
         if(a=="--self-test-idle-redraw-ui"){idleRedrawUiTest=true;g_headless=true;continue;}
         if(a=="--shot"&&i+1<argc){g_headless=true;shotPath=utf8(argv[++i]);}
         else if(a=="--icon-sheet"&&i+1<argc){g_iconSheetPage=std::max(0,std::atoi(utf8(argv[++i]).c_str()));}
@@ -7073,6 +7111,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         }
     }
     guView=glGetUniformLocation(pGeom,"view");guProj=glGetUniformLocation(pGeom,"proj");guModel=glGetUniformLocation(pGeom,"model");guHard=glGetUniformLocation(pGeom,"hardSurface");
+    guModels=glGetUniformLocation(pGeom,"modelBatch[0]");guInstanced=glGetUniformLocation(pGeom,"instanced");
     auProj=glGetUniformLocation(pAo,"proj");auFocal=glGetUniformLocation(pAo,"focal");auOrtho=glGetUniformLocation(pAo,"ortho");auRadius=glGetUniformLocation(pAo,"radius");auBias=glGetUniformLocation(pAo,"bias");
     cuOrigin=glGetUniformLocation(pCompose,"origin");euVp=glGetUniformLocation(pEdge,"vp");euModel=glGetUniformLocation(pEdge,"model");
     glGenVertexArrays(1,&sketchVao);glGenBuffers(1,&sketchVbo);glBindVertexArray(sketchVao);glBindBuffer(GL_ARRAY_BUFFER,sketchVbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
@@ -7086,6 +7125,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,missingPx);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     suVp=glGetUniformLocation(pSolid,"vp");      suModel=glGetUniformLocation(pSolid,"model");
+    suModels=glGetUniformLocation(pSolid,"modelBatch[0]");suInstanced=glGetUniformLocation(pSolid,"instanced");
     suHard=glGetUniformLocation(pSolid,"hardSurface");
     suOutline=glGetUniformLocation(pSolid,"outline"); suColor=glGetUniformLocation(pSolid,"color");
     suEye=glGetUniformLocation(pSolid,"eye");    suSel=glGetUniformLocation(pSolid,"sel");
@@ -8223,6 +8263,8 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         if(!hit)return 35;
     }
 
+    if(repeatedViewportTest)return studioRepeatedViewportTest(shotPath);
+    if(sessionResourcesTest)return studioSessionResourcesTest(hdc,shotPath);
     if(idleRedrawUiTest){int result=studioIdleRedrawTest(hwnd,hdc);if(result)return result;}
     if(g_headless){
         g_swap=false;

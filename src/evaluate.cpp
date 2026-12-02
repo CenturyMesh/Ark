@@ -697,13 +697,40 @@ const std::vector<FeatureResult>& Document::recompute() {
     schedulerDiagnostics070A.staticSketchExtrusions084A=std::count(staticExtrusions.begin(),staticExtrusions.end(),true);
     std::vector<EvaluationFingerprints> plannedFingerprints(features.size());
     std::vector<std::vector<std::string>> plannedReasons(features.size());
+    // Each definition is independent. Emit the same ordered JSON used by cache
+    // keys without cloning a feature's native recipe or its mesh arrays.
+    const auto& authoredFeatures=authored.find("features")->arr;
+    std::vector<std::string> definitions(features.size());
+    parallel_for(0,static_cast<i64>(features.size()),32,[&](i64 begin,i64 end){
+        for(i64 row=begin;row<end;++row){
+            const auto index=static_cast<size_t>(row);
+            if(!activeFeatures[index])continue;
+            auto& out=definitions[index];
+            out.push_back('{');
+            for(const auto& [name,value]:authoredFeatures[index].obj){
+                if(name=="appearance" || name=="part")continue;
+                if(out.size()>1)out.push_back(',');
+                arkjson::Value::quote(out,name);
+                out.push_back(':');
+                value.write(out);
+            }
+            out.push_back('}');
+        }
+    });
+    std::string tessellationTokens;
+    for(double n:{tessOpt.tol,tessOpt.maxEdge,tessOpt.minAngleDeg,static_cast<double>(tessOpt.maxLevels)})
+        tessellationTokens+=':'+arkjson::Value::makeNum(n).dump();
+    const auto tessellationDigest=iterationSha256(tessellationTokens);
+    std::vector<std::string> parameterTokensByIndex;
+    parameterTokensByIndex.reserve(params.size());
+    for(const auto& param:params)
+        parameterTokensByIndex.push_back(param.name+"="+arkjson::Value::makeNum(param.value).dump());
     auto keyFor=[&](size_t index){
-        const auto& f=features[index];auto source=authored.find("features")->arr[index];
-        source.obj.erase(std::remove_if(source.obj.begin(),source.obj.end(),[](const auto& v){return v.first=="appearance"||v.first=="part";}),source.obj.end());
+        const auto& f=features[index];
         // A feature that survived semantic source discovery cannot read named
         // sketches/datums/occurrences. Unrelated global projected geometry must
         // not add those resources to this feature's otherwise explicit key.
-        const auto& scope=scopedSources[index];std::string own=source.dump(),context;
+        const auto& scope=scopedSources[index];const auto own=std::move(definitions[index]);std::string context;
         if(scope.audited){
             for(const auto& kind:std::initializer_list<std::pair<const char*,const char*>>{{"sketches","sketch:"},{"planes","datum:"}})if(const auto* rows=authored.find(kind.first))for(const auto& row:rows->arr){const auto* name=row.find("name");if(name&&scope.named.count(std::string(kind.second)+name->str))context+=row.dump();}
             // World-projected profiles retain all authored assembly/mate context.
@@ -711,21 +738,22 @@ const std::vector<FeatureResult>& Document::recompute() {
             // profile's key. Unknown producer families retain the old fallback.
             if(scope.occurrences)for(const char* kind:{"assembly","mates"})if(const auto* value=authored.find(kind))context+=value->dump();
         }else if(!explicitInputs[index])context=scopedContext(f,own);
-        std::string dependenciesText=own+context,key=(scope.audited?"scoped-producer-074b:":"")+dependenciesText,parameterTokens,dependencyTokens,tessellationTokens,extraContext;
-        for(const auto& param:params){
+        std::string dependenciesText=own+context,key=(scope.audited?"scoped-producer-074b:":"")+dependenciesText,parameterTokens,dependencyTokens,extraContext;
+        for(size_t p=0;p<params.size();++p){
+            const auto& param=params[p];
             if(param.name.empty())continue;size_t pos=0;bool used=false;
             while((pos=dependenciesText.find(param.name,pos))!=std::string::npos){auto ident=[](char c){return std::isalnum((unsigned char)c)||c=='_';};if((pos==0||!ident(dependenciesText[pos-1]))&&(pos+param.name.size()==dependenciesText.size()||!ident(dependenciesText[pos+param.name.size()]))){used=true;break;}pos+=param.name.size();}
             // Authored sheet programs receive the complete environment in their
             // producer request/report. Keep that contract conservative while
             // removing unrelated geometry and sketch dependencies.
-            if(used||(f.type==FeatureType::SheetMetal&&f.nativeSpec.find("base"))){const auto token=param.name+"="+arkjson::Value::makeNum(param.value).dump();key+=token;parameterTokens+=token;}
+            if(used||(f.type==FeatureType::SheetMetal&&f.nativeSpec.find("base"))){const auto& token=parameterTokensByIndex[p];key+=token;parameterTokens+=token;}
         }
         if(scope.audited){for(u64 input:scope.features){key+=keys[input];dependencyTokens+=keys[input];}}
-        else {if(!explicitInputs[index]){key+=upstream;dependencyTokens+=upstream;if(placementSensitive[index])for(const char* name:{"assembly","mates"})if(auto value=authored.find(name)){const auto token=value->dump();key+=token;extraContext+=token;}if(geometricSupports)for(const auto& p:params){const auto token=p.name+"="+arkjson::Value::makeNum(p.value).dump();key+=token;parameterTokens+=token;}}for(u64 input:f.inputs){key+=keys[input];dependencyTokens+=keys[input];}}
-        for(double n:{tessOpt.tol,tessOpt.maxEdge,tessOpt.minAngleDeg,(double)tessOpt.maxLevels})tessellationTokens+=':'+arkjson::Value::makeNum(n).dump();key+=tessellationTokens;
+        else {if(!explicitInputs[index]){key+=upstream;dependencyTokens+=upstream;if(placementSensitive[index])for(const char* name:{"assembly","mates"})if(auto value=authored.find(name)){const auto token=value->dump();key+=token;extraContext+=token;}if(geometricSupports)for(const auto& token:parameterTokensByIndex){key+=token;parameterTokens+=token;}}for(u64 input:f.inputs){key+=keys[input];dependencyTokens+=keys[input];}}
+        key+=tessellationTokens;
         const auto previous=evaluationCache.find(f.id);auto& reasons=plannedReasons[index];
         if(previous!=evaluationCache.end()&&previous->second.key==key){reasons.push_back("cache_reused");return key;}
-        auto& parts=plannedFingerprints[index];parts.definition=iterationSha256(own);parts.context=iterationSha256(context+extraContext);parts.parameters=iterationSha256(parameterTokens);parts.dependencies=iterationSha256(dependencyTokens);parts.tessellation=iterationSha256(tessellationTokens);
+        auto& parts=plannedFingerprints[index];parts.definition=iterationSha256(own);parts.context=iterationSha256(context+extraContext);parts.parameters=iterationSha256(parameterTokens);parts.dependencies=iterationSha256(dependencyTokens);parts.tessellation=tessellationDigest;
         if(previous==evaluationCache.end())reasons.push_back("first_evaluation");
         else{const auto& old=previous->second.fingerprints;if(old.definition.empty())reasons.push_back("cache_key_changed");else{
             if(parts.definition!=old.definition)reasons.push_back("definition_changed");if(parts.context!=old.context)reasons.push_back("named_context_changed");if(parts.parameters!=old.parameters)reasons.push_back("parameter_changed");if(parts.dependencies!=old.dependencies)reasons.push_back("dependency_changed");if(parts.tessellation!=old.tessellation)reasons.push_back("tessellation_changed");if(reasons.empty())reasons.push_back("cache_key_changed");}}

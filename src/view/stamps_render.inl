@@ -5,16 +5,16 @@ struct StampDisplayState024 {
     StampDisplayState024(){glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);glGetIntegerv(GL_BLEND_SRC,&blendSource);glGetIntegerv(GL_BLEND_DST,&blendTarget);glGetIntegerv(GL_CULL_FACE_MODE,&cullMode);glGetFloatv(GL_POLYGON_OFFSET_FACTOR,&offsetFactor);glGetFloatv(GL_POLYGON_OFFSET_UNITS,&offsetUnits);blending=glIsEnabled(GL_BLEND)!=0;polygonOffset=glIsEnabled(GL_POLYGON_OFFSET_FILL)!=0;culling=glIsEnabled(GL_CULL_FACE)!=0;depthTest=glIsEnabled(GL_DEPTH_TEST)!=0;}
     ~StampDisplayState024(){glDepthMask(depthWrite);glBlendFunc((GLenum)blendSource,(GLenum)blendTarget);if(blending)glEnable(GL_BLEND);else glDisable(GL_BLEND);glPolygonOffset(offsetFactor,offsetUnits);if(polygonOffset)glEnable(GL_POLYGON_OFFSET_FILL);else glDisable(GL_POLYGON_OFFSET_FILL);glCullFace((GLenum)cullMode);if(culling)glEnable(GL_CULL_FACE);else glDisable(GL_CULL_FACE);if(depthTest)glEnable(GL_DEPTH_TEST);else glDisable(GL_DEPTH_TEST);}
 };
+struct StampTexture {std::string hash; GLuint id=0;};
+static std::vector<StampTexture> g_stampTextures;
 static GLuint stampAssetTexture(const std::string& name){
-    struct Texture {std::string hash;GLuint id=0;};static std::vector<Texture> textures;
-    for(auto it=textures.begin();it!=textures.end();)if(std::none_of(g_doc.imageAssets.begin(),g_doc.imageAssets.end(),[&](const auto& a){return a.sha256==it->hash;})){glDeleteTextures(1,&it->id);it=textures.erase(it);}else ++it;
     const auto* asset=findImageAsset(g_doc,name);if(!asset)return 0;if(mediaMime044B(asset->mimeType))return mediaTexture044B(*asset,nullptr);
-    for(const auto& texture:textures)if(texture.hash==asset->sha256)return texture.id;
+    for(const auto& texture:g_stampTextures)if(texture.hash==asset->sha256)return texture.id;
     auto pixels=decodeImageAssetRGBA(*asset);
     // OpenGL bottom-left image coordinates; source PNG/JPEG rows are top-down.
     const size_t row=(size_t)asset->width*4;for(size_t y=0;y<asset->height/2;++y)for(size_t x=0;x<row;++x)std::swap(pixels[y*row+x],pixels[((size_t)asset->height-1-y)*row+x]);
     GLuint id=0;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,(GLsizei)asset->width,(GLsizei)asset->height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);textures.push_back({asset->sha256,id});return id;
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);g_stampTextures.push_back({asset->sha256,id});return id;
 }
 static double emissionLevel030(const Appearance& a,double seconds){
     const double cycle=seconds/a.emissionPeriod;
