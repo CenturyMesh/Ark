@@ -177,6 +177,8 @@ int main(int argc, char** argv) {
             fs::create_directory(profile);
             setPath("LOCALAPPDATA", profile);
             setPath("APPDATA", profile);
+            // Pin Studio to this build even when the user has a newer runtime installed.
+            check(SetEnvironmentVariableW(L"ARK_UPDATE_LAUNCHED", L"1") != 0, "Pin Studio runtime");
             const auto endpointFile = temp.path() / "endpoint.txt";
             native_test::Process studio(fs::absolute(argv[3]),
                 {"--live-endpoint-file", native_test::pathUtf8(endpointFile),
