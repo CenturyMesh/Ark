@@ -187,6 +187,9 @@ On a Windows desktop with OpenGL 3.3, place the public baseline's
 `ark-update.json` and Windows ZIP together. Obtain both from the same
 reviewed ARK release and check the published digest. Keep the candidate's
 manifest and ZIP in a second directory. Run from the source checkout.
+Use a short writable temporary path on Windows PowerShell 5.1. The
+shipped 082D installer hit the legacy path-length limit when copying
+a runtime notice to a 261-character destination.
 
 ```powershell
 ./scripts/test-update-roundtrip.ps1 -BaselineManifest ./baseline/ark-update.json -CandidateManifest ./candidate/ark-update.json
@@ -200,6 +203,10 @@ read checks the saved journal head. Once Studio exits, the packaged update
 command selects the previous version and a second Studio launch reads the
 same head. Both launches check the original file's SHA-256. The result
 includes both package hashes, the restored version and the drawing identity.
+The rehearsal also passed with an accented workspace path and a Windows
+PowerShell 5.1 console configured for UTF-8 with a byte order mark.
+Studio now supports an absolute live endpoint filename containing accents.
+The rehearsal uses a relative endpoint filename to support the original 082D.
 
 To exercise discovery and download as well, run the same check from a
 baseline eligible for a published stable update.

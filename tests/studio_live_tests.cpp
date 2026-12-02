@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
         const fs::path mcpExe = fs::absolute(argv[2]);
         const fs::path root = fs::absolute(argv[3]);
         native_test::TempDirectory temp("ark-live-studio-native-");
-        const fs::path endpointFile = temp.path() / "endpoint.txt";
+        const fs::path endpointFile = temp.path() / fs::u8path(u8"liga\u00e7\u00e3o.endpoint");
         const fs::path settingsFile = temp.path() / "settings.json";
         const fs::path sample = root / "examples/freeform-plate.ark";
         check(fs::is_regular_file(sample), "Missing freeform plate sample");

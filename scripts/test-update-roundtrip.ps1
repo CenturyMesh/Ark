@@ -29,8 +29,15 @@ function Invoke-DrawingTools([string]$Runtime, [object[]]$Calls, [string]$Endpoi
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     if ($Endpoint) { $start.Arguments = '--connect ' + (ConvertTo-ArkWindowsArgument $Endpoint) }
-    $client = [Diagnostics.Process]::Start($start)
+    # Windows PowerShell can emit the console encoding's BOM when it opens
+    # redirected stdin, before the JSON-RPC writer gets the stream.
+    $previousInputEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        $client = [Diagnostics.Process]::Start($start)
+    } finally { [Console]::InputEncoding = $previousInputEncoding }
     try {
         $stdout = $client.StandardOutput.ReadToEndAsync()
         $stderr = $client.StandardError.ReadToEndAsync()
@@ -59,9 +66,12 @@ function Invoke-DrawingTools([string]$Runtime, [object[]]$Calls, [string]$Endpoi
 }
 
 function Test-LaunchedDrawing([string]$Version, [string]$Previous, [string]$Phase) {
-    $endpointFile = Join-Path $workspace "$Phase.endpoint"
+    # The shipped baseline accepts a relative endpoint file in the launcher's
+    # working directory even when the absolute workspace path contains accents.
+    $endpointName = "$Phase.endpoint"
+    $endpointFile = Join-Path $workspace $endpointName
     $launchArgs = @('--load', $drawing, '--settings-file', (Join-Path $workspace 'settings.json'),
-                    '--live-endpoint-file', $endpointFile, '--exit-after-ms', '12000')
+                    '--live-endpoint-file', $endpointName, '--exit-after-ms', '12000')
     $payload = @{arguments=$launchArgs; workingDirectory=$workspace} | ConvertTo-Json -Compress
     $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
     $launcher = Join-Path $install 'launcher/ark-launch.ps1'
@@ -100,9 +110,9 @@ function Test-LaunchedDrawing([string]$Version, [string]$Previous, [string]$Phas
 $baseline = Read-PackagePair $BaselineManifest
 if (-not $StableChannel) { $candidate = Read-PackagePair $CandidateManifest }
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-$temporary = Assert-ArkChildPath ([IO.Path]::GetTempPath()) (Join-Path ([IO.Path]::GetTempPath()) ('ark-upgrade-' + [guid]::NewGuid().ToString('N')))
+$temporary = Assert-ArkChildPath ([IO.Path]::GetTempPath()) (Join-Path ([IO.Path]::GetTempPath()) ('ark-' + [guid]::NewGuid().ToString('N')))
 $workspace = Join-Path $temporary 'drawing workspace'
-$install = Join-Path $temporary 'isolated install'
+$install = Join-Path $temporary 'app root'
 $drawing = Join-Path $workspace 'saved box.ark'
 $savedEnvironment = @{}
 try {
