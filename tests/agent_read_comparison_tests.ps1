@@ -34,7 +34,12 @@ foreach ($case in $suite.cases) {
     $start.EnvironmentVariables['ARK_NATIVE_CACHE_DIRECTORY'] = Join-Path $directory 'cache'
     $start.EnvironmentVariables['LOCALAPPDATA'] = Join-Path $directory 'profile'
     $start.EnvironmentVariables['ARK_MEMORY_DIRECTORY'] = Join-Path $directory "$($case.id)-memory"
-    $process = [Diagnostics.Process]::Start($start)
+    $previousEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = New-Object Text.UTF8Encoding($true)
+        $process = Start-ReadMcpProcess $start
+        if ([Console]::InputEncoding.GetPreamble().Length -ne 3) { throw 'MCP startup changed the caller encoding.' }
+    } finally { [Console]::InputEncoding = $previousEncoding }
     try {
         $recall = Call-Tool $process 'memory_context' @{scope='shared';operation='wakeup'}
         if ($recall.receipt.structuredContent.records.Count -ne 0) { throw "Memory leaked into $($case.id)." }

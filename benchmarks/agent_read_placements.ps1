@@ -45,6 +45,21 @@ function Measure-ReadPlacements([string]$CaseId, $Instances) {
         passed=($count -eq $expectedCount -and $seen.Count -eq $expectedCount -and $mismatchCount -eq 0)
     }
 }
+function Start-ReadMcpProcess([Diagnostics.ProcessStartInfo]$StartInfo) {
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $StartInfo.StandardOutputEncoding = $utf8
+    if ($StartInfo.PSObject.Properties['StandardInputEncoding']) {
+        $StartInfo.StandardInputEncoding = $utf8
+        return [Diagnostics.Process]::Start($StartInfo)
+    }
+    # .NET Framework creates and flushes its stdin writer inside Process.Start.
+    # A UTF-8 console with a preamble would put a BOM before the first JSON-RPC byte.
+    $previous = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = $utf8
+        [Diagnostics.Process]::Start($StartInfo)
+    } finally { [Console]::InputEncoding = $previous }
+}
 function Read-SavedPlacementReport($Arm, $Attempt, [string]$WorkDirectory) {
     $saved = $Attempt.persistence
     if (!$saved.saved) { return [ordered]@{ checked=$false; reason='no_saved_artifact' } }
@@ -58,7 +73,6 @@ function Read-SavedPlacementReport($Arm, $Attempt, [string]$WorkDirectory) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     $start.EnvironmentVariables['ARK_OCCT_WORKER'] = $Arm.worker
     $start.EnvironmentVariables['ARK_NATIVE_CACHE_DIRECTORY'] = Join-Path $WorkDirectory 'placement-oracle-cache'
     $start.EnvironmentVariables['LOCALAPPDATA'] = Join-Path $WorkDirectory 'placement-oracle-profile'
@@ -69,7 +83,7 @@ function Read-SavedPlacementReport($Arm, $Attempt, [string]$WorkDirectory) {
         @{jsonrpc='2.0';id=2;method='tools/call';params=@{name='doc_load';arguments=@{path=$source}}},
         @{jsonrpc='2.0';id=3;method='tools/call';params=@{name='assembly_info';arguments=@{}}}
     )
-    $process = [Diagnostics.Process]::Start($start)
+    $process = Start-ReadMcpProcess $start
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()

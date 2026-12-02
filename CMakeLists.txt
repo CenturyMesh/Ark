@@ -1258,9 +1258,11 @@ if(ARK_WITH_OCCT)
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/agent_read_recovery.cmake")
   set_tests_properties(agent-read-recovery-outcomes PROPERTIES TIMEOUT 120)
   if(WIN32)
-    add_test(NAME agent-read-comparison-memory COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+    add_test(NAME agent-read-comparison-memory COMMAND "${CMAKE_COMMAND}" -E env --unset=PSModulePath
+      "${ARK_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass
       -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/agent_comparison_memory_tests.ps1")
-    add_test(NAME agent-read-comparison-controls COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+    add_test(NAME agent-read-comparison-controls COMMAND "${CMAKE_COMMAND}" -E env --unset=PSModulePath
+      "${ARK_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass
       -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/agent_read_comparison_tests.ps1" -McpExecutable $<TARGET_FILE:ark-mcp>)
     set_tests_properties(agent-read-comparison-memory agent-read-comparison-controls PROPERTIES TIMEOUT 120)
   endif()
