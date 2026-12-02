@@ -1253,6 +1253,15 @@ if(ARK_WITH_OCCT)
   add_dependencies(ark-benchmark ark-occt-worker)
   add_test(NAME agent-benchmark COMMAND ark-agent-benchmark-tests)
   set_tests_properties(agent-benchmark PROPERTIES TIMEOUT 180)
+  add_test(NAME agent-read-recovery-outcomes COMMAND ark-benchmark
+    --suite "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/agent_read_recovery_v1.json"
+    --config "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/offline.json" --strategies Single --repetitions 1)
+  set_tests_properties(agent-read-recovery-outcomes PROPERTIES TIMEOUT 120)
+  if(WIN32)
+    add_test(NAME agent-read-comparison-controls COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+      -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/agent_read_comparison_tests.ps1" -McpExecutable $<TARGET_FILE:ark-mcp>)
+    set_tests_properties(agent-read-comparison-controls PROPERTIES TIMEOUT 120)
+  endif()
 endif()
 
 add_executable(ark-mechanical-motion-tests tests/mechanical_motion_tests.cpp)

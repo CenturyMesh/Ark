@@ -1,0 +1,14 @@
+{
+  "assistant": {
+    "provider": "ollama",
+    "model": "ark-bench-052d-qwen4b-64k:latest",
+    "protocol": "chat_completions",
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "api_key_env": "",
+    "reasoning_effort": "none",
+    "timeout_seconds": 90
+  },
+  "repetitions": 3,
+  "deadline_seconds": 120,
+  "strategies": ["Single"]
+}
