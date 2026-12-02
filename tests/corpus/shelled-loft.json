@@ -1,0 +1,44 @@
+{
+  "commands": [
+    {"op":"param.set","name":"size","expr":1},
+    {"op":"param.set","name":"handle","expr":"0.5522847498*1.25"},
+    {"op":"plane.set","name":"Station0","p":{"oz":0}},
+    {"op":"sketch.set","name":"Section0","sketch":{"plane":"Station0","entities":[
+      {"kind":"wire","name":"rim","start":["24*size",0],"segments":[
+        {"kind":"cubic","c1":["24*size","15*handle*size"],"c2":["24*handle*size","15*size"],"to":[0,"15*size"]},
+        {"kind":"cubic","c1":["-24*handle*size","15*size"],"c2":["-24*size","15*handle*size"],"to":["-24*size",0]},
+        {"kind":"cubic","c1":["-24*size","-15*handle*size"],"c2":["-24*handle*size","-15*size"],"to":[0,"-15*size"]},
+        {"kind":"cubic","c1":["24*handle*size","-15*size"],"c2":["24*size","-15*handle*size"],"to":["24*size",0]}
+      ]}
+    ]}},
+    {"op":"plane.set","name":"Station1","p":{"oz":"16*size"}},
+    {"op":"sketch.set","name":"Section1","sketch":{"plane":"Station1","entities":[
+      {"kind":"wire","name":"rim","start":["27*size",0],"segments":[
+        {"kind":"cubic","c1":["27*size","19*handle*size"],"c2":["27*handle*size","19*size"],"to":[0,"19*size"]},
+        {"kind":"cubic","c1":["-27*handle*size","19*size"],"c2":["-27*size","19*handle*size"],"to":["-27*size",0]},
+        {"kind":"cubic","c1":["-27*size","-19*handle*size"],"c2":["-27*handle*size","-19*size"],"to":[0,"-19*size"]},
+        {"kind":"cubic","c1":["27*handle*size","-19*size"],"c2":["27*size","-19*handle*size"],"to":["27*size",0]}
+      ]}
+    ]}},
+    {"op":"plane.set","name":"Station2","p":{"oz":"34*size"}},
+    {"op":"sketch.set","name":"Section2","sketch":{"plane":"Station2","entities":[
+      {"kind":"wire","name":"rim","start":["20*size",0],"segments":[
+        {"kind":"cubic","c1":["20*size","14*handle*size"],"c2":["20*handle*size","14*size"],"to":[0,"14*size"]},
+        {"kind":"cubic","c1":["-20*handle*size","14*size"],"c2":["-20*size","14*handle*size"],"to":["-20*size",0]},
+        {"kind":"cubic","c1":["-20*size","-14*handle*size"],"c2":["-20*handle*size","-14*size"],"to":[0,"-14*size"]},
+        {"kind":"cubic","c1":["20*handle*size","-14*size"],"c2":["20*size","-14*handle*size"],"to":["20*size",0]}
+      ]}
+    ]}},
+    {"op":"plane.set","name":"Station3","p":{"oz":"48*size"}},
+    {"op":"sketch.set","name":"Section3","sketch":{"plane":"Station3","entities":[
+      {"kind":"wire","name":"rim","start":["22*size",0],"segments":[
+        {"kind":"cubic","c1":["22*size","11*handle*size"],"c2":["22*handle*size","11*size"],"to":[0,"11*size"]},
+        {"kind":"cubic","c1":["-22*handle*size","11*size"],"c2":["-22*size","11*handle*size"],"to":["-22*size",0]},
+        {"kind":"cubic","c1":["-22*size","-11*handle*size"],"c2":["-22*handle*size","-11*size"],"to":[0,"-11*size"]},
+        {"kind":"cubic","c1":["22*handle*size","-11*size"],"c2":["22*size","-11*handle*size"],"to":["22*size",0]}
+      ]}
+    ]}},
+    {"op":"feature.add","type":"loft","name":"Hull","p":{"solid":1,"ruled":0,"compatible":0,"max_degree":3,"tolerance":0.000001},"native":{"sections":["Section0","Section1","Section2","Section3"]}},
+    {"op":"feature.add","type":"native_solid","name":"Shell","inputs":["Hull"],"p":{"op":"shell","thickness":"-1.6*size"},"native":{"faces":["cap.end","cap.start"]}}
+  ]
+}
