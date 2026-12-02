@@ -248,6 +248,8 @@ static WGLCHOOSEPFARB      wglChoosePixelFormatARB_=nullptr;
 static WGLCREATECTXATTRIBS wglCreateContextAttribsARB_=nullptr;
 
 static bool g_headless=false;
+// UI-thread signals. A frame can both consume an input and discover a clock-driven visual.
+static bool g_studioFrameRequested=true,g_studioClockVisual=false;
 #include "shader_cache.inl"
 static GLuint mkShader(GLenum type,const char* src){
     GLuint s=glCreateShader(type);
@@ -5320,15 +5322,23 @@ static Mat4 drawViewportScene059(bool interactive){
     return vp;
 }
 static double g_frameProfile064[3]{};
+using StudioClock=std::chrono::steady_clock;
+static StudioClock::time_point g_previousStudioTick;
+static void advanceStudioDisplay(){
+    if(!g_preparingEdit){processDirectAuthoringPreview();processCableGuide035();processSurfaceEdit059();}
+    const auto now=StudioClock::now();
+    const double elapsed=g_previousStudioTick==StudioClock::time_point{}?0.:std::min(.10,std::chrono::duration<double>(now-g_previousStudioTick).count());
+    g_previousStudioTick=now;
+    if(!g_preparingEdit){advanceFold(elapsed);advanceSheet(elapsed);advanceSuspension(elapsed);advanceMotion(elapsed);advanceBakedMotion(elapsed);advanceExplodedView(elapsed);advanceInertial056(elapsed);advanceRubber059(elapsed);advanceManufacturing060(elapsed);advanceTransmission061();}
+    double cameraEase=1-std::exp(-13.4*elapsed),distanceEase=1-std::exp(-11.9*elapsed);
+    yaw+=(tYaw-yaw)*cameraEase;pitch+=(tPitch-pitch)*cameraEase;dist+=(tDist-dist)*distanceEase;target=target+(tTarget-target)*cameraEase;
+}
 static void drawFrame(HDC hdc){
     if(!g_displayMeshAllocationError078.empty()){g_error=true;g_status=g_displayMeshAllocationError078;}
     if(g_displayMeshIdleBytes056)trimDisplayMeshCache056();
-    const auto profileStart064=std::chrono::steady_clock::now();
-    if(!g_preparingEdit){processDirectAuthoringPreview();processCableGuide035();processSurfaceEdit059();}
-    static auto previous=std::chrono::steady_clock::now();auto now=std::chrono::steady_clock::now();
-    double elapsed=std::min(.10,std::chrono::duration<double>(now-previous).count());if(!g_preparingEdit){advanceFold(elapsed);advanceSheet(elapsed);advanceSuspension(elapsed);advanceMotion(elapsed);advanceBakedMotion(elapsed);advanceExplodedView(elapsed);advanceInertial056(elapsed);advanceRubber059(elapsed);advanceManufacturing060(elapsed);advanceTransmission061();}previous=now;
-    double cameraEase=1-std::exp(-13.4*elapsed),distanceEase=1-std::exp(-11.9*elapsed);
-    yaw+=(tYaw-yaw)*cameraEase;pitch+=(tPitch-pitch)*cameraEase;dist+=(tDist-dist)*distanceEase;target=target+(tTarget-target)*cameraEase;
+    const auto profileStart064=StudioClock::now();
+    advanceStudioDisplay();
+    g_studioClockVisual=false;
     layout();assistant_chat::sync();sampleStudioResources();updateCostDisplay();
     // Reserve the existing contextual playback row without measuring or
     // allocating its geometry in each toolbar/cube layout query.
@@ -6290,6 +6300,7 @@ static std::string liveCallProgress(){
     return "Feature "+std::to_string(progress.index+1)+"/"+std::to_string(progress.total)+" #"+std::to_string(progress.id)+(progress.name.empty()?std::string():" "+progress.name)+" "+(progress.completed?"ready":progress.reused?"cached":"evaluating");
 }
 static void drawBusyFrame(HDC hdc){
+    if(IsIconic(g_window)||(!g_headless&&!IsWindowVisible(g_window)))return;
     // Live-session work uses only its captured frame. Private authoring work
     // leaves the committed document on the UI thread, so it can render live.
     if(g_preparingEdit){const bool swap=g_swap;g_swap=false;drawFrame(hdc);g_swap=swap;}
@@ -6550,7 +6561,10 @@ static void showContextMenu(int mx,int my){
 }
 
 // ---------------------------------------------------------------------------
+#include "idle_redraw.inl"
 static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
+    if(studioInputMessage(m)||m==WM_PAINT||m==WM_SIZE||m==WM_SHOWWINDOW||m==WM_DPICHANGED||m==WM_SETFOCUS||m==WM_KILLFOCUS||m>=WM_APP)
+        g_studioFrameRequested=true;
     if(g_preparingEdit&&preparingAuthoringInput(hw,m,wp,lp))return 0;
     if(g_busy){
         if(m==WM_CLOSE){g_busyClosePending=true;return 0;}
@@ -6799,6 +6813,7 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "body_authoring_074b_selftest.inl"
 #include "studio_render_selftest.inl"
 #include "interaction_performance.inl"
+#include "idle_redraw_selftest.inl"
 #include "viewport_quality_selftest_056c.inl"
 #include "viewport_profile_064a.inl"
 #include "viewport_capture_selftest_059c.inl"
@@ -6808,6 +6823,7 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "surface_workflow_selftest_059c.inl"
 
 int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
+    bool idleRedrawUiTest=false;
     bool rebuildDiagnosticsUiTest074=false,bodyAuthoringUiTest074=false;
     std::string viewportProfile064;
     bool manufacturingUiTest=false,transmissionUiTest=false;
@@ -6844,6 +6860,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         if(a=="--self-test-surface-operations-ui"){surfaceOperationsUiTest068=true;g_headless=true;continue;}
         if(a=="--self-test-surface-offset-ui"){surfaceOffsetUiTest068=true;g_headless=true;continue;}
         if(a=="--self-test-extrusion-workflow-ui"){extrusionWorkflowUiTest073=true;g_headless=true;continue;}
+        if(a=="--self-test-idle-redraw-ui"){idleRedrawUiTest=true;g_headless=true;continue;}
         if(a=="--shot"&&i+1<argc){g_headless=true;shotPath=utf8(argv[++i]);}
         else if(a=="--icon-sheet"&&i+1<argc){g_iconSheetPage=std::max(0,std::atoi(utf8(argv[++i]).c_str()));}
         else if(a=="--self-test-cable-guide-ui"){cableGuideUiTest=true;g_headless=true;}
@@ -8206,6 +8223,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         if(!hit)return 35;
     }
 
+    if(idleRedrawUiTest){int result=studioIdleRedrawTest(hwnd,hdc);if(result)return result;}
     if(g_headless){
         g_swap=false;
         for(int sample=0;sample<(g_pathTracing?requestedPathSamples:1);++sample)drawFrame(hdc);
@@ -8235,6 +8253,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         else if(g_authStatus.connected&&!g_authStatus.activeClientId.empty())startAuthJob(AuthJob::SignIn,g_authStatus.activeClientId,true);
         else startAuthJob(AuthJob::SignIn,g_authStatus.pendingClientId.empty()?g_authStatus.activeClientId:g_authStatus.pendingClientId);}
     auto lifeStart=std::chrono::steady_clock::now();
+    StudioFrameLoop frameLoop;
     MSG msg{};
     auto fpsT=std::chrono::steady_clock::now();
     int frames=0;
@@ -8242,6 +8261,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         const auto inputStart064=std::chrono::steady_clock::now();
         while(PeekMessageA(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT)return (int)msg.wParam;
+            if(studioInputMessage(msg.message))g_studioFrameRequested=true;
             if(dispatchTeamDiagnostics030(msg))continue;
             if(msg.hwnd==g_chatInput&&msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN&&(GetKeyState(VK_CONTROL)&0x8000)){interactiveAction(74);continue;}
             TranslateMessage(&msg); DispatchMessageA(&msg);
@@ -8252,13 +8272,10 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         drainUiTools();drainExactJobs046();pollTeam();claudeReconnect071::poll();openPendingRoleSettings();checkDocumentRecovery();captureDocumentRecovery();
         programHudPoll(); // Program controls re-read bindings after a revision change, before drawing.
         if(exitAfterMs&&std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-lifeStart).count()>=exitAfterMs){stopIntegrations();DestroyWindow(hwnd);return 0;}
-        drawFrame(hdc);
-        ++frames;
+        if(frameLoop.update(hwnd,hdc))++frames;
         auto now=std::chrono::steady_clock::now();
         f64 el=std::chrono::duration<f64,std::milli>(now-fpsT).count();
         if(el>500){ g_fps=frames*1000.0/el; frames=0; fpsT=now; }
-        // Visible rendering is already paced by swap interval 1. An extra
-        // timer sleep can miss the next refresh on Windows' coarse timer tick.
-        if(IsIconic(hwnd)||!IsWindowVisible(hwnd))Sleep(16);
+        frameLoop.wait(hwnd);
     }
 }
