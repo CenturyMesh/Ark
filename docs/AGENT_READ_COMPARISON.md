@@ -13,6 +13,8 @@ The host records three outcomes. The stock benchmark checks completion, the geom
 
 Use two native Windows build directories containing `ark-benchmark.exe`, `ark-mcp.exe`, `ark-occt-worker.exe`, their DLLs and `app-version.json`. Both release identities and executable fingerprints are checked. The runner compares the case and prompt fingerprints for each pair. The first arm alternates across cases and repetitions.
 
+The runner sets `ARK_MEMORY_DIRECTORY` to a fresh directory for each preflight and each trial. The native placement verifier also gets a fresh memory directory every time it opens a saved document. These directories isolate both project and shared ARK memory. The runner restores the caller's environment on exit, including a failed preflight.
+
 ```powershell
 $arms = @{
     BaselineExecutable = '.\out\085A\ark-benchmark.exe'
@@ -31,7 +33,11 @@ The output directory must be new. It holds a trial journal written before each l
 
 The native reference preflights passed for R01 and R02 on both versions. In a separate Single-mode offline run all four reference edits passed their live-session, reopened-document and full-placement checks. The existing 30-case corpus also passed 30/30 on each arm for one offline repetition. Native MCP controls on both binaries delivered about 130.2 KB of source JSON for the R01 inventory and recovered node 32 and 24 mm³ before a write. The scoring regression covers a write placed between the probe and recovery, a lateral shift in each fixture, a missing receipt and absent usage. CTest runs the two offline designs as `agent-read-recovery-outcomes` and the Windows native controls as `agent-read-comparison-controls`.
 
+The Windows `agent-read-comparison-memory` regression launches two preflights and four trial processes against a caller-owned sentinel and checks environment restoration on success and on a rejected preflight. The native controls also write the same shared-scope key independently in both fixtures, each starting at memory revision zero.
+
 The live experiment used 085A `5e09d527` and 086D `ae690088`, LLVM-MinGW Release builds with the patched OCCT SDK. The 31 OCCT DLLs in the two executable directories matched by name and SHA-256. The machine was a Windows 11 system with an i7-10700KF and an RTX 4070 Ti. Ollama 0.40.19 served the same Q4_K_M model, 65,536-token context, temperature 0 and effort `none`. Initial provider-cache state and background system load were uncontrolled.
+
+The original live series used one experiment-local `LOCALAPPDATA` profile for both arms and predates per-trial `ARK_MEMORY_DIRECTORY` isolation. The 12 original receipts contain 434 executor calls and 561 named entries inside batch requests, including nested or rejected requests. They contain zero direct or nested project-memory tools and zero automatic `memory_capture` annotations. Both stock benchmarks suppress iteration history and omit the memory tools from the provider's catalog. The effective memory directories of the original runs are unknown.
 
 | Three live repetitions per brief | 085A | 086D |
 |---|---:|---:|

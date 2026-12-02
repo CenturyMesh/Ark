@@ -8,6 +8,14 @@
   "configuration_sha256": "0fa16a44b2dd97726ced5b7a18a19ce70d07d92ca1934347ce77195762a82687",
   "ollama": {"version":"0.40.19","model":"ark-bench-052d-qwen4b-64k:latest","digest":"cf9c27e92419f369e06bf14367812176f5fe3474a1a6668970abf05e2200a6a2","quantization":"Q4_K_M","context":65536,"temperature":0,"top_k":20,"top_p":0.95,"presence_penalty":1.5,"effort":"none"},
   "native_dependencies": {"files":31,"scope":"OCCT DLL names under the worker directory, sorted by name. Each UTF-8 line is the filename, one space and lowercase file SHA-256, joined by LF without a final newline.","sha256":"3aa732c19bdf0903e5e54b7a64b1fa118c1b8c9cef651993a603ee3e77324d89"},
+  "original_memory_audit": {
+    "profile":"Experiment-local LOCALAPPDATA shared by both arms. Per-trial ARK_MEMORY_DIRECTORY isolation was added after the live series. Effective memory paths were not recorded.",
+    "scope":"Executor tool names, recursively named query_batch entries including rejected requests, and structured memory_capture annotations. The original raw attempt hashes are listed below.",
+    "arms":[
+      {"arm":"085A","memory_audited_receipts":6,"executor_calls":203,"named_batch_entries":451,"direct_memory_calls":0,"nested_memory_requests":0,"capture_annotations":0},
+      {"arm":"086D","memory_audited_receipts":6,"executor_calls":231,"named_batch_entries":110,"direct_memory_calls":0,"nested_memory_requests":0,"capture_annotations":0}
+    ]
+  },
   "runtimes": [
     {"iteration":"085A","version":"0.9.86","commit":"5e09d52748c5d48997571ef7e4b261ed3f22a27f","benchmark_sha256":"3dbe541e3c6806223a5b586d157b39b475c3de78486c7f8762c0a63f3a83110b","worker_sha256":"db7bff509b2b8ee19fd35171e3871f764b5e4927afa06aa5848f0c475f060855"},
     {"iteration":"086D","version":"0.9.87","commit":"ae69008877d0e7a3d441417ddbc410b1cd55d304","benchmark_sha256":"1c68a2e77ccb01da90e6cdcf9716de0474ef9972bdeb412b7e3997c73d8620ee","worker_sha256":"e7129bfd5846ce180b7e060a3f8903b970b6029431d0149e1a2b455c9cd7c3c5"}

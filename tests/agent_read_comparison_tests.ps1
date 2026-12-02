@@ -33,8 +33,14 @@ foreach ($case in $suite.cases) {
     $start.EnvironmentVariables['ARK_OCCT_WORKER'] = Join-Path $runtime 'ark-occt-worker.exe'
     $start.EnvironmentVariables['ARK_NATIVE_CACHE_DIRECTORY'] = Join-Path $directory 'cache'
     $start.EnvironmentVariables['LOCALAPPDATA'] = Join-Path $directory 'profile'
+    $start.EnvironmentVariables['ARK_MEMORY_DIRECTORY'] = Join-Path $directory "$($case.id)-memory"
     $process = [Diagnostics.Process]::Start($start)
     try {
+        $recall = Call-Tool $process 'memory_context' @{scope='shared';operation='wakeup'}
+        if ($recall.receipt.structuredContent.records.Count -ne 0) { throw "Memory leaked into $($case.id)." }
+        $marker = Call-Tool $process 'memory_record' @{scope='shared';key='isolation-control';kind='evidence';title='Synthetic case marker'
+            content=$case.id;source='test:read-comparison';source_fingerprint=('a' * 64);expected_revision=0}
+        if ($marker.receipt.structuredContent.record.revision -ne 1) { throw "Memory marker was not created in $($case.id)." }
         $revision = (Call-Tool $process 'doc_info' @{detail='revision'}).receipt.structuredContent.revision
         $setup = Call-Tool $process 'doc_apply' @{expected_revision=$revision;commands=$case.baseline;detail='changes'}
         $revision = $setup.receipt.structuredContent.revision
@@ -73,6 +79,9 @@ foreach ($case in $suite.cases) {
         foreach ($order in @('before','after')) {
             $trial++
             $calls = if ($order -eq 'before') { @($probe,$recovered,$edit) } else { @($probe,$edit,$recovered) }
+            # Also exercise a requested nested memory operation which the host rejected.
+            $rejectedBatch = @{tool='query_batch';args=@{queries=@(@{tool='query_batch';args=@{queries=@(@{tool='memory_context'})}})};is_error=$true}
+            $calls += @($recall,$marker,$rejectedBatch)
             $attempt = @{type='attempt';case=$case.id;suite=$suite.id;strategy='Single';build=@{executable_sha256='test-control'}
                          accepted=$true;completed=$true;persisted=$true;tool_receipts=$calls}
             $raw = 'trial-{0:d4}-{1}.jsonl' -f $trial,$iteration
@@ -99,5 +108,8 @@ if ($totals.started -ne 5 -or $totals.missing_receipts -ne 1 -or $totals.prescri
 }
 if ($result.attempts[0].read_evidence.source_result_bytes -le 32768 -or !$result.attempts[0].read_evidence.typed_recovery_before_write -or !$result.attempts[2].read_evidence.typed_recovery_before_write) {
     throw "Missing native target value in $directory."
+}
+if ($totals.memory_audited_receipts -ne 4 -or $totals.memory_audit.direct_memory_calls -ne 8 -or $totals.memory_audit.nested_memory_requests -ne 4) {
+    throw "Missing direct or nested project-memory requests in $directory."
 }
 Write-Output "$iteration native controls passed. Large read delivered $($result.attempts[0].read_evidence.source_result_bytes) source bytes, both target values recovered before the edit."

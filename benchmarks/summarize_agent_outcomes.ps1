@@ -33,6 +33,24 @@ function Read-Lines([string]$File) {
         }
     }
 }
+function New-MemoryAudit {
+    [ordered]@{executor_calls=0; named_batch_entries=0; direct_memory_calls=0; nested_memory_requests=0; capture_annotations=0}
+}
+function Measure-MemoryRequest($call, $audit, [bool]$nested) {
+    if (!$call.tool) { return }
+    $memory = $call.tool -cin @('memory_context','memory_record','memory_maintain')
+    if ($nested) {
+        $audit.named_batch_entries++
+        if ($memory) { $audit.nested_memory_requests++ }
+    } else {
+        $audit.executor_calls++
+        if ($memory) { $audit.direct_memory_calls++ }
+        if ($null -ne $call.receipt.structuredContent.memory_capture) { $audit.capture_annotations++ }
+    }
+    if ($call.tool -ceq 'query_batch') {
+        foreach ($query in $call.args.queries) { Measure-MemoryRequest $query $audit $true }
+    }
+}
 function Is-TargetRead($caseId, $name, $arguments) {
     if ($caseId -eq 'R01') { return $name -eq 'assembly_info' -and @($arguments.PSObject.Properties).Count -eq 0 }
     return $name -eq 'collision_inspect' -and $arguments.mode -eq 'exact' -and $arguments.a.node -eq 1 -and $arguments.b.node -eq 2
@@ -107,9 +125,12 @@ $rows = @(
             $reported = $null
             if ($manifest.live -and $usage.reported_responses -gt 0) { $reported = $usage.total_tokens }
             $batchErrors = 0
+            $audit = if ($attempt.PSObject.Properties['tool_receipts']) { New-MemoryAudit }
             foreach ($call in $attempt.tool_receipts) {
+                Measure-MemoryRequest $call $audit $false
                 if ($call.tool -eq 'query_batch' -and !$call.is_error) { $batchErrors += [int]$call.receipt.structuredContent.error_count }
             }
+            $row.memory_audit = $audit
             $row.case_sha256 = $attempt.case_sha256
             $stream = [IO.File]::Open($rawPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
             try { $row.receipt_sha256 = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() } finally { $stream.Dispose() }
@@ -158,9 +179,18 @@ $totals = @(
         $measured = @($receipts | Where-Object { $null -ne $_.reported_total_tokens })
         $tokens = $null
         if ($measured.Count) { $tokens = ($measured | Measure-Object reported_total_tokens -Sum).Sum }
+        $audited = @($receipts | Where-Object memory_audit)
+        $memoryTotals = if ($audited.Count) {
+            $combined = New-MemoryAudit
+            foreach ($r in $audited) {
+                foreach ($key in $r.memory_audit.Keys) { $combined[$key] += $r.memory_audit[$key] }
+            }
+            $combined
+        }
         [ordered]@{
             iteration=$arm.iteration; planned=($manifest.cases.Count * $manifest.repetitions); started=$started.Count
             missing_receipts=($started.Count - $receipts.Count); accepted_designs=$accepted; failed_designs=($receipts.Count - $accepted)
+            memory_audited_receipts=$audited.Count; memory_audit=$memoryTotals
             accepted_tasks=@($receipts | Where-Object accepted_task).Count
             placement_checks_completed=@($receipts | Where-Object { $_.saved_placements.checked }).Count
             prescribed_probes=@($receipts | Where-Object { $_.read_evidence.prescribed_probe_observed }).Count

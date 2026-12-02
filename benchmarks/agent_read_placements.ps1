@@ -62,6 +62,7 @@ function Read-SavedPlacementReport($Arm, $Attempt, [string]$WorkDirectory) {
     $start.EnvironmentVariables['ARK_OCCT_WORKER'] = $Arm.worker
     $start.EnvironmentVariables['ARK_NATIVE_CACHE_DIRECTORY'] = Join-Path $WorkDirectory 'placement-oracle-cache'
     $start.EnvironmentVariables['LOCALAPPDATA'] = Join-Path $WorkDirectory 'placement-oracle-profile'
+    $start.EnvironmentVariables['ARK_MEMORY_DIRECTORY'] = Join-Path $WorkDirectory ('placement-memory-' + [guid]::NewGuid().ToString('N'))
     $requests = @(
         @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-03-26';capabilities=@{};clientInfo=@{name='ark-read-oracle';version='1'}}},
         @{jsonrpc='2.0';method='notifications/initialized'},

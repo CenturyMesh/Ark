@@ -50,14 +50,17 @@ $manifest = [ordered]@{
     configuration_sha256=(File-Hash $configPath); live=[bool]$Live; strategy=$Strategy
     repetitions=$Repetitions; cases=$caseIds; builds=$arms; provider=$config.assistant.provider
     model=$config.assistant.model; reasoning_effort=$config.assistant.reasoning_effort
+    memory_scope='fresh_directory_per_preflight_and_trial'
 }
 [IO.File]::WriteAllText((Join-Path $dir 'manifest.json'), ($manifest | ConvertTo-Json -Depth 6), $encoding)
 $oldWorker = $env:ARK_OCCT_WORKER
 $oldCache = $env:ARK_NATIVE_CACHE_DIRECTORY
+$oldMemory = $env:ARK_MEMORY_DIRECTORY
 try {
     foreach ($arm in $arms) {
         $env:ARK_OCCT_WORKER = $arm.worker
         $env:ARK_NATIVE_CACHE_DIRECTORY = Join-Path $dir "preflight-$($arm.iteration)-cache"
+        $env:ARK_MEMORY_DIRECTORY = Join-Path $dir "preflight-$($arm.iteration)-memory"
         $preflight = Join-Path $dir "preflight-$($arm.iteration).json"
         & $arm.executable --preflight --suite $suitePath --out $preflight > $null
         if ($LASTEXITCODE -ne 0 -or !(Read-Json $preflight).passed) { throw "Native preflight failed for $($arm.iteration). See $preflight." }
@@ -79,6 +82,7 @@ try {
                 $entry = [ordered]@{trial=$trial; repetition=$rep; case=$caseId; iteration=$arm.iteration; raw="$stem.jsonl"}
                 $env:ARK_OCCT_WORKER = $arm.worker
                 $env:ARK_NATIVE_CACHE_DIRECTORY = Join-Path $dir "$stem-cache"
+                $env:ARK_MEMORY_DIRECTORY = Join-Path $dir "$stem-memory"
                 $options = @('--suite',$suitePath,'--config',$configPath,'--strategies',$Strategy,
                              '--cases',$caseId,'--repetitions','1','--out',$raw)
                 if ($Live) { $options += '--live' }
@@ -113,6 +117,7 @@ try {
 } finally {
     $env:ARK_OCCT_WORKER = $oldWorker
     $env:ARK_NATIVE_CACHE_DIRECTORY = $oldCache
+    $env:ARK_MEMORY_DIRECTORY = $oldMemory
 }
 & (Join-Path $PSScriptRoot 'summarize_agent_outcomes.ps1') -Directory $dir -VerifySavedPlacements
 if ($processErrors) { throw "$processErrors benchmark process failure(s) are recorded in $dir." }
