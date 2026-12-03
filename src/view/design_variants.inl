@@ -20,9 +20,8 @@ static std::vector<V> declaredValues(ParameterKind kind,const std::string& name)
 // The declared values for one list row; a long list is cut at a whole value and counted.
 static std::string listedValues(ParameterKind kind,const std::vector<V>& values){std::string out;size_t count=0;for(const auto& value:values){const auto item=shownValue(kind,value);if(count&&out.size()+item.size()>70)break;out+=(count?", ":"")+item;++count;}return count<values.size()?out+", ... ("+std::to_string(values.size())+" choices)":out;}
 // The shared field dialog exchanges text in the system code page; the document holds UTF-8.
-static std::string recode(const std::string& s,UINT from,UINT to){if(s.empty())return {};const int n=MultiByteToWideChar(from,0,s.data(),(int)s.size(),nullptr,0);std::wstring w(n,L' ');MultiByteToWideChar(from,0,s.data(),(int)s.size(),w.data(),n);const int bytes=WideCharToMultiByte(to,0,w.data(),n,nullptr,0,nullptr,nullptr);std::string out(bytes,' ');WideCharToMultiByte(to,0,w.data(),n,out.data(),bytes,nullptr,nullptr);return out;}
-static std::string toDialog(const std::string& s){return recode(s,CP_UTF8,CP_ACP);}
-static std::string fromDialog(const std::string& s){return recode(s,CP_ACP,CP_UTF8);}
+using studio_dialog_text::toDialog;
+using studio_dialog_text::fromDialog;
 // Trial values offered for a parameter: min, current and max of a number, or
 // every declared value of a boolean or choice.
 static std::string suggestedTrials(const std::string& name){const auto* p=program();if(!p)return {};const ParameterKind kind=parameterKind(name);if(kind!=ParameterKind::Number){std::string out;for(const auto& value:declaredValues(kind,name))out+=(out.empty()?"":", ")+shownValue(kind,value);return out;}const auto& spec=field(field(field(*p,"program"),"parameters"),name.c_str());const auto& value=field(state.values,name.c_str());return (spec.find("min")?field(spec,"min").dump():value.dump())+", "+value.dump()+", "+(spec.find("max")?field(spec,"max").dump():value.dump());}

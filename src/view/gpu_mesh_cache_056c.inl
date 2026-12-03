@@ -62,7 +62,10 @@ static std::string displayMeshIdentity078(const Mesh& mesh){
     // Keep the exact legacy digest when platform acceleration is unavailable.
     std::string identity=prefix;for(auto bytes:{view(mesh.pos),view(mesh.idx),view(mesh.nrm)})if(!bytes.empty())identity.append(bytes);return iterationSha256(identity);
 }
-static bool uploadMesh(GPUMesh& gm,const Mesh& mesh){
+enum class MeshUploadUse { Scene, ScreenDetail };
+static bool uploadMesh(GPUMesh& gm,const Mesh& mesh,MeshUploadUse use=MeshUploadUse::Scene){
+    // Auxiliary zoom buffers never describe the CPU mesh or its face spans.
+    auto uploadSerial=[&]()->std::uint64_t{return use==MeshUploadUse::Scene?++g_displayMeshSerial:0;};
     GLint previousVao=0,previousArray=0;bool bindingsKnown=false;
     auto failed=[&](const char* reason){++g_displayMeshAllocationFailures078;g_displayMeshAllocationError078=reason;
         // Consume this failed operation's remaining errors, not a successful
@@ -84,7 +87,7 @@ static bool uploadMesh(GPUMesh& gm,const Mesh& mesh){
         GPUMesh acquired=found->second.mesh;
         if(!found->second.references)g_displayMeshIdleBytes056-=found->second.bytes;
         ++found->second.references;found->second.used=++g_displayMeshClock056;
-        acquired.serial=++g_displayMeshSerial;releaseMesh(gm);gm=std::move(acquired);++g_displayMeshHits056;return true;
+        acquired.serial=uploadSerial();releaseMesh(gm);gm=std::move(acquired);++g_displayMeshHits056;return true;
     }
     const auto idleLimit=displayMeshBudget070(true);
     trimDisplayMeshCache056(displayUploadIdleBudget078(g_displayMemoryDedicatedKB070,g_displayMemoryFreeKB070,vertexBytes+indexBytes,g_displayMeshIdleBytes056,idleLimit));
@@ -92,7 +95,7 @@ static bool uploadMesh(GPUMesh& gm,const Mesh& mesh){
     // it. Reclamation can reset that binding; never recreate its deleted name
     // while restoring state after a later failed allocation.
     glGetIntegerv(0x85B5,&previousVao);glGetIntegerv(0x8894,&previousArray);
-    GPUMesh next;next.cacheKey=key;next.serial=++g_displayMeshSerial;next.count=(int)mesh.triCount();
+    GPUMesh next;next.cacheKey=key;next.serial=uploadSerial();next.count=(int)mesh.triCount();
     struct Pending {GPUMesh& mesh;bool committed=false;~Pending(){if(!committed)deleteDisplayMesh056(mesh);}} pending{next};
     const char* allocationError="GPU display allocation failed; exact document retained. Open Resources to retry rendering.";
     using SubData=void(APIENTRY*)(GLenum,GLsizeiptr,GLsizeiptr,const void*);

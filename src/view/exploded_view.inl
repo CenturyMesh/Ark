@@ -24,9 +24,9 @@ static void collapseExplodedDisplay(const char* reason){
     if(shown&&reason)g_status=std::string(reason)+" / exploded display collapsed to the assembled design";
 }
 // Baked playback owns display transforms; a motion's explode_view channels apply on top of its frame.
-static void explodedBakedFrame(size_t frame){
+static void explodedBakedFrame(size_t frame,size_t next,double fraction){
     auto& p=g_explode;p.motionFactor=-1;p.motionView.clear();const auto& f=g_bakedMotions.frames;
-    for(size_t c=0;c<f.explodeViews.size()&&c<f.channels.size();++c)if(!f.explodeViews[c].empty()&&frame<f.frameCount){const double t=std::clamp((double)f.coordinates[frame*f.channels.size()+c],0.,1.);
+    for(size_t c=0;c<f.explodeViews.size()&&c<f.channels.size();++c)if(!f.explodeViews[c].empty()&&frame<f.frameCount){const double a=f.coordinates[frame*f.channels.size()+c],b=f.coordinates[next*f.channels.size()+c];const double t=std::clamp(a+(b-a)*fraction,0.,1.);
         if(const auto* plan=explodedPlan(f.explodeViews[c]))applyExplodeOffsets(*plan,t);p.motionView=f.explodeViews[c];p.motionFactor=t;}
 }
 static void advanceExplodedView(double seconds){

@@ -1,53 +1,116 @@
-// Display-only cache. Exact/source geometry and reference ownership are unchanged.
-// Mesh uploads invalidate adjacency; pose/camera changes invalidate silhouettes.
-struct BodyGlowTriangle { Vec3 normal,center; };
-struct BodyGlowEdge { Vec3 a,b;std::vector<u32> faces; };
-struct BodyGlowTopology { std::vector<BodyGlowTriangle> triangles;std::vector<BodyGlowEdge> edges; };
+// Only the selected representation owns welded silhouette adjacency. Rotating
+// it invalidates its boundary; uploading unrelated cable vertices does neither.
+struct BodyGlowTriangle {Vec3 normal,center;};
+struct BodyGlowEdge {u32 a,b,first,second=UINT32_MAX,extra=UINT32_MAX;};
+struct BodyGlowIncident {u32 face,next;};
+struct BodyGlowTopology {
+    std::vector<std::array<float,3>> points;
+    std::vector<BodyGlowTriangle> triangles;
+    std::vector<BodyGlowEdge> edges;
+    std::vector<BodyGlowIncident> extra;
+    std::vector<unsigned char> facing;
+};
 static u64 g_bodyGlowTopologyBuilds=0,g_bodyGlowBoundaryBuilds=0;
-static u64 g_bodyGlowMeshSerial=~u64(0);
-static std::map<size_t,BodyGlowTopology> g_bodyGlowTopologies;
 struct BodyGlowBoundaryCache {
-    bool valid=false,ortho=false;size_t part=0;u64 serial=0;
+    bool valid=false,ortho=false;
     Mat4 world;Vec3 eye,outward;std::vector<float> boundary;
 };
-static BodyGlowBoundaryCache g_bodyGlowBoundaryCache;
-static const std::vector<float>& cachedSelectedBodyBoundary(size_t body){
+struct SelectedGlowCache088 {
+    size_t part=SIZE_MAX;
+    u64 gpuSerial=0,detailSerial=0;
+    BodyGlowTopology topology;
+    BodyGlowBoundaryCache boundary;
+};
+static SelectedGlowCache088 g_selectedGlow088;
+
+static BodyGlowTopology buildBodyGlow088(const Mesh& mesh) {
+    BodyGlowTopology out;
+    using Point=std::array<float,3>;
+    struct Hash {
+        size_t operator()(const Point& p)const{
+            size_t h=0;
+            for(float x:p){const auto n=std::hash<float>{}(x);h^=n+0x9e3779b9+(h<<6)+(h>>2);}
+            return h;
+        }
+    };
+    std::unordered_map<Point,u32,Hash> welded;
+    std::vector<u32> vertices(mesh.vertCount());
+    welded.reserve(vertices.size());out.points.reserve(vertices.size());
+    for(size_t v=0;v<vertices.size();++v){
+        const Point p{mesh.pos[v*3],mesh.pos[v*3+1],mesh.pos[v*3+2]};
+        auto [it,inserted]=welded.emplace(p,static_cast<u32>(out.points.size()));
+        if(inserted)out.points.push_back(p);
+        vertices[v]=it->second;
+    }
+    std::unordered_map<u64,u32> edgeIDs;
+    edgeIDs.reserve(mesh.idx.size()/2);out.edges.reserve(mesh.idx.size()/2);
+    out.triangles.reserve(mesh.triCount());
+    for(size_t at=0;at+2<mesh.idx.size();at+=3){
+        u32 v[3];Vec3 p[3];bool valid=true;
+        for(int k=0;k<3;++k){
+            const auto idx=mesh.idx[at+k];
+            if(idx>=vertices.size()){valid=false;break;}
+            v[k]=vertices[idx];const auto& a=out.points[v[k]];p[k]={a[0],a[1],a[2]};
+        }
+        if(!valid)continue;
+        const auto face=static_cast<u32>(out.triangles.size());
+        out.triangles.push_back({(p[1]-p[0]).cross(p[2]-p[0]),(p[0]+p[1]+p[2])/3.});
+        for(int k=0;k<3;++k){
+            u32 a=v[k],b=v[(k+1)%3];if(out.points[b]<out.points[a])std::swap(a,b);
+            const u64 key=(static_cast<u64>(a)<<32)|b;
+            auto [it,inserted]=edgeIDs.emplace(key,static_cast<u32>(out.edges.size()));
+            if(inserted)out.edges.push_back({a,b,face});
+            else{
+                auto& edge=out.edges[it->second];
+                if(edge.second==UINT32_MAX)edge.second=face;
+                else{out.extra.push_back({face,edge.extra});edge.extra=static_cast<u32>(out.extra.size()-1);}
+            }
+        }
+    }
+    // Preserve the established lexicographic boundary and pass draw order.
+    std::sort(out.edges.begin(),out.edges.end(),[&](const BodyGlowEdge& a,const BodyGlowEdge& b){
+        return a.a==b.a?out.points[a.b]<out.points[b.b]:out.points[a.a]<out.points[b.a];
+    });
+    out.facing.resize(out.triangles.size());
+    return out;
+}
+
+static const std::vector<float>& cachedSelectedBodyBoundary(size_t body,const SurfaceFrame& frame){
     static const std::vector<float> empty;
     if(body>=g_instancePart.size()||body>=g_instanceWorld.size()||!displayInstance(body))return empty;
-    const size_t part=g_instancePart[body];if(part>=g_cpuMeshes.size())return empty;
-    if(g_bodyGlowMeshSerial!=g_displayMeshSerial){
-        g_bodyGlowTopologies.clear();g_bodyGlowBoundaryCache.valid=false;g_bodyGlowMeshSerial=g_displayMeshSerial;
-    }
-    auto found=g_bodyGlowTopologies.find(part);
-    if(found==g_bodyGlowTopologies.end()){
-        BodyGlowTopology topology;const auto& mesh=g_cpuMeshes[part];
-        using Point=std::array<float,3>;using Edge=std::pair<Point,Point>;
-        std::map<Edge,std::vector<u32>> edges;
-        for(size_t at=0;at+2<mesh.idx.size();at+=3){
-            Point points[3];Vec3 vertices[3];bool valid=true;
-            for(int k=0;k<3;++k){size_t index=(size_t)mesh.idx[at+k]*3;if(index+2>=mesh.pos.size()){valid=false;break;}
-                points[k]={mesh.pos[index],mesh.pos[index+1],mesh.pos[index+2]};vertices[k]={points[k][0],points[k][1],points[k][2]};}
-            if(!valid)continue;const auto face=(u32)topology.triangles.size();
-            topology.triangles.push_back({(vertices[1]-vertices[0]).cross(vertices[2]-vertices[0]),(vertices[0]+vertices[1]+vertices[2])/3.});
-            for(int k=0;k<3;++k){auto a=points[k],b=points[(k+1)%3];if(b<a)std::swap(a,b);edges[{a,b}].push_back(face);}
-        }
-        topology.edges.reserve(edges.size());
-        for(auto& item:edges)topology.edges.push_back({{item.first.first[0],item.first.first[1],item.first.first[2]},
-            {item.first.second[0],item.first.second[1],item.first.second[2]},std::move(item.second)});
-        found=g_bodyGlowTopologies.emplace(part,std::move(topology)).first;++g_bodyGlowTopologyBuilds;
+    const auto part=g_instancePart[body];
+    if(part>=g_cpuMeshes.size()||part>=frame.parts.size())return empty;
+    auto& owner=g_selectedGlow088;
+    const auto& representation=frame.parts[part];
+    if(owner.part!=part||owner.gpuSerial!=g_meshes[part].serial||owner.detailSerial!=representation.highlightSerial){
+        owner.topology=buildBodyGlow088(representation.highlightMesh?*representation.highlightMesh:g_cpuMeshes[part]);
+        owner.part=part;owner.gpuSerial=g_meshes[part].serial;owner.detailSerial=representation.highlightSerial;
+        owner.boundary.valid=false;++g_bodyGlowTopologyBuilds;
     }
     const auto& world=g_instanceWorld[body];const auto eye=camEye(),outward=cameraFrame(yaw,pitch,cameraRoll).outward;
-    auto& cached=g_bodyGlowBoundaryCache;
-    auto equalPoint=[](Vec3 a,Vec3 b){return a.x==b.x&&a.y==b.y&&a.z==b.z;};
-    bool sameWorld=cached.valid;if(sameWorld)for(int i=0;i<16;++i)if(cached.world.m[i]!=world.m[i]){sameWorld=false;break;}
-    if(cached.valid&&cached.part==part&&cached.serial==g_displayMeshSerial&&sameWorld&&cached.ortho==g_cameraOrtho&&
-        equalPoint(cached.eye,eye)&&equalPoint(cached.outward,outward))return cached.boundary;
-    cached={};cached.valid=true;cached.part=part;cached.serial=g_displayMeshSerial;cached.world=world;cached.eye=eye;cached.outward=outward;cached.ortho=g_cameraOrtho;
+    auto& cached=owner.boundary;
+    const auto equalPoint=[](Vec3 a,Vec3 b){return a.x==b.x&&a.y==b.y&&a.z==b.z;};
+    if(cached.valid&&cached.ortho==g_cameraOrtho&&std::equal(world.m,world.m+16,cached.world.m)&&
+       equalPoint(cached.eye,eye)&&equalPoint(cached.outward,outward))return cached.boundary;
+    cached.boundary.clear();cached.valid=true;cached.world=world;cached.eye=eye;cached.outward=outward;cached.ortho=g_cameraOrtho;
     const auto inverse=world.inverted();const auto localEye=inverse.transformPoint(eye),localOutward=inverse.transformDir(outward);
     const double determinant=world.m[0]*(world.m[5]*world.m[10]-world.m[9]*world.m[6])-world.m[4]*(world.m[1]*world.m[10]-world.m[9]*world.m[2])+world.m[8]*(world.m[1]*world.m[6]-world.m[5]*world.m[2]);
-    const double orientation=determinant<0?-1.:1.;const auto& topology=found->second;std::vector<bool> front(topology.triangles.size());
-    for(size_t i=0;i<front.size();++i){const auto& triangle=topology.triangles[i];front[i]=orientation*triangle.normal.dot(g_cameraOrtho?localOutward:localEye-triangle.center)>=0;}
-    for(const auto& edge:topology.edges){bool first=false,second=false;for(auto face:edge.faces){first|=front[face];second|=!front[face];}
-        if(edge.faces.size()==1||(first&&second))for(auto point:{edge.a,edge.b}){auto projected=world.transformPoint(point);cached.boundary.insert(cached.boundary.end(),{(float)projected.x,(float)projected.y,(float)projected.z});}}
+    const double orientation=determinant<0?-1.:1.;
+    auto& topology=owner.topology;
+    for(size_t i=0;i<topology.facing.size();++i){
+        const auto& triangle=topology.triangles[i];
+        topology.facing[i]=orientation*triangle.normal.dot(g_cameraOrtho?localOutward:localEye-triangle.center)>=0;
+    }
+    for(const auto& edge:topology.edges){
+        const auto front=topology.facing[edge.first];
+        bool boundary=edge.second==UINT32_MAX||front!=topology.facing[edge.second];
+        for(auto at=edge.extra;!boundary&&at!=UINT32_MAX;at=topology.extra[at].next)
+            boundary=front!=topology.facing[topology.extra[at].face];
+        if(!boundary)continue;
+        for(u32 vertex:{edge.a,edge.b}){
+            const auto& p=topology.points[vertex];const auto q=world.transformPoint({p[0],p[1],p[2]});
+            cached.boundary.insert(cached.boundary.end(),{static_cast<float>(q.x),static_cast<float>(q.y),static_cast<float>(q.z)});
+        }
+    }
     ++g_bodyGlowBoundaryBuilds;return cached.boundary;
 }

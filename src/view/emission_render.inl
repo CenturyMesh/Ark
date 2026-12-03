@@ -1,6 +1,6 @@
 // Emissive HDR mask includes the scene depth, so hidden emitters cannot leak.
 // The bounded screen-space filter is appearance only; no photometric claim.
-static void drawEmission030(const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
+static void drawEmission030(const SurfaceFrame& frame,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
     if(wireframe||viewW<2||viewH<2)return;
     // Ordinary non-emissive designs do not scan appearances or allocate a pass
     // every frame. Material/feature edits invalidate this source-revision cache.
@@ -29,7 +29,7 @@ void main(){vec2 uv=(gl_FragCoord.xy-origin)/res;vec3 sum=vec3(0.);float spread=
     glBindFramebuffer(GL_FRAMEBUFFER,gFbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
     if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gGeomTex,0);bindViewportOutput059();throw std::runtime_error("Light up framebuffer is incomplete");}
     glViewport(0,0,viewW,viewH);glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-    g_emissionPass=true;drawSurfaces(false,view,proj,vpT,eye);glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);glDepthMask(GL_FALSE);drawSurfaces(false,view,proj,vpT,eye,true);g_emissionPass=false;
+    g_emissionPass=true;drawSurfaces(frame,false,view,proj,vpT,eye);glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,true);g_emissionPass=false;
     glUseProgram(pSolid);glUniform1f(glGetUniformLocation(pSolid,"emissionOnly"),0);
     glDisable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,blurTexture,0);
     glUseProgram(program);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glUniform1i(glGetUniformLocation(program,"emission"),0);glUniform2f(glGetUniformLocation(program,"res"),(float)viewW,(float)viewH);glUniform2f(glGetUniformLocation(program,"origin"),0,0);glUniform2f(glGetUniformLocation(program,"axis"),1,0);glUniform1f(glGetUniformLocation(program,"composite"),0);glUniform1f(glGetUniformLocation(program,"radius"),(float)maxRadius);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);

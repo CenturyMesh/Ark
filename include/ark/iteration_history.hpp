@@ -14,6 +14,7 @@ arkjson::Value iterationActor(const arkjson::Value& args);
 arkjson::Value iterationAuthoring(const Document& document);
 std::string iterationSha256(const std::string& bytes);
 void iterationAppend(Document& after,const Document& before,const std::string& tool,const arkjson::Value& args,const std::string& restoredFrom={});
+bool iterationAppendIfChanged(Document& after,const Document& before,const std::string& tool,const arkjson::Value& args,const std::string& restoredFrom={});
 arkjson::Value iterationInfo(const Document& document,size_t limit=64,const std::string& beforeId={});
 void iterationRestore(const Document& source,const std::string& id,Document& target);
 std::string iterationUndoTarget(const Document& document,bool redo);

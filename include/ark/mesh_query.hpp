@@ -6,6 +6,7 @@ struct MeshHit { bool hit=false; f64 distance=0; u32 triangle=0; Vec3 point,norm
 class MeshBVH {
 public:
     explicit MeshBVH(const Mesh& mesh);
+    bool refit(const Mesh& mesh); // Reuse triangle partitions after a vertex deformation.
     MeshHit raycast(const Mesh& mesh,const Ray& ray) const;
     size_t nodes() const{return nodes_.size();}
 private:

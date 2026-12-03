@@ -1,4 +1,6 @@
 #include "ark/motion_cables.hpp"
+#include "ark/nurbs.hpp"
+#include <array>
 #include "ark/modeling_031b.hpp"
 #include "ark/electronics.hpp"
 #include "ark/native_backend.hpp"
@@ -46,6 +48,7 @@ Mesh evaluateCableMesh(const V& request){
     return mesh;
 }
 }
+#include "motion_cable_deformation.inl"
 std::vector<u64> motionCableFeatures(const Document& d,const BakedMotionFrames& frames){
     return cableFeaturesBoundTo(d,{frames.nodes.begin(),frames.nodes.end()});
 }

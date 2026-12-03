@@ -53,7 +53,7 @@ add_library(ark STATIC
   src/derived_pack_051a.cpp
   src/curve_pattern_044b.cpp src/media_044b.cpp
   src/modeling_031b.cpp
-  src/geometry_storage_032d.cpp
+  src/geometry_storage_032d.cpp src/native_mesh_wire_088a.cpp
   src/wood_tools.cpp
   src/authoring_024b.cpp src/media_authoring.cpp src/appearance_024b.cpp src/plane_sections_024b.cpp
   src/authoring_023b.cpp src/cad_import.cpp src/holes_orchestrator.cpp src/design_containers.cpp
@@ -160,6 +160,14 @@ if(WIN32)
   target_link_libraries(ark-open-profile-084a PRIVATE psapi)
 endif()
 # 084A measurement-only CPU/RAM/threading audit harness (public/synthetic fixtures).
+add_executable(ark-cable-pose-accuracy EXCLUDE_FROM_ALL benchmarks/cable_pose_accuracy.cpp)
+target_link_libraries(ark-cable-pose-accuracy PRIVATE ark)
+if(ARK_WITH_OCCT)
+  add_dependencies(ark-cable-pose-accuracy ark-occt-worker)
+endif()
+if(MINGW)
+  target_link_options(ark-cable-pose-accuracy PRIVATE -municode)
+endif()
 add_executable(ark-perf-audit-084a-benchmark EXCLUDE_FROM_ALL benchmarks/perf_audit_084a.cpp)
 target_link_libraries(ark-perf-audit-084a-benchmark PRIVATE ark)
 if(WIN32)
@@ -900,6 +908,15 @@ if(WIN32)
     add_test(NAME studio-navigation-036a COMMAND ark-studio --self-test-navigation-ui --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/navigation-036a.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/navigation-036a.png" --size 1440 900)
     add_test(NAME studio-idle-redraw-ui COMMAND ark-studio --self-test-idle-redraw-ui --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/idle-redraw.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/idle-redraw.png" --size 1280 800)
     set_tests_properties(studio-idle-redraw-ui PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    add_test(NAME studio-session-resources COMMAND ark-studio --self-test-session-resources --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/session-resources.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/session-resources.png" --size 1280 800)
+    set_tests_properties(studio-session-resources PROPERTIES TIMEOUT 360 RUN_SERIAL TRUE)
+    add_test(NAME studio-deferred-joint-commit COMMAND ark-studio --self-test-deferred-joint-commit --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/deferred-joint.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/deferred-joint.png" --size 1440 900)
+    add_test(NAME studio-robot-motion COMMAND ark-studio --load "${CMAKE_SOURCE_DIR}/examples/six-axis-robot.ark" --self-test-robot-motion --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/robot-motion.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/robot-motion.png" --size 1440 900)
+    add_test(NAME studio-spatial-picking COMMAND ark-studio --self-test-spatial-picking --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/spatial.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/spatial.png" --size 1280 800)
+    add_test(NAME studio-zoom-detail COMMAND ark-studio --self-test-zoom-detail --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/zoom.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/zoom.png" --size 2560 1440)
+    set_tests_properties(studio-deferred-joint-commit studio-robot-motion studio-spatial-picking studio-zoom-detail PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
+    add_test(NAME studio-repeated-viewport COMMAND ark-studio --self-test-repeated-viewport --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/repeated-viewport.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/repeated-viewport.png" --size 2560 1440)
+    set_tests_properties(studio-repeated-viewport PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     set_tests_properties(studio-navigation-036a PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     add_test(NAME studio-datum-authoring-036a COMMAND ark-studio --datum-authoring-ui-test --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/datum-authoring-036a.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/datum-authoring-036a.png" --size 1440 900)
     set_tests_properties(studio-datum-authoring-036a PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)

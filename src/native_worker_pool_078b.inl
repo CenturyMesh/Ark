@@ -15,7 +15,7 @@ class ResidentPool078B {
         // Job termination/file cleanup cannot block unrelated pool bookkeeping.
     }catch(...){std::unique_ptr<ResidentWorker> failed;{std::lock_guard lock(mutex);for(auto& current:slots)if(current.get()==slot){current->busy=false;if(!healthy)failed=std::move(current->worker);break;}}}}
 public:
-    V call(const fs::path& worker,const std::string& identity,const V& request,const ResourcePolicy071D& policy){
+    V call(const fs::path& worker,const std::string& identity,const V& request,const ResourcePolicy071D& policy,native_mesh_wire::Channels* channels){
         Slot* selected=nullptr;bool create=false;std::vector<std::unique_ptr<Slot>> garbage;
         {std::lock_guard lock(mutex);trim(std::max<size_t>(1,policy.featureWorkers),garbage);
             for(auto& slot:slots)if(!slot->busy&&slot->worker->matches(worker,identity)){selected=slot.get();++reuses;break;}
@@ -30,7 +30,7 @@ public:
         struct Return {ResidentPool078B& pool;Slot* slot;bool& healthy;~Return(){pool.release(slot,healthy);}} returned{*this,selected,healthy};
         garbage.clear();
         if(create){auto process=std::make_unique<ResidentWorker>(worker,identity);std::lock_guard lock(mutex);selected->worker=std::move(process);++nativeStarts;++totalNativeStarts;size_t live=0;for(const auto& slot:slots)live+=bool(slot->worker);peak=std::max(peak,live);}
-        auto response=selected->worker->call(request);healthy=true;return response;
+        auto response=selected->worker->call(request,channels);healthy=true;return response;
     }
     V info(){std::vector<std::unique_ptr<Slot>> garbage;const auto policy=currentResourcePolicy071D();V value=V::makeObj();
         {std::lock_guard lock(mutex);trim(retention(policy),garbage);size_t busy=0,live=0;for(const auto& slot:slots){busy+=slot->busy;live+=bool(slot->worker);}

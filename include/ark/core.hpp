@@ -293,6 +293,7 @@ private:
 
 // parallel_for over [begin,end) split in ~4 chunks per worker
 void parallel_for(i64 begin, i64 end, const std::function<void(i64,i64)>& body);
+void parallel_for(i64 begin, i64 end, i64 grain, const std::function<void(i64,i64)>& body);
 bool setOuterParallelRegion(bool active);
 
 // ---------------------------------------------------------------------------

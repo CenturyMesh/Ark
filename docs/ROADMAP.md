@@ -1,5 +1,9 @@
 # ARK roadmap A–G
 
+088A (**A.02/A.04/B.01/B.02/B.03/B.04 — Parcial**) improves joint dragging, cable playback, native mesh transfer, dependent rebuilds, large-assembly picking and zoom detail. [Iteration and verification](iterations/088A.md)
+
+087A (**A.02/A.04/B.01/B.02 — Parcial**) manages document texture lifetimes, prepares display meshes and rebuild inputs on the C++ thread pool, and batches repeated geometry in the viewport. [Scope and measurements](iterations/087A.md)
+
 086D (**A.04/D.02 — Parcial**) retains large inspection results for bounded
 reads at the observed revision. Studio distinguishes outlines from rejected
 queries and shows the reason for a rejection. [Verification](iterations/086D.md)
