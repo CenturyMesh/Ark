@@ -1,0 +1,87 @@
+{
+  "id": "ark-agent-read-recovery-v1",
+  "version": 1,
+  "milestones": ["D.01", "D.02"],
+  "source": "Synthetic editable geometry and independent native outcome checks.",
+  "cases": [
+    {
+      "id": "R01",
+      "version": 1,
+      "category": "oversized_assembly_read",
+      "brief": "Raise only the pattern row owning the final placement by 2 mm in Z. Before editing, probe the assembly with query_batch using {\"queries\":[{\"tool\":\"assembly_info\",\"args\":{},\"max_bytes\":256}]}. Recover the final node using the path instances[1023].node from that inspection or a narrower follow-up. Preserve the editable Tile definition, pattern and the other rows. Verify the last placement.",
+      "baseline": [
+        {"op":"param.set","name":"Width","expr":"5"},
+        {"op":"feature.add","type":"native_solid","name":"Tile","native":{"op":"box"},"p":{"width":"Width","depth":4,"height":3}},
+        {"op":"assembly.add","name":"Row 1","feature":"Tile","p":{"ty":0},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 2","feature":"Tile","p":{"ty":10},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 3","feature":"Tile","p":{"ty":20},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 4","feature":"Tile","p":{"ty":30},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 5","feature":"Tile","p":{"ty":40},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 6","feature":"Tile","p":{"ty":50},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 7","feature":"Tile","p":{"ty":60},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 8","feature":"Tile","p":{"ty":70},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 9","feature":"Tile","p":{"ty":80},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 10","feature":"Tile","p":{"ty":90},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 11","feature":"Tile","p":{"ty":100},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 12","feature":"Tile","p":{"ty":110},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 13","feature":"Tile","p":{"ty":120},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 14","feature":"Tile","p":{"ty":130},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 15","feature":"Tile","p":{"ty":140},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 16","feature":"Tile","p":{"ty":150},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 17","feature":"Tile","p":{"ty":160},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 18","feature":"Tile","p":{"ty":170},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 19","feature":"Tile","p":{"ty":180},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 20","feature":"Tile","p":{"ty":190},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 21","feature":"Tile","p":{"ty":200},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 22","feature":"Tile","p":{"ty":210},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 23","feature":"Tile","p":{"ty":220},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 24","feature":"Tile","p":{"ty":230},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 25","feature":"Tile","p":{"ty":240},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 26","feature":"Tile","p":{"ty":250},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 27","feature":"Tile","p":{"ty":260},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 28","feature":"Tile","p":{"ty":270},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 29","feature":"Tile","p":{"ty":280},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 30","feature":"Tile","p":{"ty":290},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 31","feature":"Tile","p":{"ty":300},"pattern":{"type":"linear","count":32,"dx":12}},
+        {"op":"assembly.add","name":"Row 32","feature":"Tile","p":{"ty":310},"pattern":{"type":"linear","count":32,"dx":12}}
+      ],
+      "reference": [
+        {"op":"assembly.edit","id":"Row 32","p":{"tz":2}}
+      ],
+      "checks": [
+        {"id":"valid","query":{"tool":"native_inspect","args":{"id":1},"path":"report.brep_valid"},"equals":true},
+        {"id":"one_solid","query":{"tool":"native_inspect","args":{"id":1},"path":"report.solids"},"equals":1},
+        {"id":"tile_volume","query":{"tool":"native_inspect","args":{"id":1},"path":"report.volume_mm3"},"equals":60,"absolute_tolerance":0.00001},
+        {"id":"editable_width","query":{"tool":"doc_get","args":{},"path":"document.features.0.p.width"},"equals":"Width"},
+        {"id":"last_copy_node","query":{"tool":"assembly_info","args":{},"path":"instances.1023.node"},"equals":32},
+        {"id":"last_copy_z","query":{"tool":"assembly_info","args":{},"path":"instances.1023.world_column_major.14"},"equals":2},
+        {"id":"neighbour_z","query":{"tool":"assembly_info","args":{},"path":"instances.991.world_column_major.14"},"equals":0}
+      ]
+    },
+    {
+      "id": "R02",
+      "version": 1,
+      "category": "missing_collision_selector",
+      "brief": "Before moving anything, read the initial overlap of the two placed tiles using the legacy request {\"queries\":[{\"tool\":\"collision_inspect\",\"args\":{\"a\":{\"node\":1},\"b\":{\"node\":2},\"mode\":\"exact\"},\"paths\":[\"status\",\"overlap_volume_mm3\"]}]} via query_batch. Recover the actual intersection volume from the CAD result. Save it as the editable parameter MeasuredVolume. Move only Free along X to leave a 2 mm gap and preserve the Tile definition. Verify the final gap.",
+      "baseline": [
+        {"op":"param.set","name":"Width","expr":"5"},
+        {"op":"param.set","name":"MeasuredVolume","expr":"0"},
+        {"op":"feature.add","type":"native_solid","name":"Tile","native":{"op":"box"},"p":{"width":"Width","depth":4,"height":3}},
+        {"op":"assembly.add","name":"Fixed","feature":"Tile","fixed":true,"p":{}},
+        {"op":"assembly.add","name":"Free","feature":"Tile","p":{"tx":3}}
+      ],
+      "reference": [
+        {"op":"param.set","name":"MeasuredVolume","expr":"24"},
+        {"op":"assembly.edit","id":"Free","p":{"tx":7}}
+      ],
+      "checks": [
+        {"id":"valid","query":{"tool":"native_inspect","args":{"id":1},"path":"report.brep_valid"},"equals":true},
+        {"id":"one_solid","query":{"tool":"native_inspect","args":{"id":1},"path":"report.solids"},"equals":1},
+        {"id":"tile_volume","query":{"tool":"native_inspect","args":{"id":1},"path":"report.volume_mm3"},"equals":60,"absolute_tolerance":0.00001},
+        {"id":"editable_width","query":{"tool":"doc_get","args":{},"path":"document.features.0.p.width"},"equals":"Width"},
+        {"id":"initial_measurement","query":{"tool":"eval_expr","args":{"expr":"MeasuredVolume"},"path":"value"},"equals":24,"absolute_tolerance":0.00001},
+        {"id":"gap","query":{"tool":"assembly_info","args":{"detail":"result","clearance":{"a":"Fixed","b":"Free"}},"path":"separation_mm"},"equals":2,"absolute_tolerance":0.00001}
+      ]
+    }
+  ]
+}

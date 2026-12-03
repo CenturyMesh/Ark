@@ -14,6 +14,10 @@ As referências não entram no prompt do provider real. O corpus versionado
 parâmetros, primitivas exatas, sketches, loft, datums, assemblies, materiais,
 transformações e booleanos. Não lê settings do Studio nem desenhos do utilizador.
 
+O [ensaio emparelhado 085A/086D](AGENT_READ_COMPARISON.md) executa os dois
+binários sobre os mesmos briefs. Os dois casos de leitura CAD verificam também
+se o modelo obteve a medição pedida antes de editar.
+
 As três repetições iniciais estão na configuração. A ordem das estratégias roda
 entre repetições para reduzir o efeito da ordem/cache; a ordem das tarefas é
 fixa. O estado local do modelo, aquecimento, quantização e hardware também
