@@ -598,7 +598,7 @@ Goal: make ARK understandable, installable, updateable and supportable.
 
 | ID | Milestone | Status | Acceptance still governing the work |
 |---|---|---|---|
-| F.01 | Trusted online self-update | Parcial | Local integrity/staging/next-launch/rollback exists. Qualify real transport, signing, stable/preview channels, rollout and rollback from a published older runtime. [Updates](UPDATES.md) |
+| F.01 | Trusted online self-update | Parcial | [Windows package rehearsal](UPDATES.md#rehearse-a-windows-package-upgrade-a03-f01) verified the public 082D baseline, local 086D staging, Studio activation and rollback with the same saved journal head. Qualify online stable delivery, signing, channels, rollout and a clean Windows image. |
 | F.02 | Licensing and distribution guidance | Parcial | Apache-2.0 and attribution are published. Keep source, dependency and package terms discoverable; complete the distribution audit under A.05. [Public guidance](COMMERCIAL_STRATEGY.md) |
 | F.03 | Onboarding and initial library | Parcial | English README/handbook, branch/PR guidance, a [first-part walkthrough](FIRST_TRY.md), structured experience reports and [launch materials](launch/README.md) are available. Clean-machine setup and five guided workflows still need observed first-valid-part time and abandonment evidence. Fabricable templates need their own qualification. |
 | F.04 | Support and operational quality | Parcial | Contribution templates and security guidance support reporting; opt-in redacted crash reports, diagnostic export, migrations, hardware matrix and support policy need operational evidence. |
