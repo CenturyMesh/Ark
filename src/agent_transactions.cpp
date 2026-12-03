@@ -54,14 +54,14 @@ void iterationReceipt045A(V& receipt,const V& history,const std::string& tool,co
 Document AgentSession::materializePrepared(const Prepared& prepared){
     if(!prepared.document)throw std::runtime_error("Prepared candidate has no document");
     Document result=*prepared.document;
-    for(auto id:prepared.deferredMeshes){auto found=result.evaluationCache.find(id);if(found==result.evaluationCache.end()||!found->second.body)throw std::runtime_error("Prepared display custody missing");Body body=*found->second.body;body.baked=std::make_unique<Mesh>(body.nativeData.displayMesh());found->second.body=std::make_shared<const Body>(std::move(body));}
+    for(auto id:prepared.deferredMeshes){auto found=result.evaluationCache.find(id);if(found==result.evaluationCache.end()||!found->second.body)throw std::runtime_error("Prepared display custody missing");Body body=*found->second.body;body.baked=MeshSnapshot::fromNative(body.nativeData);found->second.body=std::make_shared<const Body>(std::move(body));}
     if(!prepared.metadataOnly){result.evalBodies.reserve(prepared.bodyOrder.size());for(auto id:prepared.bodyOrder){auto it=result.evaluationCache.find(id);if(it==result.evaluationCache.end()||!it->second.body)throw std::runtime_error("Prepared candidate geometry custody missing");result.evalBodies.push_back(*it->second.body);}}
     return result;
 }
 void AgentSession::compactPrepared(Prepared& prepared){
     auto& doc=*prepared.document;
-    std::map<const void*,NativePayload> compacted;std::set<const void*> liveNative;std::set<const Mesh*> liveMeshes;
-    auto live=[&](const Body& body){liveNative.insert(body.nativeData.ownerIdentity());if(body.baked)liveMeshes.insert(body.baked.get());};
+    std::map<const void*,NativePayload> compacted;std::set<const void*> liveNative;std::set<const void*> liveMeshes;
+    auto live=[&](const Body& body){liveNative.insert(body.nativeData.ownerIdentity());if(body.baked)liveMeshes.insert(body.baked.ownerIdentity());};
     for(const auto& body:document.evalBodies)live(body);
     for(const auto& entry:document.evaluationCache)if(entry.second.body)live(*entry.second.body);
     for(const auto& body:doc.evalBodies){const auto it=doc.evaluationCache.find(body.id);if(it==doc.evaluationCache.end()||!it->second.body)throw std::runtime_error("Prepared candidate geometry lacks immutable evaluation custody");
@@ -71,6 +71,7 @@ void AgentSession::compactPrepared(Prepared& prepared){
         // the shared baseline body or discard the validated enrichment.
         if(body.nativeData.find("brep_base64")&&!it->second.body->nativeData.find("brep_base64"))it->second.body=std::make_shared<const Body>(body);
         const auto& source=it->second.body->nativeData;const auto owner=source.ownerIdentity();
+        const bool generatedFromSource=it->second.body->baked.matchesNativeDisplay(source);
         if(owner&&!liveNative.count(owner)){
             auto found=compacted.find(owner);if(found==compacted.end())found=compacted.emplace(owner,source.compacted()).first;
             if(found->second.ownerIdentity()!=owner){
@@ -81,10 +82,14 @@ void AgentSession::compactPrepared(Prepared& prepared){
             }
         }
         const auto& retained=*it->second.body;
-        if(retained.baked&&retained.nativeData.packedMesh()&&!liveMeshes.count(retained.baked.get())){
-            const auto packed=retained.nativeData.displayMesh();
-            auto identical=[](const auto& a,const auto& b){return a.size()==b.size()&&(a.empty()||std::memcmp(a.data(),b.data(),a.size()*sizeof(a[0]))==0);};
-            if(identical(packed.pos,retained.baked->pos)&&identical(packed.nrm,retained.baked->nrm)&&identical(packed.idx,retained.baked->idx)){Body next=retained;next.baked.reset();it->second.body=std::make_shared<const Body>(std::move(next));prepared.deferredMeshes.push_back(body.id);}
+        if(retained.baked&&retained.nativeData.packedMesh()&&!liveMeshes.count(retained.baked.ownerIdentity())){
+            bool regenerable=generatedFromSource;
+            if(!regenerable){
+                const auto packed=retained.nativeData.displayMesh();
+                auto identical=[](const auto& a,const auto& b){return a.size()==b.size()&&(a.empty()||std::memcmp(a.data(),b.data(),a.size()*sizeof(a[0]))==0);};
+                regenerable=identical(packed.pos,retained.baked->pos)&&identical(packed.nrm,retained.baked->nrm)&&identical(packed.idx,retained.baked->idx);
+            }
+            if(regenerable){Body next=retained;next.baked.reset();it->second.body=std::make_shared<const Body>(std::move(next));prepared.deferredMeshes.push_back(body.id);}
         }
         prepared.bodyOrder.push_back(body.id);
     }
@@ -110,8 +115,8 @@ void AgentSession::compactPrepared(Prepared& prepared){
 }
 size_t AgentSession::retainedValueBytes(const V& value){return jsonAllocationBytes(value);}
 size_t AgentSession::retainedCandidateBytes(const Prepared* extra,bool includeExisting) const{
-    std::set<const Body*> seen;std::set<const Surface*> surfaces;std::set<const void*> nativeOwners;std::set<const Mesh*> meshes;
-    auto live=[&](const Body& body){nativeOwners.insert(body.nativeData.ownerIdentity());if(body.baked)meshes.insert(body.baked.get());for(const auto& face:body.faces)if(face.surf)surfaces.insert(face.surf.get());};
+    std::set<const Body*> seen;std::set<const Surface*> surfaces;std::set<const void*> nativeOwners;std::set<const void*> meshes;
+    auto live=[&](const Body& body){nativeOwners.insert(body.nativeData.ownerIdentity());if(body.baked)meshes.insert(body.baked.ownerIdentity());for(const auto& face:body.faces)if(face.surf)surfaces.insert(face.surf.get());};
     for(const auto& body:document.evalBodies)live(body);
     for(const auto& entry:document.evaluationCache)if(entry.second.body){seen.insert(entry.second.body.get());live(*entry.second.body);}
     size_t bytes=0;auto count=[&](const Prepared& p){bytes+=p.bytes;if(p.document)for(const auto& entry:p.document->evaluationCache)if(entry.second.body&&seen.insert(entry.second.body.get()).second)bytes+=bodyAllocationBytes(*entry.second.body,surfaces,nativeOwners,meshes);};
@@ -148,8 +153,12 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
     // authoring and failed calls are recorded and can be rated with tool_feedback.
     const bool clientAudit=auditable&&actorKind=="client";
     const bool recording=!suppressFailures_&&callDepth_==0&&(tool=="doc_apply"||tool=="doc_preview");
-    const auto rejectedRevision=revision;const std::string rejectedBaseline=recording?documentToJson(document):std::string();
-    auto finish=[&](V response){OpenPhase084A finishPhase("session.transaction_finish");trimPrepared();if(revision!=activityBefore&&response.find("isError")&&!response.find("isError")->b){trimPrepared();if(tool=="doc_load"||tool=="doc_new")resetBomReview();else if(audit)markBomAuthored();}if(recording)response=captureFailure(tool,args,args,rejectedBaseline,rejectedRevision,std::move(response));if(audit||(clientAudit&&(revision!=activityBefore||agentActivityFailed(tool,response))))response=recordAgentActivity(document,tool,args,*actor,std::move(response),activityBefore,revision,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-activityStarted).count());if(audit&&!suppressHistory_&&(!retainedPage||agentActivityFailed(tool,response)))captureProjectMemoryEpisode(*this,tool,args,response);return response;};
+    const auto rejectedRevision=revision;
+    // Transactional apply restores the original session before finish(). Only
+    // a rejection needs that document's diagnostic bytes.
+    const bool restoredOnFailure=tool=="doc_apply"&&callDepth_==0&&!suppressHistory_;
+    const std::string rejectedBaseline=recording&&!restoredOnFailure?documentToJson(document):std::string();
+    auto finish=[&](V response){OpenPhase084A finishPhase("session.transaction_finish");trimPrepared();if(revision!=activityBefore&&response.find("isError")&&!response.find("isError")->b){trimPrepared();if(tool=="doc_load"||tool=="doc_new")resetBomReview();else if(audit)markBomAuthored();}if(recording)response=captureFailure(tool,args,args,restoredOnFailure?nullptr:&rejectedBaseline,rejectedRevision,std::move(response));if(audit||(clientAudit&&(revision!=activityBefore||agentActivityFailed(tool,response))))response=recordAgentActivity(document,tool,args,*actor,std::move(response),activityBefore,revision,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-activityStarted).count());if(audit&&!suppressHistory_&&(!retainedPage||agentActivityFailed(tool,response)))captureProjectMemoryEpisode(*this,tool,args,response);return response;};
     V clean=args;if(clean.t==V::Obj)clean.obj.erase(std::remove_if(clean.obj.begin(),clean.obj.end(),[&](const auto& field){return (field.first=="actor"&&tool!="tool_feedback")||field.first=="motivation";}),clean.obj.end());
     const bool mutating=tool=="doc_apply"||tool=="doc_new"||tool=="doc_load"||tool=="doc_undo"||tool=="doc_redo"||tool=="iteration_restore"||tool=="import_step"||tool=="import_sheet_step"||tool=="import_mesh"||tool=="import_cad"||(tool=="design_containers"&&args.find("action")&&args.find("action")->asStr()=="merge"&&!(args.find("preview")&&args.find("preview")->t==V::Bool&&args.find("preview")->b))||(tool=="image_asset"&&args.find("action")&&args.find("action")->asStr()=="import")||tool=="usage_record"||tool=="library_insert";
     struct Depth {size_t& value;Depth(size_t& n):value(n){++value;}~Depth(){--value;}} depth(callDepth_);
@@ -180,15 +189,13 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
         // Opening/New are project boundaries. They never copy another project's
         // geometry into the loaded/new document's persistent journal.
         const bool boundary=tool=="doc_new"||tool=="doc_load"||((tool=="doc_undo"||tool=="doc_redo")&&before.iterationHistory.t==V::Null&&document.iterationHistory.t==V::Obj);
-        OpenPhase084A comparePhase("session.transaction_authoring_compare");
-        const bool changed=iterationAuthoring(before).dump()!=iterationAuthoring(document).dump();
-        comparePhase.stop();
-        if(!boundary&&(changed||!target.empty()))iterationAppend(document,before,tool,args,target);
-        if(!boundary&&(changed||!target.empty())&&document.iterationHistory.t==V::Obj){std::string error;if(!iterationValidate(document,document.iterationHistory,error))throw std::runtime_error(error);}
+        if(boundary){(void)iterationAuthoring(before);(void)iterationAuthoring(document);}
+        const bool appended=!boundary&&iterationAppendIfChanged(document,before,tool,args,target);
+        if(appended&&document.iterationHistory.t==V::Obj){std::string error;if(!iterationValidate(document,document.iterationHistory,error))throw std::runtime_error(error);}
         OpenPhase084A persistencePhase("session.transaction_persistence_size");
         const size_t persistedBytes=documentPersistenceSize(document);
         persistencePhase.stop();
-        if(document.iterationHistory.t==V::Obj&&!boundary&&(changed||!target.empty())){V receipt=*response.find("structuredContent");receipt.set("iteration_id",*document.iterationHistory.find("head_id"));receipt.set("head_id",*document.iterationHistory.find("head_id"));iterationReceipt045A(receipt,document.iterationHistory,tool,clean,persistedBytes);response=envelope(receipt,false);}
+        if(document.iterationHistory.t==V::Obj&&appended){V receipt=*response.find("structuredContent");receipt.set("iteration_id",*document.iterationHistory.find("head_id"));receipt.set("head_id",*document.iterationHistory.find("head_id"));iterationReceipt045A(receipt,document.iterationHistory,tool,clean,persistedBytes);response=envelope(receipt,false);}
         return finish(std::move(response));
     }catch(const std::exception& exception){rollback();V error=V::makeObj();error.set("error",V::makeStr(exception.what()));error.set("error_code",V::makeStr(std::string(exception.what()).find("DOCUMENT_READ_RESOURCE_PRESSURE")!=std::string::npos?"DOCUMENT_READ_RESOURCE_PRESSURE":"HISTORY_FAILED"));error.set("tool",V::makeStr(tool));error.set("revision",V::makeNum((double)revision));error.set("document_unchanged",V::makeBool(true));
         return finish(envelope(error,true));}
@@ -257,10 +264,10 @@ arkjson::Value AgentSession::preparePreview(const V& supplied){
     compactPrepared(prepared);
     const auto policy=candidateRetentionPolicy072A();const auto additional=retainedCandidateBytes(&prepared,false);out.set("candidate_metadata_bytes",V::makeNum((double)prepared.bytes));out.set("candidate_geometry_bytes",V::makeNum((double)(additional-prepared.bytes)));out.set("candidate_deferred_meshes",V::makeNum(prepared.deferredMeshes.size()));
     if(additional>policy.softTargetBytes){
-        std::set<const Body*> seen;std::set<const Surface*> surfaces;std::set<const void*> natives;std::set<const Mesh*> meshes;
-        auto live=[&](const Body& body){natives.insert(body.nativeData.ownerIdentity());if(body.baked)meshes.insert(body.baked.get());for(const auto& face:body.faces)if(face.surf)surfaces.insert(face.surf.get());};
+        std::set<const Body*> seen;std::set<const Surface*> surfaces;std::set<const void*> natives;std::set<const void*> meshes;
+        auto live=[&](const Body& body){natives.insert(body.nativeData.ownerIdentity());if(body.baked)meshes.insert(body.baked.ownerIdentity());for(const auto& face:body.faces)if(face.surf)surfaces.insert(face.surf.get());};
         for(const auto& body:document.evalBodies)live(body);for(const auto& entry:document.evaluationCache)if(entry.second.body){seen.insert(entry.second.body.get());live(*entry.second.body);}
-        V allocations=V::makeArr();for(const auto& entry:prepared.document->evaluationCache)if(entry.second.body&&seen.insert(entry.second.body.get()).second){const auto& body=*entry.second.body;V row=V::makeObj();row.set("feature",V::makeNum((double)entry.first));row.set("native_bytes",V::makeNum((double)(natives.count(body.nativeData.ownerIdentity())?0:body.nativeData.allocatedBytes())));row.set("mesh_bytes",V::makeNum((double)(body.baked&&!meshes.count(body.baked.get())?(body.baked->pos.capacity()+body.baked->nrm.capacity())*sizeof(f32)+body.baked->idx.capacity()*sizeof(u32):0)));row.set("packed_native_mesh",V::makeBool(body.nativeData.packedMesh()));row.set("bytes",V::makeNum((double)bodyAllocationBytes(body,surfaces,natives,meshes)));allocations.arr.push_back(row);}
+        V allocations=V::makeArr();for(const auto& entry:prepared.document->evaluationCache)if(entry.second.body&&seen.insert(entry.second.body.get()).second){const auto& body=*entry.second.body;V row=V::makeObj();row.set("feature",V::makeNum((double)entry.first));row.set("native_bytes",V::makeNum((double)(natives.count(body.nativeData.ownerIdentity())?0:body.nativeData.allocatedBytes())));row.set("mesh_bytes",V::makeNum((double)(body.baked&&!meshes.count(body.baked.ownerIdentity())?body.baked.allocatedChannelBytes():0)));row.set("packed_native_mesh",V::makeBool(body.nativeData.packedMesh()));row.set("bytes",V::makeNum((double)bodyAllocationBytes(body,surfaces,natives,meshes)));allocations.arr.push_back(row);}
         std::sort(allocations.arr.begin(),allocations.arr.end(),[](const V& a,const V& b){return a.find("bytes")->num>b.find("bytes")->num;});if(allocations.arr.size()>8)allocations.arr.resize(8);out.set("largest_additional_geometry",allocations);
     }
     out.set("refresh_supported",V::makeBool(prepared.refreshUnsupported.empty()));if(!prepared.refreshUnsupported.empty())out.set("refresh_reason",V::makeStr(prepared.refreshUnsupported));

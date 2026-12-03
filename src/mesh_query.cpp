@@ -34,6 +34,21 @@ u32 MeshBVH::build(const Mesh& m,u32 start,u32 count){
         nodes_[idx].left=build(m,start,middle-start);nodes_[idx].right=build(m,middle,start+count-middle);nodes_[idx].count=0;
     }return idx;
 }
+bool MeshBVH::refit(const Mesh& mesh){
+    if(mesh.triCount()!=triangles_.size()||mesh.idx.size()%3||mesh.pos.size()%3)return false;
+    for(auto i:mesh.idx)if(i>=mesh.vertCount())return false;
+    for(float x:mesh.pos)if(!std::isfinite(x))return false;
+    for(auto it=nodes_.rbegin();it!=nodes_.rend();++it){
+        auto& n=*it;n.box={};
+        if(n.count){
+            for(u32 j=n.start;j<n.start+n.count;++j){
+                const size_t at=static_cast<size_t>(triangles_[j])*3;
+                for(size_t k=0;k<3;++k)n.box.grow(vertex(mesh,mesh.idx[at+k]));
+            }
+        }else{n.box.grow(nodes_[n.left].box);n.box.grow(nodes_[n.right].box);}
+    }
+    return true;
+}
 MeshHit MeshBVH::raycast(const Mesh& m,const Ray& input) const {
     MeshHit hit;hit.distance=1e300;if(nodes_.empty()||input.d.len()<1e-15)return hit;
     Ray ray{input.o,input.d.normalized()};std::vector<u32> stack{0};

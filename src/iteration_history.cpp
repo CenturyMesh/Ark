@@ -74,8 +74,29 @@ V unpack(const V& value,const V& blobs){
     // receive fresh allowance instead of an accumulated lifetime editing quota.
     DocumentReadBudget072 budget;preflightUnpack(value,blobs,budget);return unpackChecked(value,blobs);
 }
+// Compare the values that the JSON writer actually emits, preserving field and
+// array order. A scalar edit can then skip unchanged geometry recipes directly.
+bool sameSerializedValue(const V& a,const V& b){
+    auto nullValue=[](const V& v){return v.t==V::Null||(v.t==V::Num&&!std::isfinite(v.num));};
+    if(nullValue(a)||nullValue(b))return nullValue(a)&&nullValue(b);
+    if(a.t!=b.t)return false;
+    switch(a.t){
+        case V::Bool:return a.b==b.b;
+        case V::Num:return a.num==b.num;
+        case V::Str:return a.str==b.str;
+        case V::Arr:
+            if(a.arr.size()!=b.arr.size())return false;
+            for(size_t i=0;i<a.arr.size();++i)if(!sameSerializedValue(a.arr[i],b.arr[i]))return false;
+            return true;
+        case V::Obj:
+            if(a.obj.size()!=b.obj.size())return false;
+            for(size_t i=0;i<a.obj.size();++i)if(a.obj[i].first!=b.obj[i].first||!sameSerializedValue(a.obj[i].second,b.obj[i].second))return false;
+            return true;
+        default:return false;
+    }
+}
 void diff(const V& before,const V& after,V path,V& delta,V& blobs){
-    if(before.dump()==after.dump())return;
+    if(sameSerializedValue(before,after))return;
     if(before.t==V::Obj&&after.t==V::Obj){
         for(const auto& old:before.obj)if(!after.find(old.first.c_str())){V op=V::makeObj(),p=path;p.arr.push_back(V::makeStr(old.first));op.set("op",V::makeStr("erase"));op.set("path",p);delta.arr.push_back(op);}
         for(const auto& item:after.obj){V p=path;p.arr.push_back(V::makeStr(item.first));if(auto old=before.find(item.first.c_str()))diff(*old,item.second,p,delta,blobs);else{V op=V::makeObj();op.set("op",V::makeStr("set"));op.set("path",p);op.set("value",pack(item.second,blobs));delta.arr.push_back(op);}}return;
@@ -231,21 +252,34 @@ std::string iterationSha256(const std::string& bytes){
 // four declared fields so saved histories stay readable by earlier builds.
 V iterationActor(const V& args){if(auto actor=args.find("actor")){V declared=*actor;if(declared.t==V::Obj)declared.obj.erase(std::remove_if(declared.obj.begin(),declared.obj.end(),[](const auto& field){return field.first=="run";}),declared.obj.end());validateActor(declared);return declared;}V actor=V::makeObj();actor.set("kind",V::makeStr("client"));actor.set("id",V::makeStr("unspecified"));return actor;}
 V iterationAuthoring(const Document& document){return documentValue(document,false,false);}
-void iterationAppend(Document& after,const Document& before,const std::string& tool,const V& args,const std::string& restoredFrom){
-    const V previous=iterationAuthoring(before),next=iterationAuthoring(after);V h=before.iterationHistory.t==V::Obj?before.iterationHistory:fresh(previous);
+static bool appendTransition(Document& after,const Document& before,const std::string& tool,const V& args,const std::string& restoredFrom,bool skipUnchanged){
+    OpenPhase084A compare("session.transaction_authoring_compare");
+    const V previous=iterationAuthoring(before),next=iterationAuthoring(after);
+    if(skipUnchanged&&restoredFrom.empty()&&sameSerializedValue(previous,next))return false;
+    const auto previousHash=iterationSha256(previous.dump());
+    const auto nextHash=iterationSha256(next.dump());
+    compare.stop();
+    V h=before.iterationHistory.t==V::Obj?before.iterationHistory:fresh(previous);
     if(need(h,"nodes").t!=V::Arr)throw std::runtime_error("Invalid history node storage");
     const std::string oldHead=text(h,"head_id"),parent=restoredFrom.empty()?oldHead:restoredFrom;
-    if(iterationSha256(previous.dump())!=stateHash(h,oldHead))throw std::runtime_error("Active authoring does not match iteration history head");
+    if(previousHash!=stateHash(h,oldHead))throw std::runtime_error("Active authoring does not match iteration history head");
     V delta=V::makeArr();diff(restoredFrom.empty()?previous:replay(h,parent),next,V::makeArr(),delta,member(h,"blobs"));
     V n=V::makeObj();n.set("parent_id",V::makeStr(parent));n.set("previous_head_id",V::makeStr(oldHead));n.set("actor",iterationActor(args));n.set("provenance",V::makeStr("caller_declared"));n.set("tool",V::makeStr(tool));
     std::string motivation;if(auto m=args.find("motivation")){if(m->t!=V::Str||m->str.size()>4096)throw std::runtime_error("motivation must be text of at most 4096 bytes");motivation=m->str;}
-    n.set("motivation",V::makeStr(motivation));n.set("utc",V::makeStr(utc()));n.set("before_sha256",V::makeStr(iterationSha256(previous.dump())));n.set("after_sha256",V::makeStr(iterationSha256(next.dump())));n.set("delta",delta);if(!restoredFrom.empty())n.set("restored_from_id",V::makeStr(restoredFrom));
+    n.set("motivation",V::makeStr(motivation));n.set("utc",V::makeStr(utc()));n.set("before_sha256",V::makeStr(previousHash));n.set("after_sha256",V::makeStr(nextHash));n.set("delta",delta);if(!restoredFrom.empty())n.set("restored_from_id",V::makeStr(restoredFrom));
     std::string summary=tool;if(auto commands=args.find("commands");commands&&commands->t==V::Arr&&!commands->arr.empty()){const V& first=commands->arr.front();if(auto op=first.find("op");op&&op->t==V::Str)summary=op->str;for(const char* key:{"name","id"})if(auto subject=first.find(key)){summary+=" "+(subject->t==V::Str?subject->str:subject->dump());break;}if(commands->arr.size()>1)summary+=" (+"+std::to_string(commands->arr.size()-1)+" commands)";}if(summary.size()>300)summary.resize(300);n.set("summary",V::makeStr(summary));
     // Ordinal disambiguates identical successful mutations within one UTC second.
     n.set("ordinal",V::makeNum(need(h,"nodes").arr.size()+1));const std::string id=nodeId(n);n.set("id",V::makeStr(id));member(h,"nodes").arr.push_back(n);h.set("head_id",V::makeStr(id));
     if((tool=="doc_undo"||tool=="doc_redo")&&before.iterationHistory.t==V::Obj){auto& source=member(h,tool=="doc_undo"?"undo_ids":"redo_ids");auto& destination=member(h,tool=="doc_undo"?"redo_ids":"undo_ids");if(source.arr.empty())throw std::runtime_error("No iteration history available");source.arr.pop_back();destination.arr.push_back(V::makeStr(oldHead));}
     else{member(h,"undo_ids").arr.push_back(V::makeStr(oldHead));member(h,"redo_ids").arr.clear();}
     after.iterationHistory=std::move(h);
+    return true;
+}
+void iterationAppend(Document& after,const Document& before,const std::string& tool,const V& args,const std::string& restoredFrom){
+    appendTransition(after,before,tool,args,restoredFrom,false);
+}
+bool iterationAppendIfChanged(Document& after,const Document& before,const std::string& tool,const V& args,const std::string& restoredFrom){
+    return appendTransition(after,before,tool,args,restoredFrom,true);
 }
 V iterationInfo(const Document& document,size_t limit,const std::string& beforeId){
     if(limit<1||limit>64)throw std::runtime_error("History limit must be an integer from 1 to 64");

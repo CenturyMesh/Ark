@@ -513,23 +513,108 @@ AgentSession::Cache& AgentSession::meshCache(const V& args){
     Cache c;c.mesh=selectedMesh(document,args);c.report=analyzeMesh(c.mesh);c.bvh=std::make_unique<MeshBVH>(c.mesh);
     return cache_.emplace(key,std::move(c)).first->second;
 }
-bool rigidPlacementOnlyApply(const Document& document,const V& args){
-    const auto* commands=args.find("commands");
-    if(args.find("candidate_id")||!commands||commands->t!=V::Arr||commands->arr.empty()||commands->arr.size()>128)return false;
-    for(const auto& command:commands->arr){const auto* op=command.find("op");if(!op||op->t!=V::Str||(op->str!="assembly.drive"&&op->str!="mate.add"&&op->str!="mate.edit"&&op->str!="mate.remove"))return false;}
+namespace {
+bool localGeometryForPlacement(const Document& document, bool scalarRotation) {
     if(!document.skeleton.isNull()||document.historyTip||!document.assemblyLoadSelection.isNull()||!document.parameterError.empty()||document.features.empty()||document.evalBodies.size()!=document.features.size()||document.lastResults.size()!=document.features.size())return false;
     for(const auto& result:document.lastResults)if(!result.ok)return false;
     for(const auto& plane:document.planes)if(!plane.support.isNull())return false;
     for(const auto& sketch:document.sketches)for(const auto& entity:sketch.sk.ents)if(entity.kind==SketchEnt::Project)return false;
-    // Audited local-native consumers only. Unknown/future operations, placed
-    // booleans, projected sketches and supported datums keep full evaluation.
     static const std::set<std::string> local{"box","sphere","cylinder","cone","torus","extrude","union","cut","common","hole","holes_orchestrator","fillet","chamfer","transform","linear_pattern","circular_pattern","mirror","shell","draft","split_plane","hole_pattern","gear"};
     std::function<bool(const V&)> referencesPose=[&](const V& v){for(const auto& item:v.obj){if(item.first=="instances"||item.first=="node"||item.first=="source_instance"||item.first=="alternate_node"||referencesPose(item.second))return true;}for(const auto& item:v.arr)if(referencesPose(item))return true;return false;};
     for(const auto& feature:document.features){
-        if(feature.type!=FeatureType::NativeSolid||feature.suppressed||!document.evaluationCache.count(feature.id)||referencesPose(feature.nativeSpec))return false;
-        std::string operation=feature.get("op");if(operation.empty())if(const auto* value=feature.nativeSpec.find("op"))operation=value->asStr();if(!local.count(operation))return false;
+        if(feature.suppressed||!document.evaluationCache.count(feature.id))return false;
+        if(feature.type==FeatureType::NativeSolid){
+            if(referencesPose(feature.nativeSpec))return false;
+            std::string op=feature.get("op");
+            if(op.empty())if(const auto* value=feature.nativeSpec.find("op"))op=value->asStr();
+            if(!local.count(op))return false;
+        }else{
+            // These analytic producers read named dimensions and local sketches only.
+            if(!scalarRotation||!feature.inputs.empty())return false;
+            switch(feature.type){
+                case FeatureType::Box: case FeatureType::Cylinder: case FeatureType::Sphere:
+                case FeatureType::Cone: case FeatureType::Torus: case FeatureType::Tube:
+                case FeatureType::Extrude: case FeatureType::Revolve: break;
+                default: return false;
+            }
+        }
     }
     return true;
+}
+
+bool numericRotationLiteral(const V& value) {
+    if(value.t==V::Num)return std::isfinite(value.num);
+    V number;
+    return value.t==V::Str&&arkjson::parse(value.str,number)&&number.t==V::Num&&std::isfinite(number.num);
+}
+
+bool mentionsParameter(const std::string& value,const std::string& name){
+    auto identifier=[](char c){return std::isalnum(static_cast<unsigned char>(c))||c=='_';};
+    for(size_t at=value.find(name);at!=std::string::npos;at=value.find(name,at+name.size()))
+        if((at==0||!identifier(value[at-1]))&&(at+name.size()==value.size()||!identifier(value[at+name.size()])))return true;
+    return false;
+}
+bool mentionsParameter(const V& value,const std::string& name){
+    if(value.t==V::Str)return mentionsParameter(value.str,name);
+    for(const auto& item:value.obj)
+        if(mentionsParameter(item.first,name)||mentionsParameter(item.second,name))return true;
+    for(const auto& item:value.arr)if(mentionsParameter(item,name))return true;
+    return false;
+}
+}
+
+bool isExclusiveAssemblyRotationParameter(const Document& document,const std::string& name){
+    if(name.empty()||(!std::isalpha(static_cast<unsigned char>(name.front()))&&name.front()!='_')||
+       !std::all_of(name.begin(),name.end(),[](unsigned char c){return std::isalnum(c)||c=='_';}))return false;
+    auto present=[](const V& value){return !value.isNull()&&(value.t!=V::Arr||!value.arr.empty());};
+    if(!localGeometryForPlacement(document,true)||!document.mates.empty()||present(document.parametricPrograms)||
+       present(document.parametricComponents)||present(document.dragChains)||present(document.motions)||
+       present(document.explodedViews)||!document.drawings.empty())return false;
+    if(std::any_of(document.assembly.begin(),document.assembly.end(),[](const auto& node){return node.pattern.active;}))return false;
+    const auto param=std::find_if(document.params.begin(),document.params.end(),[&](const Parameter& p){return p.name==name;});
+    if(param==document.params.end()||!numericRotationLiteral(V::makeStr(param->expr)))return false;
+    // Inspect the complete authored source. Only the parameter's declaration and
+    // exact local rotation fields are exempt. References in another parameter,
+    // a sketch, feature, configuration or an unfamiliar section take the full path.
+    bool used=false;
+    V source;
+    try{source=iterationAuthoring(document);}catch(const std::runtime_error&){return false;}
+    for(const auto& [key,section]:source.obj){
+        if(key=="params"){
+            for(const V& row:section.arr)for(const auto& [field,value]:row.obj){
+                if(field=="name"&&value.str==name)continue;
+                if(mentionsParameter(value,name))return false;
+            }
+        }else if(key=="assembly"){
+            for(const V& node:section.arr)for(const auto& [field,value]:node.obj){
+                if(field=="pattern")return false;
+                if(field!="p"){if(mentionsParameter(value,name))return false;continue;}
+                for(const auto& [axis,expression]:value.obj){
+                    if((axis=="rx"||axis=="ry"||axis=="rz")&&expression.t==V::Str&&expression.str==name){
+                        if(used)return false;
+                        used=true;
+                    }
+                    else if(mentionsParameter(expression,name))return false;
+                }
+            }
+        }else if(mentionsParameter(section,name))return false;
+    }
+    return used;
+}
+
+bool rigidPlacementOnlyApply(const Document& document,const V& args){
+    const auto* commands=args.find("commands");
+    if(args.find("candidate_id")||!commands||commands->t!=V::Arr||commands->arr.empty()||commands->arr.size()>128)return false;
+    if(commands->arr.size()==1){
+        const auto& c=commands->arr.front();const auto* op=c.find("op");
+        if(op&&op->asStr()=="param.set"){
+            const auto* name=c.find("name");const auto* expression=c.find("expr");
+            return c.obj.size()==3&&name&&name->t==V::Str&&expression&&numericRotationLiteral(*expression)&&
+                   isExclusiveAssemblyRotationParameter(document,name->str);
+        }
+    }
+    for(const auto& command:commands->arr){const auto* op=command.find("op");if(!op||op->t!=V::Str||(op->str!="assembly.drive"&&op->str!="mate.add"&&op->str!="mate.edit"&&op->str!="mate.remove"))return false;}
+    return localGeometryForPlacement(document,false);
 }
 bool metadataOnlyApply(const Document& document,const V& args){
     const auto* requested=args.find("commands");if(args.find("candidate_id")||!requested||requested->t!=V::Arr||requested->arr.empty()||requested->arr.size()>128)return false;

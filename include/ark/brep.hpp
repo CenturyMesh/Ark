@@ -75,7 +75,7 @@ struct Body {
     AABB bbox() const {
         if (cachedBox.valid()) return cachedBox;
         AABB bb;
-        if (baked) bb.grow(baked->computeBBox());
+        if (baked) bb.grow(baked.bounds());
         for (auto& f : faces) bb.grow(f.bbox());
         cachedBox = bb;
         return bb;

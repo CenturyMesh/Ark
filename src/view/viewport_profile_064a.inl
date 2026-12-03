@@ -14,6 +14,7 @@ static int profileViewport064(HDC dc,const std::string& configPath,const std::st
         for(double coordinate:{target.x,target.y,target.z})centre.arr.push_back(V::makeNum(coordinate));
         report.set("camera_target_mm",std::move(centre));
         report.set("scene_occurrences",V::makeNum(static_cast<double>(g_bodyIds.size())));
+        g_keyShadowDepthOnly088=number("depth_only_shadow",1)!=0;
         g_occlusionMode=(int)number("ao",3);g_contactShadowStrength=(float)number("shadow",.4);
         const auto source=documentToJson(g_doc);const auto revision=g_session.revision;const auto worlds=g_instanceWorld;
         report.set("gpu",V::makeStr((const char*)glGetString(GL_RENDERER)));report.set("width",V::makeNum(winW));report.set("height",V::makeNum(winH));

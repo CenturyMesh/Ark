@@ -12,6 +12,7 @@
 #include <functional>
 class GProp_GProps;
 
+namespace ark::native_mesh_wire {struct Channels;}
 namespace ark::occt {
 using V=arkjson::Value;
 namespace fs=std::filesystem;
@@ -69,6 +70,8 @@ V meshData(const TopoDS_Shape& shape,double deflection=.025,double angle=.12);
 struct DisplayTessellation {double deflection,angle;};
 DisplayTessellation displayTessellation(const TopoDS_Shape& shape);
 V displayMeshData(const TopoDS_Shape& shape);
+V displayMeshData(const TopoDS_Shape& shape,ark::native_mesh_wire::Channels*);
+V refinedDisplayMesh088(const std::string& encoded,unsigned level,ark::native_mesh_wire::Channels* channels=nullptr);
 V edgeVisibility(const TopoDS_Shape& shape); // Read-only native topology/regularity classification.
 V vec(const gp_XYZ& xyz);
 V matrix(const gp_Trsf& transform);
@@ -85,12 +88,17 @@ V solidShapeResult(const TopoDS_Shape& shape,double measuredVolume);
 // and derive selection/vertices from the same exact shape. No mutable cache.
 V generatedShapeResult(const TopoDS_Shape& shape,bool requireSolid,
     const std::function<V(const std::string&)>& topologyBuilder,bool vertices=false);
+V generatedShapeResult(const TopoDS_Shape& shape,bool requireSolid,
+    const std::function<V(const std::string&)>& topologyBuilder,bool vertices,ark::native_mesh_wire::Channels*);
+// Only the final display mesh of the completed result may bind to these channels.
+V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels*);
 // Complete current-B-rep picking inventory without changing semantic aliases.
 // Generic names embed the exact B-rep digest and never retarget after a change.
 V completeSelectionReferences(V result);
 // Untrusted persisted state: validate the original B-rep and saved reference
 // bindings, regenerate current measurements/mesh, and preserve its exact bytes.
 V restoreNativeResult(const V& resolvedRequest,const V& savedResult);
+V restoreNativeResult(const V& resolvedRequest,const V& savedResult,ark::native_mesh_wire::Channels*);
 V shapeReport(const TopoDS_Shape& shape,bool requireSolid);
 double symmetricDifference(const TopoDS_Shape& a,const TopoDS_Shape& b);
 // 046B: exact planar region faces (outer loop minus its holes) of a sketch

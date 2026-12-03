@@ -1,5 +1,7 @@
 ﻿// ARK-Point :: evaluate.cpp â€” feature-history recompute pipeline.
 #include "ark/model.hpp"
+#include "ark/modeling_031b.hpp"
+#include "ark/open_profile_084a.hpp"
 #include "ark/evaluation_scheduler_070a.hpp"
 #include "ark/evaluation_diagnostics_074b.hpp"
 #include "ark/iteration_history.hpp"
@@ -168,7 +170,7 @@ static bool makeProfile(const Feature& f, const ExprEnv& env, Document& doc,
 
 static Body evalFeatureBody(const Feature& f, const ExprEnv& env, Document& doc,
                             std::vector<Body>& work, FeatureResult& res,
-                            const TessOptions& topt) {
+                            const TessOptions& topt, bool deferDisplay) {
     auto findInput=[&](u64 id)->Body*{
         for(auto&w:work) if(w.id==id) return &w;
         return nullptr;
@@ -179,8 +181,8 @@ static Body evalFeatureBody(const Feature& f, const ExprEnv& env, Document& doc,
         Body body=evaluateSuspensionFeature(f,env);res.tris=body.baked?body.baked->triCount():0;return body;
     }
     if(isNativeFeature(f.type)){
-        Body body=evaluateNativeFeature(f,env,doc,work);
-        res.tris=body.baked?body.baked->triCount():0;
+        Body body=evaluateNativeFeature(f,env,doc,work,deferDisplay);
+        res.tris=body.baked.triangleCount();
         return body;
     }
     bool exactInput=false;
@@ -188,7 +190,7 @@ static Body evalFeatureBody(const Feature& f, const ExprEnv& env, Document& doc,
         if(source.id==input&&source.nativeData.find("brep_base64"))exactInput=true;
     if(exactInput && (f.type==FeatureType::Transform||f.type==FeatureType::Boolean||f.type==FeatureType::LinearPattern)){
         Body body=evaluateExactLegacyOperation(f,env,doc,work);
-        res.tris=body.baked?body.baked->triCount():0;
+        res.tris=body.baked.triangleCount();
         return body;
     }
     if(exactInput && f.type==FeatureType::SketchCut){
@@ -605,6 +607,7 @@ const std::vector<FeatureResult>& Document::recompute() {
     verifyAssemblyExternalReferences(*this);
     if(historyTip&&!find(historyTip))throw std::runtime_error("Feature history tip was not found");
     const auto loadedFeatures=assemblyLoadedFeatures(*this);
+    const auto consumedDisplays=consumedFeatureInputs(*this);
     std::vector<bool> activeFeatures;bool withinHistory=true;
     for(const auto& feature:features){activeFeatures.push_back(withinHistory&&loadedFeatures.count(feature.id));if(feature.id==historyTip)withinHistory=false;}
     // Cache custody is process-local and never serialized. Audited literal/input
@@ -776,6 +779,50 @@ const std::vector<FeatureResult>& Document::recompute() {
     // A linear-time conservative layer-width estimate preserves native CPU
     // allowance for a few deep chains, while allowing later fan-outs to use
     // more workers. It is not an optimal maximum-antichain calculation.
+    // A published mate source cannot change later in this recompute. Basic
+    // pattern transforms read only the fixed parameter environment. Other
+    // occurrence-dependent producers retain their existing ordered path.
+    std::set<u64> cableSupports;
+    std::vector<size_t> cableCandidates;
+    std::vector<bool> dirtyCables(features.size(),false);
+    // Linear/circular slots, skipped indices and carry frames read only the
+    // immutable assembly recipe. Source-driven patterns can read changing bodies.
+    const bool bodyDrivenPattern=std::any_of(assembly.begin(),assembly.end(),[](const auto& node){
+        return node.pattern.active&&((node.pattern.type!="linear"&&node.pattern.type!="circular")||!node.pattern.source.isNull());
+    });
+    const bool hasFollowers=!dragChains.isNull()&&(dragChains.t!=arkjson::Value::Arr||!dragChains.arr.empty());
+    const bool simpleCableRig=!hasFollowers&&!bodyDrivenPattern;
+    if(!simpleCableRig)OpenPhase084A(hasFollowers?"recompute.cable_gate_drag_chain":"recompute.cable_gate_pattern_source").stop();
+    if(simpleCableRig){
+        // The general cache key deliberately over-approximates node references.
+        // The sweep shortcut requires an actual coordinate/obstacle binding.
+        auto hasBoundCoordinate=[](const Feature& feature){
+            if(feature.type!=FeatureType::CableRoute)return false;
+            const auto& spec=feature.nativeSpec;
+            for(const char* key:{"start","end"})if(const auto* value=spec.find(key);value&&value->find("node"))return true;
+            for(const char* key:{"waypoints","obstacles"})if(const auto* list=spec.find(key);list&&list->t==arkjson::Value::Arr)
+                for(const auto& item:list->arr)if(item.find("node"))return true;
+            return false;
+        };
+        std::unordered_map<u64,u64> nodeFeatures;
+        for(const auto& node:assembly)nodeFeatures.emplace(node.id,node.feature);
+        bool supported=true;
+        auto needSupport=[&](u64 id,const std::string& reference){
+            const auto found=nodeFeatures.find(id);
+            if(found==nodeFeatures.end()||!found->second)supported=false;
+            else if(!builtinAssemblyReferenceFrame(reference))cableSupports.insert(found->second);
+        };
+        for(const auto& mate:mates){needSupport(mate.a,mate.reference_a);needSupport(mate.b,mate.reference_b);}
+        if(supported)for(size_t i=0;i<features.size();++i){
+            const auto previous=evaluationCache.find(features[i].id);
+            if(dirtyGeometry[i]&&hasBoundCoordinate(features[i])&&previous!=evaluationCache.end()&&previous->second.body&&
+               std::all_of(cableSupports.begin(),cableSupports.end(),[&](u64 id){auto it=indices.find(id);return it!=indices.end()&&it->second<i;})){
+                dirtyCables[i]=true;cableCandidates.push_back(i);
+            }
+        }
+        eligible+=cableCandidates.size();
+        parallelWidth=std::max(parallelWidth,cableCandidates.size());
+    }
     const auto resourcePolicy=selectResourcePolicy071D(hardware,resourceOverrides,eligible,0,parallelWidth);
     schedulerDiagnostics070A.resourcePolicy=resourcePolicy;schedulerDiagnostics070A.minimumPayloadLimitBytes=resourcePolicy.payloadLimitBytes;
     featureWorkers=resourcePolicy.featureWorkers;nativeThreadsPerWorker=resourcePolicy.nativeThreadsPerWorker;
@@ -836,7 +883,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             if(jobs[i].wait_for(std::chrono::milliseconds(0))!=std::future_status::ready){++it;continue;}
             completed[i]=std::make_unique<Evaluation>(jobs[i].get());
             const auto& body=completed[i]->body;size_t retained=sizeof(Evaluation)+body.faces.size()*sizeof(Face)+valueMemory(body.nativeData);
-            if(body.baked)retained+=sizeof(Mesh)+(body.baked->pos.capacity()+body.baked->nrm.capacity())*sizeof(f32)+body.baked->idx.capacity()*sizeof(u32);
+            retained+=body.baked.allocationAllowance(&body.nativeData);
             const size_t charge=std::max(jobBytes[i],retained);outstandingBytes+=charge-jobBytes[i];jobBytes[i]=charge;
             schedulerDiagnostics070A.peakAdmittedPayloadBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.peakAdmittedPayloadBytes,outstandingBytes);
             it=runningJobs.erase(it);
@@ -870,7 +917,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             const Body* body=inputBody(id);if(!body)return false;
             // Mesh workers copy an already evaluated triangle payload. Keep
             // lazy analytic tessellation on the owner thread until audited.
-            if(isMeshModelFeature(features[i].type)){ready&=body->baked&&body->baked->triCount();continue;}
+            if(isMeshModelFeature(features[i].type)){ready&=body->baked&&body->baked.triangleCount();continue;}
             if(!body->nativeData.find("brep_base64")){auto source=indices.find(id);if(source==indices.end())ready=false;else{auto type=features[source->second].type;ready&=type==FeatureType::Box||type==FeatureType::Cylinder||type==FeatureType::Sphere||type==FeatureType::Cone||type==FeatureType::Torus;}}
         }
         if(!ready)return false;
@@ -879,7 +926,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             // NativePayload/MeshSnapshot copies share immutable storage. Native
             // requests still materialize B-rep/topology strings/trees, and mesh
             // operators allocate output channels; retain working-copy charges.
-            if(isMeshModelFeature(features[i].type)){if(body->baked)bytes+=2*((body->baked->pos.size()+body->baked->nrm.size())*sizeof(float)+body->baked->idx.size()*sizeof(u32));}
+            if(isMeshModelFeature(features[i].type)){if(body->baked)bytes+=2*body->baked.allocationAllowance(&body->nativeData);}
             else for(const char* key:{"brep_base64","topology"})if(const auto* value=body->nativeData.find(key))bytes+=3*valueMemory(*value);
         }
         if(bytes>payloadBudget)return false;
@@ -891,6 +938,14 @@ const std::vector<FeatureResult>& Document::recompute() {
         schedulerDiagnostics070A.minimumPayloadLimitBytes=std::min<std::uint64_t>(schedulerDiagnostics070A.minimumPayloadLimitBytes,liveLimit);
         if(bytes>liveLimit){retry=true;return false;}
         retry=outstandingBytes>liveLimit-bytes;return !retry;
+    };
+    auto launch=[&](size_t i,size_t bytes,const std::shared_ptr<std::packaged_task<Evaluation()>>& task){
+        auto future=task->get_future();
+        ThreadPool::get().submit([task]{(*task)();});
+        jobs[i]=std::move(future);++outstanding;++parallelFeatures;jobBytes[i]=bytes;outstandingBytes+=bytes;
+        readyWorkers.erase(i);runningJobs.insert(i);
+        schedulerDiagnostics070A.peakRunningJobs=std::max(schedulerDiagnostics070A.peakRunningJobs,runningJobs.size());
+        schedulerDiagnostics070A.peakAdmittedPayloadBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.peakAdmittedPayloadBytes,outstandingBytes);
     };
     auto dispatch=[&](size_t i,size_t bytes){
         {
@@ -921,19 +976,74 @@ const std::vector<FeatureResult>& Document::recompute() {
             snapshot.tessOpt=tessOpt;
             std::vector<Body> inputs;for(u64 id:features[i].inputs)inputs.push_back(*inputBody(id));
             const Feature feature=features[i];const unsigned nativeBudget=nativeThreadsPerWorker;
-            auto task=std::make_shared<std::packaged_task<Evaluation()>>([snapshot=std::move(snapshot),inputs=std::move(inputs),feature,env,nativeBudget,activity,pending=pendingNativeGeometry,requestControl=captureNativeRequestControl()]()mutable{
+            auto task=std::make_shared<std::packaged_task<Evaluation()>>([snapshot=std::move(snapshot),inputs=std::move(inputs),feature,env,nativeBudget,activity,deferDisplay=consumedDisplays.count(feature.id)!=0,pending=pendingNativeGeometry,requestControl=captureNativeRequestControl()]()mutable{
                 NativeRequestControlScope requestScope(std::move(requestControl.cancelled),requestControl.limitMs);
                 NativeDocumentResultScope nativeResults(std::move(pending));
                 NativeBudgetScope budget(nativeBudget);Evaluation value;value.result.id=feature.id;double started=nowMs();activity->enter();
-                try{value.result.error=featureParameterError(feature,env);value.result.ok=value.result.error.empty();if(value.result.ok){snapshot.evaluatingBodies=&inputs;value.body=evalFeatureBody(feature,env,snapshot,inputs,value.result,snapshot.tessOpt);value.body.id=feature.id;}}catch(const std::exception& e){value.result.ok=false;value.result.error=e.what();}
+                try{value.result.error=featureParameterError(feature,env);value.result.ok=value.result.error.empty();if(value.result.ok){snapshot.evaluatingBodies=&inputs;value.body=evalFeatureBody(feature,env,snapshot,inputs,value.result,snapshot.tessOpt,deferDisplay);value.body.id=feature.id;}}catch(const std::exception& e){value.result.ok=false;value.result.error=e.what();}
                 activity->leave();value.result.ms=nowMs()-started;return value;
             });
-            jobs[i]=task->get_future();ThreadPool::get().submit([task]{(*task)();});++outstanding;++parallelFeatures;jobBytes[i]=bytes;outstandingBytes+=bytes;
+            launch(i,bytes,task);
             if(staticExtrusions[i])++schedulerDiagnostics070A.staticSketchExtrusionJobs084A;
             schedulerDiagnostics070A.largestJobSnapshotBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.largestJobSnapshotBytes,snapshotBytes[i]);
-            schedulerDiagnostics070A.peakAdmittedPayloadBytes=std::max<std::uint64_t>(schedulerDiagnostics070A.peakAdmittedPayloadBytes,outstandingBytes);
-            for(u64 id:features[i].inputs){const auto* body=inputBody(id);schedulerDiagnostics070A.sharedInputBytesReferenced+=body->nativeData.allocatedBytes();if(body->baked)schedulerDiagnostics070A.sharedInputBytesReferenced+=(body->baked->pos.capacity()+body->baked->nrm.capacity())*sizeof(float)+body->baked->idx.capacity()*sizeof(u32);}
-            readyWorkers.erase(i);runningJobs.insert(i);schedulerDiagnostics070A.peakRunningJobs=std::max(schedulerDiagnostics070A.peakRunningJobs,runningJobs.size());
+            for(u64 id:features[i].inputs){const auto* body=inputBody(id);schedulerDiagnostics070A.sharedInputBytesReferenced+=body->nativeData.allocatedBytes();schedulerDiagnostics070A.sharedInputBytesReferenced+=body->baked.allocationAllowance(&body->nativeData);}
+        }
+    };
+    std::vector<AssemblyPlacement> cablePose;
+    bool cablePoseReady=false;
+    auto hasPublishedBody=[&](u64 id){
+        const auto via=indices.find(id);
+        return via!=indices.end()&&workIndices[via->second]<work.size();
+    };
+    auto startCableSweeps=[&](size_t current){
+        if(!dirtyCables[current]||jobs[current].valid()||completed[current])return;
+        if(!cablePoseReady){
+            for(u64 support:cableSupports)if(!hasPublishedBody(support)){OpenPhase084A("recompute.cable_gate_unpublished_mate_source").stop();return;}
+            OpenPhase084A phase("recompute.cable_pose");
+            std::string poseError;
+            if(!resolveAssembly(*this,cablePose,poseError))return; // preserve the normal ordered rejection
+            cablePoseReady=true;
+            ++schedulerDiagnostics070A.cablePoseSolves;
+        }
+        if(featureWorkers<2)return;
+        const auto livePolicy=selectResourcePolicy071D(probeResourceHardware071D(),resourceOverrides,eligible,0,parallelWidth);
+        const auto limit=std::min<std::uint64_t>(livePolicy.payloadLimitBytes,payloadBudget);
+        const auto workerLimit=std::min(featureWorkers,livePolicy.featureWorkers);
+        schedulerDiagnostics070A.minimumPayloadLimitBytes=std::min(schedulerDiagnostics070A.minimumPayloadLimitBytes,limit);
+        for(size_t i:cableCandidates){
+            if(runningJobs.size()>=workerLimit)break;
+            if(i<current||jobs[i].valid()||completed[i]||
+               !std::all_of(features[i].inputs.begin(),features[i].inputs.end(),hasPublishedBody))continue;
+            const auto& prior=*evaluationCache.at(features[i].id).body;
+            // Each worker owns a normalized request. Charge the previous producer output,
+            // including its full JSON expansion, before admitting another independent sweep.
+            const auto estimate=sizeof(Evaluation)+environmentBytes+2*valueMemory(authoredFeatures[i])+
+                                prior.nativeData.maximumRetainedBytes()+prior.baked.allocationAllowance(&prior.nativeData);
+            if(estimate>limit||outstandingBytes>limit-estimate)continue;
+            Feature resolved=features[i];
+            try{
+                OpenPhase084A phase("recompute.bind_cable");
+                resolved.nativeSpec=resolveCableBindings031B(features[i],env,*this,&cablePose);
+            }catch(const std::exception&){continue;} // the owner handles the same error at its history row
+            const auto charge=std::max<std::uint64_t>(estimate,environmentBytes+2*valueMemory(resolved.nativeSpec));
+            if(charge>limit||outstandingBytes>limit-charge)continue;
+            const auto nativeBudget=nativeThreadsPerWorker;
+            auto calculation=std::make_shared<std::packaged_task<Evaluation()>>(
+                [resolved=std::move(resolved),env,nativeBudget,activity,pending=pendingNativeGeometry,control=captureNativeRequestControl()]()mutable{
+                    NativeRequestControlScope request(std::move(control.cancelled),control.limitMs);
+                    NativeDocumentResultScope nativeResults(std::move(pending));
+                    NativeBudgetScope budget(nativeBudget);
+                    Evaluation value;value.result.id=resolved.id;const auto started=nowMs();
+                    activity->enter();
+                    try{
+                        OpenPhase084A timing("recompute.cable_sweep");
+                        value.body=evaluateResolvedCableFeature(resolved,env);value.body.id=resolved.id;
+                        value.result.ok=true;value.result.tris=value.body.baked.triangleCount();
+                    }catch(const std::exception& error){value.result.ok=false;value.result.error=error.what();}
+                    activity->leave();value.result.ms=nowMs()-started;return value;
+                });
+            launch(i,static_cast<size_t>(charge),calculation);
+            ++schedulerDiagnostics070A.boundCableJobs;
         }
     };
     // While the owner waits for a pool job it evaluates nothing itself, so
@@ -966,6 +1076,7 @@ const std::vector<FeatureResult>& Document::recompute() {
         if(blocked){fr.ms=nowMs()-tf;lastResults.push_back(std::move(fr));drivenSketches.refresh(false);continue;}
         fr.error=!authoringDependencyErrors[index].empty()?authoringDependencyErrors[index]:parameterError.empty()?featureParameterError(f,env):parameterError;
         fr.ok=fr.error.empty();
+        if(fr.ok)startCableSweeps(index);
         // An audited feature of the owner's own runs on the pool as well, and
         // the owner keeps dispatching later ready features whenever a job
         // finishes instead of blocking all scheduling while it evaluates.
@@ -973,7 +1084,12 @@ const std::vector<FeatureResult>& Document::recompute() {
         if(fr.ok&&!cachedFeature&&featureWorkers>=2&&parameterError.empty()&&!completed[index]&&!jobs[index].valid()&&runningJobs.size()<featureWorkers&&(!runningJobs.empty()||readyWorkers.upper_bound(index)!=readyWorkers.end())){size_t bytes=0;bool retry=false;if(workerReady(index,bytes,retry))dispatch(index,bytes);}
         while(fr.ok&&!completed[index]&&jobs[index].valid()&&jobs[index].wait_for(std::chrono::milliseconds(2))!=std::future_status::ready)schedule(index,true);
         Body b;bool measuredByWorker=false;
-        try{if(fr.ok){auto cached=evaluationCache.find(f.id);if(cached!=evaluationCache.end()&&cached->second.key==cacheKey){b=*cached->second.body;fr.tris=cached->second.tris;++recomputeReused;}else if(completed[index]){b=std::move(completed[index]->body);fr=std::move(completed[index]->result);measuredByWorker=true;completed[index].reset();--outstanding;outstandingBytes-=jobBytes[index];++recomputeEvaluated;}else if(jobs[index].valid()){auto value=jobs[index].get();runningJobs.erase(index);--outstanding;outstandingBytes-=jobBytes[index];b=std::move(value.body);fr=std::move(value.result);measuredByWorker=true;++recomputeEvaluated;}else{OuterParallelScope nested(outstanding>0);NativeBudgetScope budget(ownerNativeAllowance());activity->enter();try{b=evalFeatureBody(f,env,*this,work,fr,tessOpt);}catch(...){activity->leave();throw;}activity->leave();++recomputeEvaluated;}}}
+        try{if(fr.ok){auto cached=evaluationCache.find(f.id);if(cached!=evaluationCache.end()&&cached->second.key==cacheKey){b=*cached->second.body;fr.tris=cached->second.tris;++recomputeReused;}else if(completed[index]){b=std::move(completed[index]->body);fr=std::move(completed[index]->result);measuredByWorker=true;completed[index].reset();--outstanding;outstandingBytes-=jobBytes[index];++recomputeEvaluated;}else if(jobs[index].valid()){auto value=jobs[index].get();runningJobs.erase(index);--outstanding;outstandingBytes-=jobBytes[index];b=std::move(value.body);fr=std::move(value.result);measuredByWorker=true;++recomputeEvaluated;}else{OuterParallelScope nested(outstanding>0);NativeBudgetScope budget(ownerNativeAllowance());activity->enter();try{
+            if(dirtyCables[index]&&cablePoseReady){
+                Feature resolved=f;resolved.nativeSpec=resolveCableBindings031B(f,env,*this,&cablePose);
+                b=evaluateResolvedCableFeature(resolved,env);fr.tris=b.baked.triangleCount();
+            }else b=evalFeatureBody(f,env,*this,work,fr,tessOpt,consumedDisplays.count(f.id)!=0);
+        }catch(...){activity->leave();throw;}activity->leave();++recomputeEvaluated;}}}
         catch(const std::exception& e){fr.ok=false;fr.error=e.what();}
         // A completed worker retains its actual evaluation duration; publication
         // wait time alone can be near zero even for an expensive operation.
