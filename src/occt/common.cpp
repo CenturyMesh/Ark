@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "../native_mesh_wire_088a.hpp"
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepTools.hxx>
@@ -92,7 +93,11 @@ NativeProfileScope::~NativeProfileScope() noexcept{if(!name_)return;const auto e
 std::string readFile(const fs::path& path){
     std::ifstream file(path,std::ios::binary);if(!file)throw std::runtime_error("Cannot read native geometry file");
     file.seekg(0,std::ios::end);auto length=file.tellg();if(length<0||length>256*1024*1024)throw std::runtime_error("Native geometry file exceeds 256 MiB");file.seekg(0);
-    return std::string(std::istreambuf_iterator<char>(file),{});
+    std::string bytes(static_cast<size_t>(length),'\0');
+    if((length && !file.read(bytes.data(),static_cast<std::streamsize>(length))) ||
+       file.peek()!=std::char_traits<char>::eof())
+        throw std::runtime_error("Native geometry file changed during read");
+    return bytes;
 }
 void writeFile(const fs::path& path,const std::string& bytes){
     if(!path.parent_path().empty())fs::create_directories(path.parent_path());
@@ -319,14 +324,53 @@ V edgeVisibility(const TopoDS_Shape& shape){
     for(const auto& item:shapes(shape,TopAbs_EDGE))visible.arr.push_back(V::makeBool(visibleNativeEdge(TopoDS::Edge(item),owners)));
     return visible;
 }
-V meshData(const TopoDS_Shape& s,double deflection,double angle){
-    NativeProfileScope profile("meshData");{NativeProfileScope tessellate("mesh.tessellate");BRepMesh_IncrementalMesh mesher(s,deflection,false,angle,nativeThreadBudget()>1);if(!mesher.IsDone())throw std::runtime_error("Native preview tessellation failed");}NativeProfileScope pack("mesh.pack");V pos=V::makeArr(),idx=V::makeArr(),spans=V::makeArr(),edges=V::makeArr(),edgeVisible=edgeVisibility(s);
-    for(auto& item:shapes(s,TopAbs_FACE)){auto face=TopoDS::Face(item);TopLoc_Location loc;auto tri=BRep_Tool::Triangulation(face,loc);if(tri.IsNull())throw std::runtime_error("Native face has no triangulation");size_t base=pos.arr.size()/3,start=idx.arr.size()/3;
-        for(int i=1;i<=tri->NbNodes();++i){auto p=tri->Node(i).Transformed(loc.Transformation());for(auto v:{p.X(),p.Y(),p.Z()})pos.arr.push_back(V::makeNum(std::round(v*1e8)/1e8));}
-        for(int i=1;i<=tri->NbTriangles();++i){int a,b,c;tri->Triangle(i).Get(a,b,c);if(face.Orientation()==TopAbs_REVERSED)std::swap(b,c);for(int v:{a,b,c})idx.arr.push_back(V::makeNum((double)(base+v-1)));}
-        V span=V::makeArr();span.arr.push_back(V::makeNum((double)start));span.arr.push_back(V::makeNum((double)(idx.arr.size()/3-start)));spans.arr.push_back(std::move(span));
-        if(pos.arr.size()>6000000||idx.arr.size()>6000000)throw std::runtime_error("Native preview exceeds mesh size limit");
+static V tessellateMeshChannels(const TopoDS_Shape& s,double deflection,double angle,size_t maxVertices,size_t maxTriangles,bool includeTopology,ark::native_mesh_wire::Channels* packed=nullptr){
+    NativeProfileScope profile("meshData");{NativeProfileScope tessellate("mesh.tessellate");BRepMesh_IncrementalMesh mesher(s,deflection,false,angle,nativeThreadBudget()>1);if(!mesher.IsDone())throw std::runtime_error("Native preview tessellation failed");}NativeProfileScope pack("mesh.pack");V pos=V::makeArr(),idx=V::makeArr(),spans=V::makeArr(),edges=V::makeArr();
+    const auto faces=shapes(s,TopAbs_FACE);
+    size_t vertices=0,triangles=0;
+    for(const auto& item:faces){
+        TopLoc_Location loc;
+        const auto mesh=BRep_Tool::Triangulation(TopoDS::Face(item),loc);
+        if(mesh.IsNull())throw std::runtime_error("Native face has no triangulation");
+        if(static_cast<size_t>(mesh->NbNodes())>maxVertices-vertices || static_cast<size_t>(mesh->NbTriangles())>maxTriangles-triangles)
+            throw std::runtime_error("Native preview exceeds mesh size limit");
+        vertices+=mesh->NbNodes();triangles+=mesh->NbTriangles();
     }
+    if(!vertices||!triangles||3*(vertices+triangles)<ark::native_mesh_wire::minimumScalars)packed=nullptr;
+    if(packed){packed->positions.reserve(vertices*3);packed->indices.reserve(triangles*3);}
+    else{pos.arr.reserve(vertices*3);idx.arr.reserve(triangles*3);}
+    if(includeTopology)spans.arr.reserve(faces.size());
+    size_t base=0,start=0;
+    for(const auto& item:faces){
+        const auto face=TopoDS::Face(item);TopLoc_Location loc;
+        const auto tri=BRep_Tool::Triangulation(face,loc);
+        for(int i=1;i<=tri->NbNodes();++i){
+            const auto point=tri->Node(i).Transformed(loc.Transformation());
+            for(double value:{point.X(),point.Y(),point.Z()}){
+                const double coordinate=std::round(value*1e8)/1e8;
+                if(packed)packed->positions.push_back(coordinate);
+                else pos.arr.push_back(V::makeNum(coordinate));
+            }
+        }
+        for(int i=1;i<=tri->NbTriangles();++i){
+            int a,b,c;tri->Triangle(i).Get(a,b,c);
+            if(face.Orientation()==TopAbs_REVERSED)std::swap(b,c);
+            for(int node:{a,b,c}){
+                if(node<1||node>tri->NbNodes())throw std::runtime_error("Invalid native preview triangle index");
+                const auto index=static_cast<std::uint32_t>(base+node-1);
+                if(packed)packed->indices.push_back(index);
+                else idx.arr.push_back(V::makeNum(index));
+            }
+        }
+        if(includeTopology){
+            V span=V::makeArr();span.arr.push_back(V::makeNum(static_cast<double>(start)));
+            span.arr.push_back(V::makeNum(tri->NbTriangles()));spans.arr.push_back(std::move(span));
+        }
+        base+=tri->NbNodes();start+=tri->NbTriangles();
+    }
+    V mesh=V::makeObj();mesh.set("pos",packed?V{}:std::move(pos));mesh.set("idx",packed?V{}:std::move(idx));
+    if(!includeTopology)return mesh;
+    auto edgeVisible=edgeVisibility(s);
     for(auto& item:shapes(s,TopAbs_EDGE)){V poly=V::makeArr();const auto edge=TopoDS::Edge(item);
         if(BRep_Tool::Degenerated(edge)){edges.arr.push_back(std::move(poly));continue;}
         BRepAdaptor_Curve curve(edge);const double a=curve.FirstParameter(),b=curve.LastParameter();
@@ -378,7 +422,10 @@ V meshData(const TopoDS_Shape& s,double deflection,double angle){
         }
         edges.arr.push_back(std::move(poly));
     }
-    V mesh=V::makeObj();mesh.set("pos",pos);mesh.set("idx",idx);mesh.set("face_spans",spans);mesh.set("edges",edges);mesh.set("edge_visible",edgeVisible);return mesh;
+    mesh.set("face_spans",std::move(spans));mesh.set("edges",std::move(edges));mesh.set("edge_visible",std::move(edgeVisible));return mesh;
+}
+V meshData(const TopoDS_Shape& s,double deflection,double angle){
+    return tessellateMeshChannels(s,deflection,angle,2000000,2000000,true);
 }
 DisplayTessellation displayTessellation(const TopoDS_Shape& shape){
     // A fixed 0.025 mm / 0.12 rad produced millions of triangles on metre-scale
@@ -388,7 +435,18 @@ DisplayTessellation displayTessellation(const TopoDS_Shape& shape){
     if(!std::isfinite(diagonal)||diagonal<=250)return {.025,.12};
     return {std::min(.5,std::max(.025,diagonal*1e-4)),.25};
 }
-V displayMeshData(const TopoDS_Shape& shape){const auto tessellation=displayTessellation(shape);return meshData(shape,tessellation.deflection,tessellation.angle);}
+V displayMeshData(const TopoDS_Shape& shape,ark::native_mesh_wire::Channels* packed){
+    const auto tessellation=displayTessellation(shape);
+    return tessellateMeshChannels(shape,tessellation.deflection,tessellation.angle,2000000,2000000,true,packed);
+}
+V displayMeshData(const TopoDS_Shape& shape){return displayMeshData(shape,nullptr);}
+V refinedDisplayMesh088(const std::string& encoded,unsigned level,ark::native_mesh_wire::Channels* channels){
+    if(encoded.empty() || encoded.size()>8*1024*1024 || (level!=2 && level!=4))
+        throw std::runtime_error("Invalid screen-detail request");
+    auto shape=readBrep(encoded);
+    const auto base=displayTessellation(shape);
+    return tessellateMeshChannels(shape,base.deflection/(level*level),base.angle/level,120000,160000,false,channels);
+}
 std::string brepData(const TopoDS_Shape& shape){NativeProfileScope profile("brepData");std::ostringstream stream;BRepTools::Write(shape,stream,false,false,TopTools_FormatVersion_CURRENT);return base64Encode(stream.str());}
 namespace {
 TopoDS_Shape readCheckedBrepBytes(std::string bytes){std::istringstream stream(std::move(bytes));TopoDS_Shape shape;BRep_Builder builder;{NativeProfileScope read("brep.read");BRepTools::Read(shape,stream,builder);}{NativeProfileScope validate("brep.validate");if(shape.IsNull()||!BRepCheck_Analyzer(shape).IsValid())throw std::runtime_error("Invalid native B-rep payload");}return shape;}
@@ -521,10 +579,10 @@ V completeSelectionReferences(V result){
     return completeSelectionReferencesOnShape(std::move(result),shape,identity);
 }
 namespace {
-V generatedShapeResultWithVolume(const TopoDS_Shape& shape,bool requireSolid,const std::function<V(const std::string&)>& topologyBuilder,bool vertices,const double* knownVolume){
+V generatedShapeResultWithVolume(const TopoDS_Shape& shape,bool requireSolid,const std::function<V(const std::string&)>& topologyBuilder,bool vertices,const double* knownVolume,ark::native_mesh_wire::Channels* channels=nullptr){
     NativeProfileScope profile("shapeResult");V r=V::makeObj();
     {NativeProfileScope report("shapeReport");{NativeProfileScope validate("report.validate");if(shape.IsNull()||!BRepCheck_Analyzer(shape).IsValid())throw std::runtime_error("Native result failed B-rep validation");}r.set("report",measuredShapeReport(shape,requireSolid,knownVolume));}std::string encoded=brepData(shape);const std::string identity=sha256(base64Decode(encoded));
-    if(topologyBuilder)r.set("topology",topologyBuilder(encoded));r.set("brep_base64",V::makeStr(std::move(encoded)));r.set("mesh",displayMeshData(shape));r=completeSelectionReferencesOnShape(std::move(r),shape,identity);
+    if(topologyBuilder)r.set("topology",topologyBuilder(encoded));r.set("brep_base64",V::makeStr(std::move(encoded)));r.set("mesh",displayMeshData(shape,channels));r=completeSelectionReferencesOnShape(std::move(r),shape,identity);
     if(vertices){NativeProfileScope inventory("vertexInventory.generated");NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> points;TopExp::MapShapes(shape,TopAbs_VERTEX,points);V* topology=mutableGeneratedField(r,"topology");if(!topology)throw std::runtime_error("Generated solid lost its topology registry");V rows=V::makeArr();const bool complete=points.Extent()<=16384;
         if(complete)for(int i=1;i<=points.Extent();++i){V row=V::makeObj();row.set("name",V::makeStr("vertex."+std::to_string(i-1)));row.set("point_mm",vec(BRep_Tool::Pnt(TopoDS::Vertex(points(i))).XYZ()));row.set("source_topology",V::makeStr(identity));row.set("persistent",V::makeBool(false));rows.arr.push_back(std::move(row));}
         topology->set("vertices",std::move(rows));topology->set("vertex_inventory_complete",V::makeBool(complete));topology->set("vertex_reference_scope",V::makeStr("current_exact_brep_digest"));
@@ -532,11 +590,13 @@ V generatedShapeResultWithVolume(const TopoDS_Shape& shape,bool requireSolid,con
 }
 }
 V generatedShapeResult(const TopoDS_Shape& shape,bool requireSolid,const std::function<V(const std::string&)>& topologyBuilder,bool vertices){return generatedShapeResultWithVolume(shape,requireSolid,topologyBuilder,vertices,nullptr);}
+V generatedShapeResult(const TopoDS_Shape& shape,bool requireSolid,const std::function<V(const std::string&)>& topologyBuilder,bool vertices,ark::native_mesh_wire::Channels* channels){return generatedShapeResultWithVolume(shape,requireSolid,topologyBuilder,vertices,nullptr,channels);}
 V shapeResult(const TopoDS_Shape& shape,bool requireSolid){return generatedShapeResult(shape,requireSolid,{},false);}
 V solidShapeResult(const TopoDS_Shape& shape,double measuredVolume){return generatedShapeResultWithVolume(shape,true,{},false,&measuredVolume);}
 namespace {
 #include "restore_result_031b.inl"
 }
-V restoreNativeResult(const V& resolvedRequest,const V& savedResult){return snapshot031b::restore(resolvedRequest,savedResult);}
+V restoreNativeResult(const V& resolvedRequest,const V& savedResult,ark::native_mesh_wire::Channels* channels){return snapshot031b::restore(resolvedRequest,savedResult,channels);}
+V restoreNativeResult(const V& resolvedRequest,const V& savedResult){return restoreNativeResult(resolvedRequest,savedResult,nullptr);}
 double symmetricDifference(const TopoDS_Shape& a,const TopoDS_Shape& b){return std::abs(properties(cut(a,b)))+std::abs(properties(cut(b,a)));}
 }

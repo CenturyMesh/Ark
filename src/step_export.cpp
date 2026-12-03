@@ -4,6 +4,7 @@
 #include "ark/sha256_074b.hpp"
 #include "ark/step_export.hpp"
 #include "ark/native_backend.hpp"
+#include "native_mesh_wire_088a.hpp"
 #include "ark/resource_policy_071d.hpp"
 #include "ark/document_resources_072a.hpp"
 #include "ark/iteration_history.hpp"
@@ -100,8 +101,20 @@ fs::path workerPath(){
 }
 struct Temporary{
     fs::path directory;
-    Temporary(){static std::atomic<unsigned long long> serial{0};for(int attempt=0;attempt<128;++attempt){auto stamp=std::chrono::steady_clock::now().time_since_epoch().count();auto p=fs::temp_directory_path()/("ark-native-"+std::to_string(stamp)+"-"+std::to_string(serial++));if(fs::create_directory(p)){directory=p;return;}}throw std::runtime_error("Cannot create native worker workspace");}
-    ~Temporary(){std::error_code ec;for(auto name:{"request.json","result.json","worker.log"})fs::remove(directory/name,ec);fs::remove(directory,ec);}
+    Temporary(){
+        static std::atomic<unsigned long long> serial{0};
+        for(int attempt=0;attempt<128;++attempt){
+            const auto stamp=std::chrono::steady_clock::now().time_since_epoch().count();
+            auto p=fs::temp_directory_path()/("ark-native-"+std::to_string(stamp)+"-"+std::to_string(serial++));
+            if(!fs::create_directory(p))continue;
+            // Each workspace belongs to one worker. Older workers ignore the offer.
+            std::ofstream offer(p/native_mesh_wire::negotiationFile,std::ios::binary);
+            if(!offer){std::error_code ec;fs::remove(p,ec);throw std::runtime_error("Cannot negotiate native result transport");}
+            directory=std::move(p);return;
+        }
+        throw std::runtime_error("Cannot create native worker workspace");
+    }
+    ~Temporary(){std::error_code ec;for(const char* name:{"request.json","result.json","worker.log",native_mesh_wire::negotiationFile})fs::remove(directory/name,ec);fs::remove(directory,ec);}
 };
 #ifdef _WIN32
 struct Handle{HANDLE value=nullptr;~Handle(){if(value&&value!=INVALID_HANDLE_VALUE)CloseHandle(value);}};
@@ -193,7 +206,7 @@ public:
         process.value=info.hProcess;Handle thread{info.hThread};if(!AssignProcessToJobObject(job.value,process.value)){TerminateProcess(process.value,1);WaitForSingleObject(process.value,5000);throw std::runtime_error("Cannot assign resident worker watchdog");}optOutOfPowerThrottling(process.value);if(ResumeThread(thread.value)==DWORD(-1)){TerminateJobObject(job.value,1);WaitForSingleObject(process.value,5000);throw std::runtime_error("Cannot resume resident worker");}
     }
     ~ResidentWorker(){if(job.value&&process.value){TerminateJobObject(job.value,0);WaitForSingleObject(process.value,5000);}}
-    V call(const V& request){
+    V call(const V& request,native_mesh_wire::Channels* channels){
         ++requests;
         // Truncate the diagnostic log while idle so resident operation is bounded.
         SetFilePointer(output.value,0,nullptr,FILE_BEGIN);SetEndOfFile(output.value);
@@ -201,7 +214,7 @@ public:
         std::error_code ec;fs::remove(temp.directory/"result.json",ec);ResetEvent(doneEvent.value);if(!SetEvent(requestEvent.value))throw std::runtime_error("Cannot signal resident worker");
         NativeExecutionScope078 execution;HANDLE handles[]{doneEvent.value,process.value};bool cancelled=false;DWORD wait=waitNative(2,handles,cancelled);
         if(wait!=WAIT_OBJECT_0){TerminateJobObject(job.value,1);WaitForSingleObject(process.value,5000);throw std::runtime_error(cancelled?std::string(nativeCancelText):wait==WAIT_TIMEOUT?nativeLimitText():std::string("Resident OCCT worker exited"));}
-        V result;if(!arkjson::parse(read(temp.directory/"result.json"),result)||result.t!=V::Obj)throw std::runtime_error("Invalid resident worker result");
+        V result;if(!native_mesh_wire::decode(read(temp.directory/"result.json"),result,channels))throw std::runtime_error("Invalid resident worker result");
         if(auto error=result.find("error"))throw std::runtime_error("OCCT: "+error->asStr());return result;
     }
 };
@@ -224,17 +237,17 @@ std::string stepPath(const std::string& value){auto path=fs::absolute(utf8path(v
 #include "native_result_cache.inl"
 static const auto nativeAdmissionStorage078=std::make_shared<NativeAdmission078B>();
 static std::shared_ptr<NativeAdmission078B> nativeAdmission078(){return nativeAdmissionStorage078;}
-V executeNativeRequest(const V& bounded,const fs::path& worker,const std::string& producerIdentity){
+V executeNativeRequest(const V& bounded,const fs::path& worker,const std::string& producerIdentity,native_mesh_wire::Channels* channels=nullptr){
     const auto policy=currentResourcePolicy071D();const auto admission=nativeAdmission078();
     auto lease=admission->acquire(effectiveNativeBudget(),policy.cpuThreads,policy.featureWorkers,[]{return nativeCancelled();});
     const int previousBudget=setNativeThreadBudget(lease.threads());struct RestoreBudget {int previous;~RestoreBudget(){setNativeThreadBudget(previous);}} restoreBudget{previousBudget};
 #ifdef _WIN32
     if(const auto mode=std::getenv("ARK_NATIVE_ONESHOT");!mode||std::string(mode)!="1"){
-        const auto pool=residentPool078();return pool->call(worker,producerIdentity,bounded,policy);
+        const auto pool=residentPool078();return pool->call(worker,producerIdentity,bounded,policy,channels);
     }
 #endif
     Temporary temp;{V admitted=bounded;admitted.set("native_threads",V::makeNum(lease.threads()));std::ofstream file(temp.directory/"request.json",std::ios::binary);file<<admitted.dump();if(!file)throw std::runtime_error("Cannot write native request");}
-    ++nativeStarts;++totalNativeStarts;unsigned code=execute(worker,temp);V response;bool parsed=arkjson::parse(read(temp.directory/"result.json"),response)&&response.t==V::Obj;
+    ++nativeStarts;++totalNativeStarts;unsigned code=execute(worker,temp);V response;bool parsed=native_mesh_wire::decode(read(temp.directory/"result.json"),response,channels);
     if(code||!parsed||response.find("error")){
         std::string error=parsed&&response.find("error")?response.find("error")->asStr():read(temp.directory/"worker.log");if(error.empty())error="Native worker failed (exit "+std::to_string(code)+")";if(error.size()>1200)error=error.substr(error.size()-1200);throw std::runtime_error("OCCT: "+error);
     }return response;
@@ -314,7 +327,7 @@ V stageNativeDocumentResults(Document& document,DocumentDerivedPayloads records)
     status.set("portable_request_entries",V::makeNum(requests.size()));status.set("legacy_exact_key_entries",V::makeNum(legacy));status.set("ambiguous_request_entries",V::makeNum(ambiguous.size()));
     auto context=std::make_shared<NativeDocumentResultContext>();context->entries=std::move(staged);context->requests=std::move(requests);document.pendingNativeGeometry=std::move(context);return status;
 }
-static V cachedNativeRequest(const V& request){
+static V cachedNativeRequest(const V& request,native_mesh_wire::Channels* channels=nullptr){
     NativeExecutionScope078 pending(false);
     verifiedNativeResult074={};
     if(nativeCancelled())throw std::runtime_error(nativeCancelText);
@@ -322,6 +335,8 @@ static V cachedNativeRequest(const V& request){
     V bounded=request;bounded.set("native_threads",V::makeNum(effectiveNativeBudget()));
     OpenPhase084A identityPhase("native.cache_identity");
     const auto worker=workerPath();NativeResultCache cache(bounded,worker);V hit;
+    // The private viewport read never publishes an exact result or stores a model cache entry.
+    if(channels){identityPhase.stop();return executeNativeRequest(bounded,worker,cache.producerIdentity,channels);}
     identityPhase.stop();OpenPhase084A lookupPhase("native.local_lookup");
     if(cache.lookup(hit)){if(activeNativeDocumentResults)activeNativeDocumentResults->discard(cache.key,cache.resolvedRequestIdentity);++totalNativeCacheHits;return cache.identified(std::move(hit));}
     lookupPhase.stop();
@@ -344,6 +359,15 @@ static V cachedNativeRequest(const V& request){
 }
 const VerifiedNativeResultIdentity074B& lastVerifiedNativeResultIdentity074B() noexcept {return verifiedNativeResult074;}
 V nativeWorkerRequest(const V& request){try{return cachedNativeRequest(request);}catch(...){verifiedNativeResult074={};throw;}}
+NativePayload nativeDisplayTessellation(const V& request){
+    verifiedNativeResult074={};
+    const auto* operation=request.find("operation");
+    if(!operation||operation->asStr()!="display_tessellate")throw std::runtime_error("Expected a display_tessellate request");
+    native_mesh_wire::Channels channels;
+    auto result=cachedNativeRequest(request,&channels);
+    if(channels.positions.empty())return NativePayload(std::move(result));
+    return NativePayload::fromTransport(std::move(result),std::move(channels.positions),std::move(channels.indices));
+}
 V nativeBooleanSequenceRequest(const V& request){
     verifiedNativeResult074={};
     if(!NativeResultCache::booleanSequence(request))throw std::runtime_error("Invalid resolved native boolean sequence");
@@ -370,6 +394,11 @@ bool nativeRequestExecuting(){return nativeExecutionActive078;}
 int setNativeThreadBudget(int threads){if(threads<0||threads>64)throw std::runtime_error("Native thread budget must be 0..64");int old=nativeThreadOverride;nativeThreadOverride=threads;return old;}
 V nativeModelRequest(const V& model){verifiedNativeResult074={};V request=V::makeObj();request.set("operation",V::makeStr("model"));request.set("request",model);return nativeWorkerRequest(request);}
 V nativeKernelInfo(){V request=V::makeObj();request.set("operation",V::makeStr("kernel_info"));V result=nativeWorkerRequest(request);result.set("worker_requests",V::makeNum((double)nativeRequests));result.set("worker_process_starts",V::makeNum((double)nativeStarts));result.set("total_worker_requests",V::makeNum((double)totalNativeRequests.load()));result.set("total_worker_process_starts",V::makeNum((double)totalNativeStarts.load()));result.set("native_result_cache_hits",V::makeNum((double)totalNativeCacheHits.load()));result.set("native_result_cache_misses",V::makeNum((double)totalNativeCacheMisses.load()));
+{const auto counts=native_mesh_wire::counters();V transfer=V::makeObj();
+transfer.set("binary_results",V::makeNum(static_cast<double>(counts.results)));
+transfer.set("binary_array_bytes",V::makeNum(static_cast<double>(counts.arrayBytes)));
+transfer.set("compact_results",V::makeNum(static_cast<double>(counts.compactResults)));
+result.set("native_mesh_transport",std::move(transfer));}
 {const auto memory=NativeDecodedCache070::info();result.set("native_memory_cache",memory);result.set("resource_policy",*memory.find("resource_policy"));}
 result.set("native_body_cache",nativeBodyCacheInfo074B());
 {const auto admission=nativeAdmission078()->stats();V shared=V::makeObj();shared.set("schema",V::makeStr("ark.native-admission.078b.v1"));shared.set("active_threads",V::makeNum(admission.activeThreads));shared.set("active_requests",V::makeNum(admission.activeWorkers));shared.set("peak_threads",V::makeNum(admission.peakThreads));shared.set("peak_requests",V::makeNum(admission.peakWorkers));shared.set("waiting_requests",V::makeNum(admission.waiting));shared.set("waited_requests",V::makeNum(admission.waited));shared.set("cancelled_while_queued",V::makeNum(admission.cancelled));shared.set("scope",V::makeStr("Process-wide FIFO native CPU/RAM admission across concurrent sessions; running jobs retain their admitted budgets"));result.set("native_admission",std::move(shared));}

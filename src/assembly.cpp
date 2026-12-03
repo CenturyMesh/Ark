@@ -1,4 +1,5 @@
 #include "ark/model.hpp"
+#include "ark/open_profile_084a.hpp"
 #include "ark/references.hpp"
 #include "ark/assembly_authoring.hpp"
 #include "ark/transmission.hpp"
@@ -20,6 +21,12 @@
 
 namespace ark {
 using V=arkjson::Value;
+std::optional<Mat4> builtinAssemblyReferenceFrame(const std::string& name){
+    if(name=="origin"||name=="Z"||name=="XY")return Mat4::identity();
+    if(name=="X")return Mat4::rotY(K_HALF_PI);
+    if(name=="Y")return Mat4::rotX(-K_HALF_PI);
+    return {};
+}
 bool isMechanicalMate(const std::string& type){return isTransmissionMate(type)||type=="rack_pinion"||type=="cam";}
 namespace {
 constexpr double kAngularWeight=10.0;
@@ -38,9 +45,7 @@ bool finiteFrame(const Mat4& m){
 }
 Mat4 localReference(const Document& doc,const AssemblyNode& node,
                     const std::string& name,double fraction){
-    if(name=="origin"||name=="Z"||name=="XY")return Mat4::identity();
-    if(name=="X")return Mat4::rotY(K_HALF_PI);
-    if(name=="Y")return Mat4::rotX(-K_HALF_PI);
+    if(auto builtin=builtinAssemblyReferenceFrame(name))return *builtin;
     if(!node.feature)throw std::runtime_error("Semantic reference requires a part instance");
     return resolveGeometryReference(doc,node.feature,name,fraction).frame;
 }
@@ -154,33 +159,120 @@ void residual(const PreparedMate& m,const std::unordered_map<u64,Mat4>& world,
     }
 }
 bool solveLinear(std::vector<double> a,std::vector<double> b,std::vector<double>& x,int n){
-    x.assign(n,0);
+    OpenPhase084A timing("assembly.linear_solve");
+    x.assign(n,0);std::vector<int> active;active.reserve(n);
     for(int k=0;k<n;++k){
         int pivot=k;for(int i=k+1;i<n;++i)if(std::fabs(a[i*n+k])>std::fabs(a[pivot*n+k]))pivot=i;
         if(std::fabs(a[pivot*n+k])<1e-20)return false;
         if(pivot!=k){for(int j=k;j<n;++j)std::swap(a[k*n+j],a[pivot*n+j]);std::swap(b[k],b[pivot]);}
-        const double inv=1/a[k*n+k];
-        for(int i=k+1;i<n;++i){const double f=a[i*n+k]*inv;
-            for(int j=k+1;j<n;++j)a[i*n+j]-=f*a[k*n+j];b[i]-=f*b[k];}
+        const double inv=1/a[k*n+k];active.clear();
+        for(int j=k+1;j<n;++j)if(a[k*n+j]!=0.)active.push_back(j);
+        for(int i=k+1;i<n;++i){
+            const double factor=a[i*n+k]*inv;if(factor==0.)continue;
+            for(int j:active)a[i*n+j]-=factor*a[k*n+j];
+            b[i]-=factor*b[k];
+        }
     }
-    for(int i=n-1;i>=0;--i){double v=b[i];for(int j=i+1;j<n;++j)v-=a[i*n+j]*x[j];x[i]=v/a[i*n+i];}
+    for(int i=n-1;i>=0;--i){double value=b[i];for(int j=i+1;j<n;++j)value-=a[i*n+j]*x[j];x[i]=value/a[i*n+i];}
     return true;
 }
+
+void normalEquations(const std::vector<double>& j,const std::vector<double>& r,int columns,
+                     std::vector<double>& h,std::vector<double>& gradient){
+    OpenPhase084A timing("assembly.normal_equations");
+    std::vector<int> active;active.reserve(columns);
+    for(size_t row=0;row<r.size();++row){
+        active.clear();const auto* coefficients=j.data()+row*columns;
+        for(int c=0;c<columns;++c){
+            const double v=coefficients[c];if(v==0.)continue;
+            gradient[c]+=v*r[row];
+            auto* lower=h.data()+size_t(c)*columns;
+            for(int q:active)lower[q]+=v*coefficients[q];
+            lower[c]+=v*v;active.push_back(c);
+        }
+    }
+    for(int c=0;c<columns;++c)for(int q=0;q<c;++q)h[size_t(q)*columns+c]=h[size_t(c)*columns+q];
+}
+
+// Geometric Jacobians often leave independent Cartesian axes or entire rigid
+// carriers uncoupled. Damping changes only the diagonal. Each exact nonzero
+// block therefore has the same pivots, row order and solution as the full system.
+class DampedMateSystem {
+    const std::vector<double>& h_;
+    const std::vector<double>& g_;
+    int n_;
+    std::vector<std::vector<int>> blocks_;
+public:
+    DampedMateSystem(const std::vector<double>& h,const std::vector<double>& g)
+        :h_(h),g_(g),n_(static_cast<int>(g.size())){
+        std::vector<int> parent(n_);
+        for(int i=0;i<n_;++i)parent[i]=i;
+        auto root=[&](int i){while(i!=parent[i]){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+        for(int c=0;c<n_;++c)for(int q=0;q<c;++q)if(h_[size_t(c)*n_+q]!=0.){
+            const int a=root(c),b=root(q);
+            if(a!=b)parent[b]=a;
+        }
+        std::vector<int> group(n_,-1);
+        for(int c=0;c<n_;++c){
+            const int r=root(c);int& at=group[r];
+            if(at<0){at=static_cast<int>(blocks_.size());blocks_.emplace_back();}
+            blocks_[at].push_back(c);
+        }
+    }
+
+    bool solve(double damping,std::vector<double>& step) const{
+        step.assign(n_,0.);
+        for(const auto& block:blocks_){
+            const int size=static_cast<int>(block.size());
+            if(size==1){
+                const int c=block.front();const double d=h_[size_t(c)*n_+c];
+                const double regularized=d+damping*(1+d);
+                if(std::fabs(regularized)<1e-20)return false;
+                step[c]=-g_[c]/regularized;continue;
+            }
+            std::vector<double> matrix(size_t(size)*size),rhs(size),values;
+            for(int i=0;i<size;++i){
+                const int c=block[i];const auto* row=h_.data()+size_t(c)*n_;
+                for(int q=0;q<size;++q)matrix[size_t(i)*size+q]=row[block[q]];
+                matrix[size_t(i)*size+i]+=damping*(1+row[c]);rhs[i]=-g_[c];
+            }
+            if(!solveLinear(std::move(matrix),std::move(rhs),values,size))return false;
+            for(int i=0;i<size;++i)step[block[i]]=values[i];
+        }
+        return true;
+    }
+};
+
 int matrixRank(const std::vector<double>& j,int rows,int cols,double scaleThreshold=-1){
+    OpenPhase084A timing("assembly.rank");
     if(!rows||!cols)return 0;
-    std::vector<double> q=j;double largest=0;
-    for(int c=0;c<cols;++c){double norm=0;for(int r=0;r<rows;++r)norm+=q[r*cols+c]*q[r*cols+c];largest=std::max(largest,std::sqrt(norm));}
-    const double threshold=scaleThreshold>=0?scaleThreshold:std::max(1e-9,largest*1e-6);int rank=0;
+    // Pivoted Gram-Schmidt consumes columns. Keep them contiguous and retain
+    // the exact norm of a column when the last projection left it untouched.
+    std::vector<double> q(j.size()),norms(cols,0.);
+    std::vector<int> order(cols),active;active.reserve(rows);
+    double largest=0.;
+    for(int c=0;c<cols;++c){
+        order[c]=c;
+        for(int r=0;r<rows;++r){const double v=j[size_t(r)*cols+c];q[size_t(c)*rows+r]=v;norms[c]+=v*v;}
+        largest=std::max(largest,std::sqrt(norms[c]));
+    }
+    const double threshold=scaleThreshold>=0?scaleThreshold:std::max(1e-9,largest*1e-6);
+    int rank=0;
     for(int step=0;step<std::min(rows,cols);++step){
-        int pivot=-1;double best=0;
-        for(int c=step;c<cols;++c){double v=0;for(int r=0;r<rows;++r)v+=q[r*cols+c]*q[r*cols+c];
-            if(v>best){best=v;pivot=c;}}
+        int pivot=-1;double best=0.;
+        for(int c=step;c<cols;++c)if(norms[order[c]]>best){best=norms[order[c]];pivot=c;}
         if(pivot<0||std::sqrt(best)<threshold)break;
-        for(int r=0;r<rows;++r)std::swap(q[r*cols+step],q[r*cols+pivot]);
-        const double scale=1/std::sqrt(best);
-        for(int r=0;r<rows;++r)q[r*cols+step]*=scale;
-        for(int c=step+1;c<cols;++c){double dot=0;for(int r=0;r<rows;++r)dot+=q[r*cols+step]*q[r*cols+c];
-            for(int r=0;r<rows;++r)q[r*cols+c]-=dot*q[r*cols+step];}
+        std::swap(order[step],order[pivot]);double* basis=q.data()+size_t(order[step])*rows;
+        const double scale=1/std::sqrt(best);active.clear();
+        for(int r=0;r<rows;++r){basis[r]*=scale;if(basis[r]!=0.)active.push_back(r);}
+        for(int c=step+1;c<cols;++c){
+            const int column=order[c];double* values=q.data()+size_t(column)*rows;
+            double dot=0.;for(int r:active)dot+=basis[r]*values[r];
+            if(dot==0.)continue;
+            for(int r:active)values[r]-=dot*basis[r];
+            double norm=0.;for(int r=0;r<rows;++r)norm+=values[r]*values[r];
+            norms[column]=norm;
+        }
         ++rank;
     }
     return rank;
@@ -577,7 +669,7 @@ bool buildAssemblyManipulation(const Document& document,AssemblyManipulationProg
             if(node.pattern.active){program.patternLocalFrames[id]=local;program.patternRecipes[id]=assemblyPatternToJson(node.pattern);}
             authored[id]=frame;if(node.feature){program.parentFrames[id]=parent;program.authoredWorld[id]=frame;}return frame;
         };
-        for(const auto& node:document.assembly)authoredFrame(node.id);
+        for(const auto& node:document.assembly){const Mat4 frame=authoredFrame(node.id);if(!node.feature)program.groupWorld.emplace(node.id,frame);}
         std::function<u64(u64)> cluster=[&](u64 id){u64& parent=program.rigidCluster.at(id);return parent==id?id:parent=cluster(parent);};
         for(const auto& mate:document.mates){AssemblyMotionRelation constraint;
             if(isMechanicalMate(mate.type))constraint=prepareMotionRelation(document,mate,*nodes.at(mate.a),*nodes.at(mate.b),world.at(mate.a),world.at(mate.b));
@@ -757,6 +849,7 @@ struct ManipulationCheckpoints064 {
 };
 bool constrainedManipulation(const AssemblyManipulationProgram& program,const AssemblyManipulationJoint& joint,
         double delta,std::unordered_map<u64,Mat4>& world,AssemblyManipulationPreview& preview,std::string& error,ManipulationCheckpoints064* cache){
+    OpenPhase084A timing("assembly.continuation");
     auto fail=[&](const std::string& message){error=message;return false;};
     const auto selected=std::find_if(program.constraints.begin(),program.constraints.end(),[&](const AssemblyMotionRelation& c){return c.mate.id==joint.mate;});
     AssemblyMotionRelation driven=*selected;
@@ -794,49 +887,108 @@ bool constrainedManipulation(const AssemblyManipulationProgram& program,const As
     const int completed=checkpoints?std::min(steps-1,(int)checkpoints->size()):0;
     if(completed)world=(*checkpoints)[(size_t)completed-1];
     using V=arkjson::Value;preview.couplings=V::makeArr();
+    // A residual reads endpoints only. Draw-only occurrences share their rigid
+    // carrier but need a world transform only for the accepted candidate.
+    struct ConstraintRow {const AssemblyMotionRelation* coupling;PreparedMate geometric;};
+    std::vector<ConstraintRow> constraintRows;
+    const auto drivenFrame=preparedConstraint(driven);
+    size_t residualRows=1;
+    std::unordered_map<u64,Mat4> endpoints;
+    std::vector<ResidualEndpoints> blocks;
+    auto mover=[&](u64 id){
+        const auto cluster=clusterIndex.find(program.rigidCluster.at(id));
+        return cluster==clusterIndex.end()?-1:static_cast<int>(cluster->second);
+    };
+    for(const auto& constraint:program.constraints){
+        const u64 a=constraint.mate.a,b=constraint.mate.b;
+        endpoints.emplace(a,world.at(a));endpoints.emplace(b,world.at(b));
+        if(isMechanicalMate(constraint.mate.type)){
+            if(std::binary_search(joint.movingNodes.begin(),joint.movingNodes.end(),a)||
+               std::binary_search(joint.movingNodes.begin(),joint.movingNodes.end(),b)){
+                blocks.push_back({mover(a),mover(b),1});constraintRows.push_back({&constraint,{}});++residualRows;
+            }
+        }else{
+            constraintRows.push_back({nullptr,preparedConstraint(constraint)});
+            std::vector<double> sample;residual(constraintRows.back().geometric,world,sample);residualRows+=sample.size();
+            blocks.push_back({mover(a),mover(b),static_cast<int>(sample.size())});
+        }
+    }
+    blocks.push_back({mover(driven.mate.a),mover(driven.mate.b),1});
+    const auto stencil=differenceStencil(static_cast<int>(clusters.size()),blocks);
+    std::vector<int> columnIndices(columns);
+    for(int c=0;c<columns;++c)columnIndices[c]=c;
+    std::vector<std::vector<u64>> probeClusters(clusters.size());
+    for(size_t k=0;k<clusters.size();++k)for(u64 id:clusters[k])
+        if(endpoints.count(id))probeClusters[k].push_back(id);
+    const bool parallelDifferences=clusters.size()>=6 && program.constraints.size()>=12;
     for(int stepIndex=completed+1;stepIndex<=steps;++stepIndex){
         const auto previous=world;const double distance=std::min(std::fabs(delta),stepIndex*2./scale);
         const double target=start+joint.coordinateSign*std::copysign(distance,delta);
-        auto posed=[&](const std::vector<double>& x){auto candidate=previous;
-            for(size_t k=0;k<clusters.size();++k){const Vec3 o=origin(previous.at(clusters[k][0]));
-                const Vec3 t{x[6*k],x[6*k+1],x[6*k+2]},r{x[6*k+3],x[6*k+4],x[6*k+5]};const double angle=r.len();
-                const Mat4 change=Mat4::translation(o+t)*(angle>1e-14?Mat4::axisAngle(r/angle,angle):Mat4::identity())*Mat4::translation(-o);
-                for(u64 node:clusters[k])candidate[node]=change*previous.at(node);}
-            return candidate;};
-        auto evaluate=[&](const std::vector<double>& x){const auto candidate=posed(x);std::vector<double> r;
-            for(const auto& constraint:program.constraints){
-                if(isMechanicalMate(constraint.mate.type)){
-                    if(std::binary_search(joint.movingNodes.begin(),joint.movingNodes.end(),constraint.mate.a)||std::binary_search(joint.movingNodes.begin(),joint.movingNodes.end(),constraint.mate.b))
-                        r.push_back(couplingIncrementResidual(constraint,program,previous,candidate)*(constraint.translational?1:kAngularWeight));
-                }else residual(preparedConstraint(constraint),candidate,r);
+        auto placeOne=[&](const std::vector<double>& x,size_t k,const std::vector<u64>& destinations,
+                          std::unordered_map<u64,Mat4>& candidate){
+            if(destinations.empty())return;
+            const Vec3 o=origin(previous.at(clusters[k][0]));
+            const Vec3 t{x[6*k],x[6*k+1],x[6*k+2]},r{x[6*k+3],x[6*k+4],x[6*k+5]};const double angle=r.len();
+            const Mat4 change=Mat4::translation(o+t)*(angle>1e-14?Mat4::axisAngle(r/angle,angle):Mat4::identity())*Mat4::translation(-o);
+            for(u64 node:destinations)candidate.at(node)=change*previous.at(node);
+        };
+        auto place=[&](const std::vector<double>& x,const std::vector<std::vector<u64>>& destinations,
+                       std::unordered_map<u64,Mat4>& candidate){
+            for(size_t k=0;k<clusters.size();++k)placeOne(x,k,destinations[k],candidate);
+        };
+        for(auto& [id,pose]:endpoints)pose=previous.at(id);
+        auto residuals=[&](const std::unordered_map<u64,Mat4>& candidate){
+            std::vector<double> r;r.reserve(residualRows);
+            for(const auto& row:constraintRows){
+                if(row.coupling)r.push_back(couplingIncrementResidual(*row.coupling,program,previous,candidate)*(row.coupling->translational?1:kAngularWeight));
+                else residual(row.geometric,candidate,r);
             }
-            double difference=jointCoordinate(preparedConstraint(driven),candidate)-target;
+            double difference=jointCoordinate(drivenFrame,candidate)-target;
             if(joint.mode=="rotate")difference=deg2rad(std::remainder(difference,360.))*kAngularWeight;
-            r.push_back(difference);return r;};
-        auto jacobian=[&](const std::vector<double>& x,int rows){std::vector<double> j((size_t)rows*columns);
-            for(int c=0;c<columns;++c){const double h=c%6<3?1e-4:1e-6;auto plus=x,minus=x;plus[c]+=h;minus[c]-=h;
-                const auto a=evaluate(plus),b=evaluate(minus);for(int row=0;row<rows;++row)j[(size_t)row*columns+c]=(a[row]-b[row])/(2*h);}return j;};
-        std::vector<double> x(columns);double damping=1e-6;
-        if(baselineRank<0){const auto r=evaluate(x);baselineRank=matrixRank(jacobian(x,(int)r.size()),(int)r.size(),columns);if(cache)cache->rank=baselineRank;}
+            r.push_back(difference);return r;
+        };
+        auto evaluate=[&](const std::vector<double>& x){place(x,probeClusters,endpoints);return residuals(endpoints);};
+        std::vector<double> x(columns),currentJacobian;double damping=1e-6;
+        bool current=false;
+        auto jacobian=[&](int rows)->const std::vector<double>&{
+            if(!current){
+                place(x,probeClusters,endpoints);
+                // Numeric probes start at the same evaluated x. Change only the
+                // endpoints owned by this color, then restore them for its neighbors.
+                auto makePair=[&]{
+                    return [&,candidate=endpoints](const auto& plus,const auto& minus,const auto& color) mutable {
+                        for(int k:color)placeOne(plus,k,probeClusters[k],candidate);
+                        auto rp=residuals(candidate);
+                        for(int k:color)placeOne(minus,k,probeClusters[k],candidate);
+                        auto rm=residuals(candidate);
+                        for(int k:color)for(u64 id:probeClusters[k])candidate.at(id)=endpoints.at(id);
+                        return std::pair{std::move(rp),std::move(rm)};
+                    };
+                };
+                currentJacobian=coloredJacobian(x,columnIndices,rows,stencil,parallelDifferences,makePair);
+                current=true;
+            }
+            return currentJacobian;
+        };
+        if(baselineRank<0){const auto r=evaluate(x);baselineRank=matrixRank(jacobian((int)r.size()),(int)r.size(),columns);if(cache)cache->rank=baselineRank;}
         for(int iteration=0;iteration<80;++iteration){const auto r=evaluate(x);const double cost=squared(r);
             if(!std::isfinite(cost))return fail("MANIPULATION_NONFINITE_POSE: nonfinite constrained residual");
             if(cost<1e-28)break;
-            const int rows=(int)r.size();const auto j=jacobian(x,rows);
+            const int rows=(int)r.size();const auto& j=jacobian(rows);
             std::vector<double> h((size_t)columns*columns),g(columns);
-            for(int row=0;row<rows;++row)for(int c=0;c<columns;++c){const double v=j[(size_t)row*columns+c];g[c]+=v*r[row];for(int q=0;q<=c;++q)h[(size_t)c*columns+q]+=v*j[(size_t)row*columns+q];}
-            for(int c=0;c<columns;++c)for(int q=0;q<c;++q)h[(size_t)q*columns+c]=h[(size_t)c*columns+q];
-            bool improved=false;
-            for(int trial=0;trial<10;++trial){auto regularized=h;for(int c=0;c<columns;++c)regularized[(size_t)c*columns+c]+=damping*(1+h[(size_t)c*columns+c]);
-                auto rhs=g;for(double& v:rhs)v=-v;std::vector<double> change;if(!solveLinear(regularized,rhs,change,columns))return fail("MANIPULATION_CONSTRAINT_VIOLATION: constrained linear solve failed");
+            normalEquations(j,r,columns,h,g);
+            const DampedMateSystem system(h,g);bool improved=false;
+            for(int trial=0;trial<10;++trial){
+                std::vector<double> change;if(!system.solve(damping,change))return fail("MANIPULATION_CONSTRAINT_VIOLATION: constrained linear solve failed");
                 auto next=x;for(int c=0;c<columns;++c)next[c]+=change[c];const double nextCost=squared(evaluate(next));
-                if(std::isfinite(nextCost)&&nextCost<cost){x=std::move(next);damping=std::max(1e-14,damping*.2);improved=true;break;}damping=std::min(1e12,damping*10);}
+                if(std::isfinite(nextCost)&&nextCost<cost){x=std::move(next);current=false;damping=std::max(1e-14,damping*.2);improved=true;break;}damping=std::min(1e12,damping*10);}
             if(!improved)break;
         }
         const auto r=evaluate(x);
         if(squared(r)>1e-16)return fail("MANIPULATION_CONSTRAINT_VIOLATION: no continuous solution for requested joint coordinate");
-        if(matrixRank(jacobian(x,(int)r.size()),(int)r.size(),columns)<baselineRank)return fail("MANIPULATION_SINGULAR_POSE: continuation reached a singular constraint branch");
+        if(matrixRank(jacobian((int)r.size()),(int)r.size(),columns)<baselineRank)return fail("MANIPULATION_SINGULAR_POSE: continuation reached a singular constraint branch");
         for(size_t k=0;k<clusters.size();++k){const Vec3 rotation{x[6*k+3],x[6*k+4],x[6*k+5]};if(rotation.len()>deg2rad(15))return fail("MANIPULATION_BRANCH_DISCONTINUITY: passive carrier jumped more than 15 degrees in one continuation step");}
-        world=posed(x);
+        world=previous;place(x,clusters,world);
         for(const auto& constraint:program.constraints)if(!isMechanicalMate(constraint.mate.type)){
             const auto measured=measuredResidual(preparedConstraint(constraint),world);
             if(!satisfiedLimit(measured))return fail("MANIPULATION_LIMIT_VIOLATION: continuation exceeds mate #"+std::to_string(constraint.mate.id)+" limits");
@@ -861,7 +1013,7 @@ bool constrainedManipulation(const AssemblyManipulationProgram& program,const As
 
 static bool previewAssemblyManipulation064(const AssemblyManipulationProgram& program,u64 driver,u64 mate,
                                 const std::string& mode,double delta,
-                                AssemblyManipulationPreview& preview,std::string& error,ManipulationCheckpoints064* cache){
+                                AssemblyManipulationPreview& preview,std::string& error,ManipulationCheckpoints064* cache,bool fullReport=true){
     preview={};error.clear();
     auto fail=[&](const std::string& message){error=message;preview={};return false;};
     if(!std::isfinite(delta)||std::fabs(delta)>1e6)return fail("MANIPULATION_INVALID_DELTA: finite displacement within +/-1e6 degrees or millimetres required");
@@ -899,15 +1051,16 @@ static bool previewAssemblyManipulation064(const AssemblyManipulationProgram& pr
             if(!finiteFrame(placement.world))return fail("MANIPULATION_NONFINITE_POSE: preview is not a finite rigid transform");
             if(!placement.copy)world[placement.node]=placement.world;}
         if(program.followers.pose){program.followers.pose(world);for(auto& placement:preview.placements)if(!placement.copy&&program.followers.nodes.count(placement.node))placement.world=world.at(placement.node);}
-        for(u64 id:program.fixedNodes){const auto baseline=std::find_if(program.baseline.begin(),program.baseline.end(),[&](const AssemblyPlacement& row){return row.node==id&&!row.copy;});
-            for(int i=0;i<16;++i)if(world.at(id).m[i]!=baseline->world.m[i])return fail("MANIPULATION_FIXED_CONFLICT: drive would move a grounded instance");}
+        for(u64 id:program.fixedNodes){const auto& baseline=baselineWorld.at(id);
+            for(int i=0;i<16;++i)if(world.at(id).m[i]!=baseline.m[i])return fail("MANIPULATION_FIXED_CONFLICT: drive would move a grounded instance");}
         for(const auto& constraint:program.constraints){
             if(isMechanicalMate(constraint.mate.type))continue; // common rigid carriers preserve their relative pose
             const auto prepared=preparedConstraint(constraint);
-            const auto r=measuredResidual(prepared,world);const auto s=state(prepared,world);
+            const auto r=measuredResidual(prepared,world);
+            if(fullReport){const auto s=state(prepared,world);
             preview.diagnostics.maxPositionMm=std::max(preview.diagnostics.maxPositionMm,r.positionMm);
             preview.diagnostics.maxAngleDeg=std::max(preview.diagnostics.maxAngleDeg,r.angleDeg);
-            preview.diagnostics.mates.push_back(r);preview.diagnostics.frames.push_back({r.id,s.pa,s.za,s.pb,s.zb});
+            preview.diagnostics.mates.push_back(r);preview.diagnostics.frames.push_back({r.id,s.pa,s.za,s.pb,s.zb});}
             if(!satisfiedResidual(r))return fail("MANIPULATION_CONSTRAINT_VIOLATION: drive violates mate #"+std::to_string(r.id));
         }
         // Occurrence-linked layouts can change when their source itself moves.
@@ -936,12 +1089,14 @@ static bool previewAssemblyManipulation064(const AssemblyManipulationProgram& pr
                 const Mat4 frame=local*program.patternLocalFrames.at(placement.node).inverted();
                 V recipe=program.patternRecipes.at(placement.node),matrix=V::makeArr();for(double value:frame.m)matrix.arr.push_back(V::makeNum(value));recipe.set("carry_frame",matrix);
                 AssemblyPattern checked;readAssemblyPattern(checked,recipe);
+                if(!fullReport)continue;
                 V command=V::makeObj();command.set("op",V::makeStr("assembly.edit"));command.set("id",V::makeNum((double)placement.node));command.set("pattern",assemblyPatternToJson(checked));preview.commands.arr.push_back(std::move(command));continue;
             }
             const double cy=std::hypot(local.m[0],local.m[1]),ry=std::atan2(-local.m[2],cy);
             const double rx=cy>1e-10?std::atan2(local.m[6],local.m[10]):0;
             const double rz=cy>1e-10?std::atan2(local.m[1],local.m[0]):std::atan2(-local.m[4],local.m[5]);
             if(std::fabs(local.m[12])>1e6||std::fabs(local.m[13])>1e6||std::fabs(local.m[14])>1e6)return fail("MANIPULATION_POSE_RANGE: parent-local translation exceeds 1e6 mm");
+            if(!fullReport)continue;
             V command=V::makeObj(),p=V::makeObj();command.set("op",V::makeStr("assembly.edit"));command.set("id",V::makeNum((double)placement.node));
             p.set("tx",V::makeNum(local.m[12]));p.set("ty",V::makeNum(local.m[13]));p.set("tz",V::makeNum(local.m[14]));
             p.set("rx",V::makeNum(rad2deg(rx)));p.set("ry",V::makeNum(rad2deg(ry)));p.set("rz",V::makeNum(rad2deg(rz)));
@@ -964,6 +1119,10 @@ struct AssemblyManipulationPath::Impl {
 AssemblyManipulationPath::AssemblyManipulationPath(const AssemblyManipulationProgram& p,u64 driver,u64 mate,std::string mode):impl_(std::make_shared<Impl>(p,driver,mate,std::move(mode))){}
 bool AssemblyManipulationPath::preview(double delta,AssemblyManipulationPreview& preview,std::string& error){
     return previewAssemblyManipulation064(impl_->program,impl_->driver,impl_->mate,impl_->mode,delta,preview,error,&impl_->cache);
+}
+
+bool AssemblyManipulationPath::previewPose(double delta,AssemblyManipulationPreview& preview,std::string& error){
+    return previewAssemblyManipulation064(impl_->program,impl_->driver,impl_->mate,impl_->mode,delta,preview,error,&impl_->cache,false);
 }
 
 bool probeAssemblyMate(Document& document,const AssemblyMate& candidate,AssemblyDiagnostics& diagnostics,

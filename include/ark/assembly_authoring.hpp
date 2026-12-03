@@ -1,7 +1,10 @@
 #pragma once
 #include "ark/model.hpp"
 #include <unordered_set>
+#include <optional>
 namespace ark {
+// These datum frames need no evaluated B-rep at the current history frontier.
+std::optional<Mat4> builtinAssemblyReferenceFrame(const std::string& name);
 struct AssemblyExternalIo {u64 openAttempts=0,filesRead=0,bytesRead=0;};
 // Process-local cumulative observations of actual external pin file reads.
 AssemblyExternalIo assemblyExternalIo();

@@ -138,8 +138,7 @@ ThreadPool::~ThreadPool() {
     for (auto& t : workers_) if (t.joinable()) t.join();
 }
 void ThreadPool::submit(std::function<void()> fn) {
-    ++pending_;
-    { std::lock_guard<std::mutex> lk(mu_); queue_.push_back(std::move(fn)); }
+    { std::lock_guard<std::mutex> lk(mu_); queue_.push_back(std::move(fn)); ++pending_; }
     cv_work_.notify_one();
 }
 void ThreadPool::waitAll() {
@@ -147,21 +146,40 @@ void ThreadPool::waitAll() {
     cv_idle_.wait(lk, [&]{ return pending_ == 0; });
 }
 void parallel_for(i64 begin, i64 end, const std::function<void(i64,i64)>& body) {
+    parallel_for(begin, end, 64, body);
+}
+
+void parallel_for(i64 begin, i64 end, i64 grain, const std::function<void(i64,i64)>& body) {
     if (begin >= end) return;
-    if(inCoreWorker||outerParallelRegion||end-begin<64){body(begin,end);return;}
-    i64 total = end - begin;
-    auto& tp = ThreadPool::get();
-    const i64 chunks=std::min<i64>((total+63)/64,(i64)tp.workers()*4);
-    const i64 chunk=(total+chunks-1)/chunks;
-    std::atomic<i64> remaining((i64)((total + chunk - 1)/chunk));std::mutex mutex;std::condition_variable done;std::exception_ptr failure;
-    for (i64 s = begin; s < end; s += chunk) {
-        i64 e = tmin(s + chunk, end);
-        tp.submit([s,e,&body,&remaining,&mutex,&done,&failure]() {
-            try{body(s,e);}catch(...){std::lock_guard<std::mutex> guard(mutex);if(!failure)failure=std::current_exception();}
-            {std::lock_guard<std::mutex> guard(mutex);--remaining;done.notify_one();}
-        });
-    }
-    std::unique_lock<std::mutex> lock(mutex);done.wait(lock,[&]{return remaining.load()==0;});if(failure)std::rethrow_exception(failure);
+    if (grain < 1) throw std::invalid_argument("Parallel range grain must be positive");
+    const i64 total = end - begin;
+    if (inCoreWorker || outerParallelRegion || total <= grain) { body(begin,end); return; }
+    auto& pool = ThreadPool::get();
+    if (pool.workers() == 1) { body(begin,end); return; }
+    const i64 chunks = std::min<i64>(1 + (total - 1) / grain, static_cast<i64>(pool.workers()) * 4);
+    const i64 chunk = 1 + (total - 1) / chunks;
+    size_t submitted = 0, finished = 0;
+    std::mutex mutex;
+    std::condition_variable done;
+    std::exception_ptr failure, submissionFailure;
+    try {
+        for (i64 first = begin; first < end; first += chunk) {
+            const i64 last = std::min(end, first + chunk);
+            pool.submit([&, first, last] {
+                std::exception_ptr error;
+                try { body(first, last); } catch (...) { error = std::current_exception(); }
+                std::lock_guard<std::mutex> guard(mutex);
+                if (error && !failure) failure = error;
+                ++finished;
+                done.notify_one();
+            });
+            ++submitted;
+        }
+    } catch (...) { submissionFailure = std::current_exception(); }
+    std::unique_lock<std::mutex> lock(mutex);
+    done.wait(lock, [&]{ return finished == submitted; });
+    if (submissionFailure) std::rethrow_exception(submissionFailure);
+    if (failure) std::rethrow_exception(failure);
 }
 
 } // namespace ark

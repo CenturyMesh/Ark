@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "../native_mesh_wire_088a.hpp"
 #include "ark/occt_source.hpp"
 #include "ark/occt_modeling.hpp"
 #include "ark/occt_sheet.hpp"
@@ -97,16 +98,19 @@ int runWorker(const fs::path& requestPath,const fs::path& resultPath){
         if(const auto* threads=request.find("native_threads")){if(threads->t!=V::Num||threads->num!=std::floor(threads->num)||threads->num<1||threads->num>64)throw std::runtime_error("Invalid native request thread budget");configureNativeThreadBudget((int)threads->num);}
         auto field=[&](const char* name)->const V&{auto p=request.find(name);if(!p)throw std::runtime_error(std::string("Missing native field: ")+name);return *p;};
         auto text=[&](const char* name){auto& p=field(name);if(p.t!=V::Str||p.str.empty())throw std::runtime_error(std::string("Invalid native string: ")+name);return p.str;};
+        const bool negotiated = fs::is_regular_file(requestPath.parent_path()/ark::native_mesh_wire::negotiationFile);
+        ark::native_mesh_wire::Channels displayChannels;
+        auto* packed=negotiated?&displayChannels:nullptr;
         auto op=text("operation");V result;bool completedByProducer=false;std::string modelOperation;if(const auto* model=request.find("request"))if(const auto* selected=model->find("op");selected&&selected->t==V::Str)modelOperation=selected->str;profile.operation(op,modelOperation);
         {NativeProfileScope dispatch("dispatch");
         if(op=="import_tube")result=importSourceTubeNative(text("source_path"),text("cache_directory"));
         else if(op=="export_tube")result=exportSourceTubeNative(field("package"),text("path"));
         else if(op=="export_notch")result=exportNotchNative(field("plan"),text("path"));
-        else if(op=="restore_native_result"){result=restoreNativeResult(field("resolved_request"),field("saved_result"));completedByProducer=true;}
+        else if(op=="restore_native_result"){result=restoreNativeResult(field("resolved_request"),field("saved_result"),packed);completedByProducer=true;}
         else if(op=="model"){result=modelSurfaceNative(field("request"));completedByProducer=true;}
         else if(op=="model_boolean_sequence"){result=booleanSequenceNative(field("request"));completedByProducer=true;}
         else if(op=="model_sheet")result=modelSheetNative(field("request"));
-        else if(op=="model_solid"){const auto& model=field("request");result=model.find("op")&&model.find("op")->asStr()=="imported_cad"?modelImportedCadNative(model):modelSolidNative(model);completedByProducer=modelOperation!="tube_end_fit";}
+        else if(op=="model_solid"){const auto& model=field("request");result=model.find("op")&&model.find("op")->asStr()=="imported_cad"?modelImportedCadNative(model):modelSolidWorkerResult(model,packed);completedByProducer=modelOperation!="tube_end_fit";}
         else if(op=="profile_regions")result=inspectProfileRegionsNative073(field("profile"));
         else if(op=="inspect_imported_cad")result=inspectImportedCadNative(request);
         else if(op=="inspect_cad")result=inspectCadNative(request);
@@ -138,6 +142,11 @@ int runWorker(const fs::path& requestPath,const fs::path& resultPath){
                 }record.set("surface_counts",counts);if(details)record.set("face_inventory",faces);bodies.arr.push_back(record);
             }result.set("bodies",bodies);if(sha256(readFile(path))!=digest)throw std::runtime_error("STEP changed during inspection");
         }
+        else if(op=="display_tessellate"){
+            const auto& requested=field("level");
+            if(requested.t!=V::Num || (requested.num!=2 && requested.num!=4))throw std::runtime_error("Invalid display refinement level");
+            result=V::makeObj();result.set("mesh",refinedDisplayMesh088(text("brep_base64"),static_cast<unsigned>(requested.num),packed));
+        }
         else if(op=="kernel_info"){result=V::makeObj();result.set("kernel",V::makeStr("OCCT"));result.set("version",V::makeStr(kernelVersion()));result.set("language",V::makeStr("C++"));result.set("python_required",V::makeBool(false));result.set("native_threads",V::makeNum(nativeThreadBudget()));result.set("parallel_tessellation",V::makeBool(nativeThreadBudget()>1));result.set("exact_geometry_backend",V::makeStr("CPU OCCT"));}
         else if(op=="export_iges"){
             auto shape=readBrep(text("brep_base64"));auto path=fs::u8path(text("path")),pending=path;pending+=".pending.igs";
@@ -167,7 +176,12 @@ int runWorker(const fs::path& requestPath,const fs::path& resultPath){
         }else throw std::runtime_error("Unknown native worker operation");}
         if(!completedByProducer){NativeProfileScope complete("worker.complete_selection");result=completeSelectionReferences(std::move(result));}
         if(const char* cache=std::getenv("ARK_NATIVE_RESULT_CACHE");!cache||std::string(cache)!="0"){NativeProfileScope provenance("worker.producer_local");result.set("native_cache_producer_local",V::makeBool(nativeCacheProducerLocal()));}
-        std::string response;{NativeProfileScope encode("response.serialize");response=result.dump();}{NativeProfileScope write("response.write");writeFile(resultPath,response);}profile.succeeded();return 0;
+        std::string response;
+        {
+            NativeProfileScope encode("response.serialize");
+            const bool direct = !displayChannels.positions.empty();
+            if (!negotiated || !ark::native_mesh_wire::encode(result,response,direct?&displayChannels:nullptr)) response=result.dump();
+        }{NativeProfileScope write("response.write");writeFile(resultPath,response);}profile.succeeded();return 0;
     }catch(const Standard_Failure& e){V error=V::makeObj();error.set("error",V::makeStr(e.GetMessageString()?e.GetMessageString():"OCCT failure"));writeFile(resultPath,error.dump());std::cerr<<error.dump()<<'\n';return 1;}
     catch(const std::exception& e){V error=V::makeObj();error.set("error",V::makeStr(e.what()));writeFile(resultPath,error.dump());std::cerr<<error.dump()<<'\n';return 1;}
 }

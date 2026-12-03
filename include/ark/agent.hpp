@@ -89,7 +89,7 @@ private:
     bool suppressHistory_=false;
     bool suppressFailures_=false;
     std::vector<FailureRecord> failures_;
-    arkjson::Value captureFailure(const std::string&,const arkjson::Value&,const arkjson::Value&,const std::string&,u64,arkjson::Value);
+    arkjson::Value captureFailure(const std::string&,const arkjson::Value&,const arkjson::Value&,const std::string*,u64,arkjson::Value);
     size_t callDepth_=0;
     std::string hostPreparedApplyId_;
     arkjson::Value hostPreparedApplyRejection_;

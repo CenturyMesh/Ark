@@ -2,6 +2,8 @@
 #include "ark/drag_chain.hpp"
 #include "ark/motion_graph.hpp"
 #include "ark/motion_cables.hpp"
+#include "../benchmarks/cable_surface_samples.hpp"
+#include "ark/native_backend.hpp"
 #include "ark/onboarding.hpp"
 #include "ark/serialize.hpp"
 #include <algorithm>
@@ -233,6 +235,7 @@ void agentSurface(){
         check(section&&section->dump().find("drag_chain.set")!=std::string::npos&&section->dump().find("Never model a drag chain as rigid telescoping segments")!=std::string::npos,std::string("onboarding section in ")+topic);
         check(guide.find("tools")->dump().find("drag_chain_info")!=std::string::npos,std::string("onboarding tools list drag_chain_info in ")+topic);}
 }
+#include "motion_cable_deformation_tests.inl"
 void flexibleCables054B(){
     AgentSession session;commit(session,kKiosk);commit(session,"{\"commands\":["+chainSet()+"]}");const auto links=linkIds(session);
     auto command=json(R"({"op":"feature.add","type":"cable_route","name":"Flexible chain harness","inputs":[],"native":{"route_mode":"spline","radius":1,"bend_radius":5}})");
@@ -266,7 +269,7 @@ int main(){
     try{
         kinematics();
 #ifdef ARK_DRAG_CHAIN_NATIVE
-        agentSurface();document();flexibleCables054B();
+        agentSurface();document();flexibleCables054B();cableSkin088A();
 #else
         std::cout<<"native worker unavailable: document, bake and clearance sections skipped\n";
 #endif

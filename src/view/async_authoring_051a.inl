@@ -1,12 +1,22 @@
 static arkjson::Value prepareAuthoringWithProgress(const arkjson::Value& args){
-    if(!g_authoringWorker)g_authoringWorker=std::make_unique<AsyncAuthoringWorker>([](const std::atomic_bool& cancelled){for(unsigned wait=0;wait<g_authoringTestDelayMs&&!cancelled.load();wait+=5)std::this_thread::sleep_for(std::chrono::milliseconds(5));});
+    ensureStudioAuthoringWorker088();
     const auto captured=std::chrono::steady_clock::now();const auto epoch=g_objectDocumentEpoch;
-    g_authoringWorker->start(g_doc,g_session.revision,epoch,args);g_progressTiming030.captureMs=realtimeMs030(captured);
+    const bool reusable=g_releasingPose088 && reusablePosePreparation088(args);
+    g_reusedPosePreparation088=reusable;
+    if(reusable){
+        g_posePreparation088={};
+        if(auto ready=g_authoringWorker->take())
+            return AsyncAuthoringWorker::publish(std::move(*ready),g_session,epoch,g_closing||(g_authoringExternalCancel&&g_authoringExternalCancel()));
+    }else{
+        discardPosePreparation088();g_authoringWorker->start(g_doc,g_session.revision,epoch,args);
+    }
+    g_progressTiming030.captureMs=realtimeMs030(captured);
     HDC hdc=GetDC(g_window);if(!hdc){g_authoringWorker->cancel();auto result=g_authoringWorker->take();if(result)return AsyncAuthoringWorker::publish(std::move(*result),g_session,g_objectDocumentEpoch);return g_session.completePreparedApply(args,nullptr);}
     struct Finish {HDC dc;~Finish(){g_preparingEdit=false;g_cameraDrag.active=false;ReleaseCapture();ReleaseDC(g_window,dc);invalidateStudioWindowsAfterWork();if(g_busyClosePending){g_busyClosePending=false;PostMessage(g_window,WM_CLOSE,0,0);}}} finish{hdc};
     g_preparingEdit=true;g_busyStarted=std::chrono::steady_clock::now();g_busyLabel="Preparing edit / drawing remains interactive";g_componentDragIntent={};
     {std::lock_guard lock(g_busyProgressMutex);g_busyFeatureProgress={};}
     std::optional<AsyncAuthoringWorker::Result> completed;
+    auto nextPaint=std::chrono::steady_clock::time_point{};
     for(;;){
         if(g_closing||(g_authoringExternalCancel&&g_authoringExternalCancel()))g_authoringWorker->cancel();
         MSG message{};for(unsigned pumped=0;pumped<256&&PeekMessageA(&message,nullptr,0,0,PM_REMOVE);++pumped){
@@ -16,7 +26,12 @@ static arkjson::Value prepareAuthoringWithProgress(const arkjson::Value& args){
         }
         if((completed=g_authoringWorker->take()))break;
         const auto progress=g_authoringWorker->progress();{std::lock_guard lock(g_busyProgressMutex);g_busyFeatureProgress={progress.feature,progress.name,progress.index,progress.total,progress.completed,progress.reused};}
-        drawBusyFrame(hdc);
+        const auto now=std::chrono::steady_clock::now();
+        const bool navigating=g_cameraDrag.active||std::abs(tYaw-yaw)>1e-6||std::abs(tPitch-pitch)>1e-6||
+            std::abs(tDist-dist)>1e-6*std::max(1.,std::abs(dist))||(tTarget-target).len()>1e-6;
+        if(g_studioFrameRequested||navigating||now>=nextPaint){
+            g_studioFrameRequested=false;drawBusyFrame(hdc);nextPaint=now+std::chrono::milliseconds(100);
+        }
         if(g_authoringPumpTest)g_authoringPumpTest();
         std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
