@@ -9,7 +9,41 @@ using V=arkjson::Value;
 static V parse(const char* s){V v;if(!arkjson::parse(s,v))throw std::runtime_error("fixture JSON");return v;}
 static void check(bool b,const char* s){if(!b)throw std::runtime_error(s);}
 static V apply(AgentSession& s,V commands){V a=V::makeObj();a.set("commands",commands);a.set("expected_revision",V::makeNum(s.revision));a.set("detail",V::makeStr("changes"));auto r=s.call("doc_apply",a);if(r.find("isError")->b)throw std::runtime_error(r.dump());return *r.find("structuredContent");}
+static void exclusiveRotation(){
+    AgentSession session;
+    Document fixture;
+    fixture.setParam("j1","10");
+    Feature box;box.type=FeatureType::Box;box.name="Housing";box.p={{"dx","12"},{"dy","7"},{"dz","5"}};
+    const auto feature=fixture.addFeature(box);
+    AssemblyNode joint;joint.id=fixture.nextAssemblyId_++;joint.name="Joint";joint.p={{"rz","j1"}};fixture.assembly.push_back(joint);
+    AssemblyNode occurrence;occurrence.id=fixture.nextAssemblyId_++;occurrence.parent=joint.id;occurrence.feature=feature;occurrence.name="Link";fixture.assembly.push_back(occurrence);
+    fixture.recompute();
+    check(isExclusiveAssemblyRotationParameter(fixture,"j1"),"Direct scalar joint should be eligible");
+    auto veto=[&](auto change){Document changed=fixture;change(changed);check(!isExclusiveAssemblyRotationParameter(changed,"j1"),"Shape or additional motion dependency must veto exclusive rotation");};
+    veto([](Document& d){d.setParam("linked","j1+2");});
+    veto([](Document& d){d.features[0].p["dx"]="j1";});
+    veto([](Document& d){d.assembly[1].p["rz"]="j1";});
+    veto([](Document& d){d.assembly[1].p["tx"]="j1*2";});
+    veto([](Document& d){d.parametricPrograms=V::makeArr();d.parametricPrograms.arr.push_back(V::makeObj());});
+    veto([](Document& d){d.assembly[0].pattern.active=true;});
+    session.document=fixture;
+    auto inspect=[&](){std::vector<AssemblyPlacement> rows;std::string error;check(resolveAssembly(session.document,rows,error),"Resolve scalar joint");return rows.front().world;};
+    auto before=inspect();const auto geometry=session.document.evaluationCache.at(feature).body;
+    const auto result=apply(session,parse(R"([{"op":"param.set","name":"j1","expr":"70"}])"));
+    check(!result.find("geometry_recomputed")->b&&result.find("placement_changed")->b,"Scalar rotation should publish a placement edit");
+    check(session.document.evaluationCache.at(feature).body==geometry&&session.document.recomputeEvaluated==0,"Rigid scalar discarded evaluated geometry");
+    auto moved=inspect();check(std::abs(moved.m[0]-std::cos(deg2rad(70)))<1e-10,"Scalar commit applied incorrect pose");
+    V args=V::makeObj();args.set("expected_revision",V::makeNum(0));args.set("commands",parse(R"([{"op":"param.set","name":"j1","expr":"20"}])"));
+    check(session.call("doc_apply",args).find("isError")->b&&session.revision==1,"Stale scalar edit was published");
+    args=V::makeObj();args.set("expected_revision",V::makeNum(session.revision));check(!session.call("doc_undo",args).find("isError")->b,"Scalar undo");
+    check(std::abs(inspect().m[0]-before.m[0])<1e-10,"Scalar undo changed original pose");
+    args.set("expected_revision",V::makeNum(session.revision));check(!session.call("doc_redo",args).find("isError")->b,"Scalar redo");
+    check(std::abs(inspect().m[0]-moved.m[0])<1e-10,"Scalar redo lost moved pose");
+    Document reopened;std::string error;check(documentFromJson(documentToJson(session.document),reopened,&error),"Reopen scalar joint");
+    reopened.recompute();std::vector<AssemblyPlacement> rows;check(resolveAssembly(reopened,rows,error)&&std::abs(rows.front().world.m[0]-moved.m[0])<1e-10,"Persisted scalar placement mismatch");
+}
 int main(int argc,char** argv){try{
+    exclusiveRotation();
     if(argc==3&&std::string(argv[1])=="--profile-document"){
         AgentSession session;session.suppressFailureCapture();V args=V::makeObj();args.set("path",V::makeStr(argv[2]));auto loaded=session.call("doc_load",args);check(!loaded.find("isError")->b,"Profile source failed to load");
         V report=V::makeObj();auto stage=[&](const char* name,auto operation){auto start=std::chrono::steady_clock::now();operation();report.set(name,V::makeNum(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()));};

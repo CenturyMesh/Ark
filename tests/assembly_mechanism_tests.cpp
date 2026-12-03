@@ -1,6 +1,11 @@
 #include "ark/agent.hpp"
 #include "ark/assembly_io.hpp"
 #include "ark/serialize.hpp"
+#include "ark/iteration_history.hpp"
+#include "ark/open_profile_084a.hpp"
+#include "ark/evaluation_scheduler_070a.hpp"
+#include <cstdlib>
+#include <mutex>
 #include <cmath>
 #include <chrono>
 #include <fstream>
@@ -126,6 +131,112 @@ void testCheckpointDrag064(){
     // substitute another assembly or revision beneath retained checkpoints.
     baseline=program(fourbar());check(path.preview(42.,p,error),error);close(pose(p.placements,4).m[0],std::cos(deg2rad(-126.)),1e-8,"path baseline custody");
 }
+Document coupledDragFixture(){
+    Document d;Feature f;f.type=FeatureType::Box;f.name="Shared hardware";f.p={{"dx","4"},{"dy","4"},{"dz","2"}};d.addFeature(f);
+    std::vector<u64> rotors,supports;
+    for(int i=0;i<8;++i){
+        auto label="Housing "+std::to_string(i);const auto housing=part(d,label.c_str(),0,i*40,0,true);
+        label="Rotor "+std::to_string(i);const auto rotor=part(d,label.c_str(),0,i*40);
+        revolute(d,housing,rotor);rotors.push_back(rotor);supports.push_back(housing);
+        if(i){AssemblyMate gear;gear.id=d.nextMateId_++;gear.type="gear";gear.a=rotors[i-1];gear.b=rotor;
+            gear.motion={{"teeth_a","20"},{"teeth_b","20"}};d.mates.push_back(gear);}
+    }
+    const auto shaft=part(d,"Shaft",0,280);revolute(d,supports.back(),shaft);
+    AssemblyMate coupling;coupling.id=d.nextMateId_++;coupling.a=rotors.back();coupling.b=shaft;coupling.type="shaft";d.mates.push_back(coupling);
+    const auto guide=part(d,"Guide",0,280,0,true),rack=part(d,"Rack",0,280);
+    d.assembly[d.assembly.size()-2].p["ry"]="90";d.assembly.back().p["ry"]="90";
+    AssemblyMate slider;slider.id=d.nextMateId_++;slider.type="prismatic";slider.a=guide;slider.b=rack;slider.limits={true,"-40","40"};d.mates.push_back(slider);
+    coupling={};coupling.id=d.nextMateId_++;coupling.type="rack_pinion";coupling.a=shaft;coupling.b=rack;coupling.motion={{"pitch_radius","10"},{"direction","-1"}};d.mates.push_back(coupling);
+    while(d.assembly.size()<165){
+        const auto n=d.assembly.size();const auto label="Frame accessory "+std::to_string(n);
+        part(d,label.c_str(),0,static_cast<double>(n),20);
+    }
+    d.recompute();return d;
+}
+
+template<class Path>
+bool displayPose(Path& path,double delta,AssemblyManipulationPreview& out,std::string& error){
+    if constexpr(requires {path.previewPose(delta,out,error);})return path.previewPose(delta,out,error);
+    else return path.preview(delta,out,error); // identical harness also builds against 087A
+}
+void testDisplayPose(){
+    auto d=coupledDragFixture();auto recipe=program(d);AssemblyManipulationPath path(recipe,2,1,"rotate");
+    std::string error;AssemblyManipulationPreview visual,authoring;
+    for(double delta:{.4,1.3,-.7}){
+        check(displayPose(path,delta,visual,error),error);
+        check(previewAssemblyManipulation(recipe,2,1,"rotate",delta,authoring,error),error);
+        check(visual.placements.size()==165&&authoring.placements.size()==visual.placements.size(),"Coupled draw occurrence count");
+        for(size_t i=0;i<visual.placements.size();++i){
+            check(visual.placements[i].node==authoring.placements[i].node,"Coupled draw changed occurrence identity");
+            equal(visual.placements[i].world,authoring.placements[i].world,1e-10,"Coupled draw pose differs from authoritative solve");
+        }
+    }
+}
+struct DragPhases : OpenPhaseSink084A {
+    std::mutex guard;
+    std::map<std::string,std::pair<unsigned,double>> timings;
+    void phase(const char* name,double ms) noexcept override{
+        try{std::lock_guard lock(guard);auto& row=timings[name];++row.first;row.second+=ms;}catch(...){}
+    }
+};
+void profilePath(const Document& d,u64 driver,u64 mate,const std::string& mode){
+    using Clock=std::chrono::steady_clock;
+    const auto programStart=Clock::now();
+    auto recipe=program(d);
+    AssemblyManipulationPath path(recipe,driver,mate,mode);
+    const double programMs=std::chrono::duration<double,std::milli>(Clock::now()-programStart).count();
+    AssemblyManipulationPreview preview;std::string error;
+    DragPhases phases;
+    const bool tracing=std::getenv("ARK_PROFILE_DRAG_STAGES")!=nullptr;
+    auto* previousSink=tracing?openPhaseSink084A.exchange(&phases):nullptr;
+    struct Restore{bool enabled;OpenPhaseSink084A* prior;~Restore(){if(enabled)openPhaseSink084A=prior;}} restore{tracing,previousSink};
+    std::vector<double> samples;V poses=V::makeArr();
+    for(int i=0;i<44;++i){
+        const double delta=.09*(i<24?i:48-i);const auto start=Clock::now();
+        check(displayPose(path,delta,preview,error),error);
+        const auto end=Clock::now();
+        if(i>=4)samples.push_back(std::chrono::duration<double,std::milli>(end-start).count());
+        V transforms=V::makeArr();for(const auto& occurrence:preview.placements){V row=V::makeArr();row.arr.push_back(V::makeNum(static_cast<double>(occurrence.node)));row.arr.push_back(V::makeNum(occurrence.copy));for(double v:occurrence.world.m)row.arr.push_back(V::makeNum(v));transforms.arr.push_back(std::move(row));}
+        poses.arr.push_back(V::makeStr(iterationSha256(transforms.dump())));
+    }
+    std::sort(samples.begin(),samples.end());V out=V::makeObj();out.set("samples",V::makeNum(samples.size()));
+    out.set("occurrences",V::makeNum(recipe.baseline.size()));out.set("mates",V::makeNum(recipe.constraints.size()));out.set("program_ms",V::makeNum(programMs));
+    out.set("median_ms",V::makeNum((samples[19]+samples[20])*.5));out.set("p95_ms",V::makeNum(samples[37]));out.set("poses_sha256",V::makeStr(iterationSha256(poses.dump())));
+    if(tracing){
+        V stages=V::makeObj();
+        for(const auto& [name,timing]:phases.timings){
+            V row=V::makeObj();row.set("calls",V::makeNum(timing.first));row.set("inclusive_ms",V::makeNum(timing.second));stages.set(name,std::move(row));
+        }
+        out.set("stages",std::move(stages));
+    }
+    std::cout<<out.dump()<<'\n';
+}
+
+template<class Stats>
+void addCableCounts(V& row,const Stats& stats){
+    if constexpr(requires {stats.cablePoseSolves;stats.boundCableJobs;}){
+        row.set("cable_pose_solves",V::makeNum(stats.cablePoseSolves));
+        row.set("cable_pool_jobs",V::makeNum(stats.boundCableJobs));
+    }
+}
+void profileDriveCommit(const std::string& path,u64 driver,u64 mate,const std::string& mode,double delta){
+    using Clock=std::chrono::steady_clock;
+    AgentSession session;V load=V::makeObj();load.set("path",V::makeStr(path));accepted(session.call("doc_load",load));
+    auto args=request(session,driver,mate,mode.c_str(),delta);args.set("detail",V::makeStr("changes"));
+    DragPhases phases;const bool tracing=std::getenv("ARK_PROFILE_DRAG_STAGES")!=nullptr;
+    auto* previousSink=tracing?openPhaseSink084A.exchange(&phases):nullptr;
+    struct Restore{bool enabled;OpenPhaseSink084A* prior;~Restore(){if(enabled)openPhaseSink084A=prior;}} restore{tracing,previousSink};
+    const auto start=Clock::now();accepted(session.call("doc_apply",args));
+    V out=V::makeObj();out.set("commit_ms",V::makeNum(std::chrono::duration<double,std::milli>(Clock::now()-start).count()));
+    out.set("recompute_ms",V::makeNum(session.document.recomputeMs));out.set("evaluated",V::makeNum(session.document.recomputeEvaluated));
+    out.set("reused",V::makeNum(session.document.recomputeReused));out.set("peak_parallel_features",V::makeNum(session.document.peakParallelFeatures));
+    addCableCounts(out,evaluationSchedulerDiagnostics070A());
+    if(tracing){V stages=V::makeObj();for(const auto& [name,t]:phases.timings){
+        V row=V::makeObj();row.set("calls",V::makeNum(t.first));row.set("inclusive_ms",V::makeNum(t.second));stages.set(name,std::move(row));
+    }out.set("stages",std::move(stages));}
+    std::cout<<out.dump()<<'\n';
+}
+
 void testTransmissionDrag(){for(const char* type:{"chain","gear"}){auto d=transmission(type);const auto base=program(d);const double sign=std::string(type)=="gear"?-1:1;
         for(double delta:{-70.,-15.,0.,15.,70.,130.}){const auto p=drive(d,2,1,"rotate",delta);verify(p);check(p.couplings.arr.size()==2,"chain/gear and shaft coupling residuals exposed");
             const double expected=deg2rad(sign*3*delta);close(pose(p.placements,4).m[0],std::cos(expected),1e-8,"coupling actual output rotation");close(pose(p.placements,5).m[1],std::sin(expected),1e-8,"shaft actual wheel follows ratio");equal(pose(base.baseline,3),pose(p.placements,3),1e-12,"transmission ground stationary");}
@@ -154,8 +265,16 @@ void testNativeSuspensionExample(){std::ifstream file(std::filesystem::path(ARK_
     accepted(session.call("doc_apply",request(session,8,1,"rotate",-20)));for(u64 node:{5,6,7,8,9,10,11,12,13,14,15,16})equal(pose(baseline.baseline,node),pose(program(session.document).baseline,node),1e-7,"exact suspension reverse keeps original rigid carriers");}
 #endif
 }
-int main(){try{auto run=[](const char* name,auto test){try{test();}catch(const std::exception& error){throw std::runtime_error(std::string(name)+": "+error.what());}};
-    run("suspension",testSuspension);run("slider-crank",testSliderCrank);run("transmission",testTransmissionDrag);run("checkpoint drag",testCheckpointDrag064);
+int main(int argc,char** argv){try{
+    if(argc==2&&std::string(argv[1])=="--profile-coupled"){profilePath(coupledDragFixture(),2,1,"rotate");return 0;}
+    if(argc==7&&std::string(argv[1])=="--profile-drive-commit"){profileDriveCommit(argv[2],std::stoull(argv[3]),std::stoull(argv[4]),argv[5],std::stod(argv[6]));return 0;}
+    if(argc==6&&std::string(argv[1])=="--profile-path"){
+        AgentSession session;session.suppressFailureCapture();
+        V args=V::makeObj();args.set("path",V::makeStr(argv[2]));accepted(session.call("doc_load",args));
+        profilePath(session.document,std::stoull(argv[3]),std::stoull(argv[4]),argv[5]);return 0;
+    }
+    auto run=[](const char* name,auto test){try{test();}catch(const std::exception& error){throw std::runtime_error(std::string(name)+": "+error.what());}};
+    run("suspension",testSuspension);run("slider-crank",testSliderCrank);run("transmission",testTransmissionDrag);run("checkpoint drag",testCheckpointDrag064);run("display-only coupled drag",testDisplayPose);
 #ifdef ARK_MECHANISM_NATIVE_TESTS
     run("native suspension example",testNativeSuspensionExample);
 #endif

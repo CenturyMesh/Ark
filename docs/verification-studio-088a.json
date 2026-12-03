@@ -1,0 +1,572 @@
+{
+  "iteration": "088A",
+  "version": "0.9.89",
+  "control_commit": "5e6379c60f98ab11384f2804d0251737948d2000",
+  "evidence_scope": "Windows x64, MSVC Release, local synthetic or public fixtures. Native OCCT and OpenGL.",
+  "studio_sha256": "bd4879c6a92e9f9adfe935f292d690ff7f81cac7ee92d9da2dd47f3fc16fcdc9",
+  "worker_sha256": "ebad85f95f50f54317e4545be7caa77da8830ed4d9bd080aca58b370619ba72d",
+  "windows_ctest": {
+    "non_studio": 217,
+    "studio": 112
+  },
+  "motion_core": {
+    "public_robot": {
+      "087A": {
+        "median_ms": 7.761,
+        "p95_ms": 11.457,
+        "geometric_recomputes": 24,
+        "samples": 24
+      },
+      "088A_first_joint_build": {
+        "median_ms": 3.783,
+        "p95_ms": 4.849,
+        "geometric_recomputes": 0,
+        "samples": 24
+      }
+    },
+    "coupled_synthetic": {
+      "087A": {
+        "samples": 40,
+        "occurrences": 165,
+        "mates": 19,
+        "program_ms": 1.9018,
+        "median_ms": 8.455400000000001,
+        "p95_ms": 13.4835,
+        "poses_sha256": "ead2772072fcd6fa7318f444cfcc355436e8b291d9476197f38d5ed6e6ad94f5"
+      },
+      "colored": {
+        "samples": 40,
+        "occurrences": 165,
+        "mates": 19,
+        "program_ms": 1.9876,
+        "median_ms": 1.1914,
+        "p95_ms": 1.789,
+        "poses_sha256": "ead2772072fcd6fa7318f444cfcc355436e8b291d9476197f38d5ed6e6ad94f5"
+      },
+      "parallel_sparse_qr": {
+        "samples": 40,
+        "occurrences": 165,
+        "mates": 19,
+        "program_ms": 1.9015,
+        "median_ms": 0.8809,
+        "p95_ms": 1.649,
+        "poses_sha256": "ead2772072fcd6fa7318f444cfcc355436e8b291d9476197f38d5ed6e6ad94f5"
+      },
+      "sparse_blocks": {
+        "samples": 40,
+        "occurrences": 165,
+        "mates": 19,
+        "program_ms": 1.7832,
+        "median_ms": 0.5273,
+        "p95_ms": 0.8687,
+        "poses_sha256": "ead2772072fcd6fa7318f444cfcc355436e8b291d9476197f38d5ed6e6ad94f5",
+        "stages": {
+          "assembly.continuation": {
+            "calls": 44,
+            "inclusive_ms": 22.470099999999995
+          },
+          "assembly.jacobian": {
+            "calls": 313,
+            "inclusive_ms": 12.691200000000002
+          },
+          "assembly.linear_solve": {
+            "calls": 790,
+            "inclusive_ms": 0.24569999999999909
+          },
+          "assembly.normal_equations": {
+            "calls": 291,
+            "inclusive_ms": 1.2418999999999987
+          },
+          "assembly.rank": {
+            "calls": 46,
+            "inclusive_ms": 0.7107
+          }
+        }
+      }
+    },
+    "placement_only_336": {
+      "old": {
+        "median_ms": 166.613,
+        "samples": 12
+      },
+      "new": {
+        "median_ms": 25.865,
+        "samples": 12
+      }
+    },
+    "native_chain_24": {
+      "old": {
+        "median_ms": 1215.081,
+        "times_ms": [
+          1264.402,
+          1209.484,
+          1393.183,
+          1220.678,
+          1178.211,
+          1198.583
+        ]
+      },
+      "new": {
+        "median_ms": 1090.273,
+        "times_ms": [
+          1104.744,
+          1099.13,
+          1088.327,
+          1075.211,
+          1055.25,
+          1092.219
+        ]
+      }
+    },
+    "eight_occurrence_cables": {
+      "087A_automatic_median_ms": 3850.722,
+      "088A_automatic_median_ms": 654.206,
+      "automatic_peak_workers": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "automatic_pose_pairs": 4,
+      "carried_and_skipped_fixture": {
+        "last_parallel_jobs": 8,
+        "last_pose_solves": 1,
+        "serial_ms": [
+          6626.4471,
+          6582.2904,
+          6592.6354,
+          6824.0132
+        ],
+        "parallel_ms": [
+          1773.9685,
+          1831.1538,
+          1835.9945,
+          1864.8268
+        ]
+      },
+      "coverage": "Exact native BRep, topology, electronics binding reports, pos/idx/nrm buffers, ordered rejection and rollback; literal unbound cable with incidental node metadata, verified 8591 checks in rebuild-scheduling"
+    }
+  },
+  "native_mesh_transport": {
+    "scope": "Synthetic torus, Windows x64, MSVC Release, 1 native thread, two alternating-order pairs, fresh cache per run, same saved authoring without derived results",
+    "workloads": [
+      {
+        "radius_mm": 1600.0,
+        "vertices": 17999,
+        "triangles": 35420,
+        "fixture_sha256": "3b7b6addaf2e41c96274cdfa744faac0fba625e2471236f4d56e8ebb5b492d51",
+        "mcp_sha256": {
+          "control": "35f2c15679ddba303436dec49beff3af0a5c34fe0325136e7275db7f6f60fced",
+          "candidate": "6b2e154cc64f91c3a5fa30dd506d5bca32f865d78ae96957e7b3dadd5feb642c"
+        },
+        "worker_sha256": {
+          "control": "766b5569d4c35b94f002298909dfc1e4e4a322ad60333e29d366f16decf015ed",
+          "candidate": "aea9e7dd76aa398b4dcb5ba5b0c1ad9db37a3588ec267c7e5b10561862fb19d8"
+        },
+        "control": {
+          "open": {
+            "median_ms": 434.131,
+            "sampled_peak_host_private_mib": 20.781,
+            "sampled_peak_worker_private_mib": 81.543
+          },
+          "edit": {
+            "median_ms": 363.624,
+            "sampled_peak_host_private_mib": 23.025,
+            "sampled_peak_worker_private_mib": 82.912
+          },
+          "warm_open": {
+            "median_ms": 35.106,
+            "sampled_peak_host_private_mib": 38.133,
+            "sampled_peak_worker_private_mib": 3.949
+          },
+          "warm_edit": {
+            "median_ms": 41.055,
+            "sampled_peak_host_private_mib": 13.414,
+            "sampled_peak_worker_private_mib": 3.949
+          },
+          "binary_results_after_cold_open_edit": null
+        },
+        "candidate": {
+          "open": {
+            "median_ms": 400.001,
+            "sampled_peak_host_private_mib": 20.602,
+            "sampled_peak_worker_private_mib": 82.639
+          },
+          "edit": {
+            "median_ms": 394.758,
+            "sampled_peak_host_private_mib": 25.695,
+            "sampled_peak_worker_private_mib": 83.059
+          },
+          "warm_open": {
+            "median_ms": 38.31,
+            "sampled_peak_host_private_mib": 24.043,
+            "sampled_peak_worker_private_mib": 3.932
+          },
+          "warm_edit": {
+            "median_ms": 36.375,
+            "sampled_peak_host_private_mib": 30.789,
+            "sampled_peak_worker_private_mib": 3.932
+          },
+          "binary_results_after_cold_open_edit": {
+            "binary_results": 2,
+            "binary_array_bytes": 1718376,
+            "compact_results": 0
+          }
+        }
+      },
+      {
+        "radius_mm": 8000.0,
+        "vertices": 89200,
+        "triangles": 177110,
+        "fixture_sha256": "c2ccb8671fb5315cb8c4a8e6fd4eb41e0317e0cfbec11aabe00427386a913223",
+        "mcp_sha256": {
+          "control": "35f2c15679ddba303436dec49beff3af0a5c34fe0325136e7275db7f6f60fced",
+          "candidate": "6b2e154cc64f91c3a5fa30dd506d5bca32f865d78ae96957e7b3dadd5feb642c"
+        },
+        "worker_sha256": {
+          "control": "766b5569d4c35b94f002298909dfc1e4e4a322ad60333e29d366f16decf015ed",
+          "candidate": "f3c86458550275437af4fd132e8737a174c5fa69d286f731b104cd5ac8eb6ade"
+        },
+        "control": {
+          "open": {
+            "median_ms": 4182.86,
+            "sampled_peak_host_private_mib": 110.004,
+            "sampled_peak_worker_private_mib": 817.959
+          },
+          "edit": {
+            "median_ms": 4191.74,
+            "sampled_peak_host_private_mib": 147.457,
+            "sampled_peak_worker_private_mib": 818.346
+          },
+          "warm_open": {
+            "median_ms": 166.555,
+            "sampled_peak_host_private_mib": 208.725,
+            "sampled_peak_worker_private_mib": 3.773
+          },
+          "warm_edit": {
+            "median_ms": 164.625,
+            "sampled_peak_host_private_mib": 215.525,
+            "sampled_peak_worker_private_mib": 3.773
+          },
+          "binary_results_after_cold_open_edit": null
+        },
+        "candidate": {
+          "open": {
+            "median_ms": 4463.649,
+            "sampled_peak_host_private_mib": 86.082,
+            "sampled_peak_worker_private_mib": 818.039
+          },
+          "edit": {
+            "median_ms": 4034.614,
+            "sampled_peak_host_private_mib": 106.244,
+            "sampled_peak_worker_private_mib": 818.234
+          },
+          "warm_open": {
+            "median_ms": 165.756,
+            "sampled_peak_host_private_mib": 172.289,
+            "sampled_peak_worker_private_mib": 4.641
+          },
+          "warm_edit": {
+            "median_ms": 169.863,
+            "sampled_peak_host_private_mib": 197.738,
+            "sampled_peak_worker_private_mib": 4.641
+          },
+          "binary_results_after_cold_open_edit": {
+            "binary_results": 2,
+            "binary_array_bytes": 8551392,
+            "compact_results": 0
+          }
+        }
+      }
+    ],
+    "compatibility": {
+      "solid": {
+        "vertices": 14580,
+        "triangles": 28640,
+        "response_bytes": [
+          1245678,
+          710609
+        ],
+        "worker_ms": [
+          236.704,
+          199.857
+        ],
+        "equal_public_json": true
+      },
+      "zoom": {
+        "vertices": 57798,
+        "triangles": 114558,
+        "response_bytes": [
+          5061782,
+          2761964
+        ],
+        "worker_ms": [
+          1264.895,
+          1260.938
+        ],
+        "equal_public_json": true,
+        "geometry_authority": false
+      },
+      "saved_entries": 1,
+      "original_vs_restored_fields": [
+        "area_mm2",
+        "volume_mm3",
+        "mesh"
+      ],
+      "restore": {
+        "transport": {
+          "binary_results": 1,
+          "binary_array_bytes": 693552,
+          "compact_results": 0
+        },
+        "status": null,
+        "saved_geometry_equal": true
+      },
+      "older_worker": {
+        "transport": {
+          "binary_results": 0,
+          "binary_array_bytes": 0,
+          "compact_results": 0
+        },
+        "status": null,
+        "saved_geometry_equal": true
+      }
+    },
+    "same_worker": {
+      "json": {
+        "bytes": 1549486,
+        "complete_worker_ms": 299.659,
+        "mesh.pack": 2.817,
+        "mesh.tessellate": 254.388,
+        "response.serialize": 14.771,
+        "response.write": 0.703
+      },
+      "binary": {
+        "bytes": 875251,
+        "complete_worker_ms": 276.596,
+        "mesh.pack": 0.604,
+        "mesh.tessellate": 249.184,
+        "response.serialize": 1.341,
+        "response.write": 0.72
+      }
+    },
+    "cable_synthetic": {
+      "diameter_mm": 1,
+      "rest_vertices": 45105,
+      "samples_vs_native": 97,
+      "mild_move_y_mm": 2,
+      "mild_carrier_rotation_y_rad": 0.12,
+      "initial_visual_rms_mm": 0.595444,
+      "initial_visual_max_mm": 1.38101,
+      "clamped_visual_rms_mm": 0.0108186,
+      "clamped_visual_max_mm": 0.0690792,
+      "exact_moved_display_triangles": 88120,
+      "native_requests_during_100_samples": 0,
+      "local_100_alternating_pose_ms": 26.8381,
+      "limits": "Distances from sampled deformed vertices to the retessellated OCCT mesh, not a bilateral bound, clearance or manufacturing evidence.",
+      "worker_one_thread_ms": {
+        "elapsed": [
+          817.7104,
+          804.389,
+          798.7817
+        ],
+        "stages": {
+          "mesh.tessellate": [
+            636.5625,
+            623.0664,
+            618.8755
+          ],
+          "shapeReport": [
+            90.51,
+            90.3707,
+            89.8641
+          ],
+          "worker.complete_selection": [
+            3.2134,
+            3.1724,
+            3.2288
+          ],
+          "response.serialize": [
+            7.4467,
+            7.2868,
+            7.2986
+          ],
+          "mesh.pack": [
+            7.0208,
+            7.1155,
+            7.0021
+          ]
+        }
+      },
+      "supported_native_anchor_counts_tested": [
+        2,
+        3,
+        4,
+        5,
+        7,
+        12
+      ],
+      "tessellation_threads": {
+        "1": [
+          614.4117,
+          610.4958
+        ],
+        "2": [
+          318.8642,
+          311.7363
+        ],
+        "4": [
+          246.086,
+          246.7235
+        ],
+        "8": [
+          247.1621,
+          254.7967
+        ]
+      }
+    }
+  },
+  "occurrence_picking": [
+    {
+      "occurrences": 5000,
+      "shadow_depth": {
+        "matching_depth_samples": 4194304,
+        "covered_depth_samples": 152482,
+        "normal_program_median_ms": 0.15475,
+        "depth_program_median_ms": 0.1316
+      },
+      "rays": 80,
+      "initial_build_ms": 1.5518,
+      "single_pose_refit_ms": 0.0835,
+      "retained_index_and_pose_bytes": 1830128,
+      "max_narrow_candidates": 1,
+      "sequential": {
+        "median_ms": 0.2427,
+        "p95_ms": 0.2608
+      },
+      "indexed": {
+        "median_ms": 0.0005,
+        "p95_ms": 0.0007
+      }
+    },
+    {
+      "occurrences": 10000,
+      "shadow_depth": {
+        "matching_depth_samples": 4194304,
+        "covered_depth_samples": 190036,
+        "normal_program_median_ms": 0.20215,
+        "depth_program_median_ms": 0.19315
+      },
+      "rays": 80,
+      "initial_build_ms": 3.1017,
+      "single_pose_refit_ms": 0.1691,
+      "retained_index_and_pose_bytes": 3747688,
+      "max_narrow_candidates": 1,
+      "sequential": {
+        "median_ms": 0.4716,
+        "p95_ms": 0.5064
+      },
+      "indexed": {
+        "median_ms": 0.0006,
+        "p95_ms": 0.0009
+      }
+    }
+  ],
+  "screen_detail": [
+    {
+      "source": "revolve",
+      "level": 4,
+      "base_triangles": 384,
+      "detail_triangles": 1536,
+      "shadow_depth": {
+        "matching_depth_samples": 4194304,
+        "covered_depth_samples": 991948,
+        "normal_program_median_ms": 0.05505,
+        "depth_program_median_ms": 0.0535
+      },
+      "settle_to_refined_pixels_ms": 111.0533,
+      "base_cap_sagitta_mm": 0.022481312797891617,
+      "detail_cap_sagitta_mm": 0.0014055539965148744,
+      "changed_pixels": 1317782,
+      "active_detail_bytes": 33792,
+      "active_detail_cpu_bytes": 27720
+    },
+    {
+      "source": "native",
+      "level": 2,
+      "base_triangles": 416,
+      "detail_triangles": 836,
+      "shadow_depth": {
+        "matching_depth_samples": 4194304,
+        "covered_depth_samples": 1195663,
+        "normal_program_median_ms": 0.06025,
+        "depth_program_median_ms": 0.04975
+      },
+      "settle_to_refined_pixels_ms": 119.4246,
+      "base_cap_sagitta_mm": 0.004475684524224421,
+      "detail_cap_sagitta_mm": 0.0011189844997194776,
+      "changed_pixels": 239806,
+      "active_detail_bytes": 26872,
+      "active_detail_cpu_bytes": 20208
+    }
+  ],
+  "glow_pixel_comparison_087a": [
+    {
+      "capture": "selection-glow-ui.png.concave-body-occlusion.png",
+      "sampled_pixels": 622125,
+      "changed_pixels": 0,
+      "delta_over_5_pixels": 0,
+      "max_channel_delta": 0
+    },
+    {
+      "capture": "selection-glow-ui.png.hidden-body-occlusion.png",
+      "sampled_pixels": 622125,
+      "changed_pixels": 0,
+      "delta_over_5_pixels": 0,
+      "max_channel_delta": 0
+    },
+    {
+      "capture": "selection-glow-ui.png.hidden-face-occlusion.png",
+      "sampled_pixels": 622125,
+      "changed_pixels": 0,
+      "delta_over_5_pixels": 0,
+      "max_channel_delta": 0
+    },
+    {
+      "capture": "selection-glow-ui.png.selected-face-glow.png",
+      "sampled_pixels": 622125,
+      "changed_pixels": 0,
+      "delta_over_5_pixels": 0,
+      "max_channel_delta": 0
+    },
+    {
+      "capture": "selection-glow-ui.png.visible-body-occlusion.png",
+      "sampled_pixels": 622125,
+      "changed_pixels": 0,
+      "delta_over_5_pixels": 0,
+      "max_channel_delta": 0
+    },
+    {
+      "capture": "selection-glow-ui.png.visible-face-occlusion.png",
+      "sampled_pixels": 622125,
+      "changed_pixels": 0,
+      "delta_over_5_pixels": 0,
+      "max_channel_delta": 0
+    }
+  ],
+  "measurement_limits": [
+    "A worker's cold/warm geometry verification is distinct from full application opening and physical interchange.",
+    "A sampled visual cable surface is display evidence; exact native validity is checked upon commit.",
+    "Workload-specific timing changes depend on geometry, input, cache state and the hardware."
+  ],
+  "deferred_joint_commit": {
+    "release_ms": [
+      0.6913,
+      0.4683,
+      0.4063
+    ],
+    "worker_delay_ms": 900,
+    "published_revisions": 1,
+    "passed": true
+  }
+}

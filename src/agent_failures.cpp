@@ -41,10 +41,10 @@ FailureRecord readBundle(const std::string& path){
     record.bytes=raw.size();return record;
 }
 }
-arkjson::Value AgentSession::captureFailure(const std::string& tool,const V& args,const V& replayArgs,const std::string& baseline,u64 baselineRevision,V response){
+arkjson::Value AgentSession::captureFailure(const std::string& tool,const V& args,const V& replayArgs,const std::string* baseline,u64 baselineRevision,V response){
     const auto* data=response.find("structuredContent");if(!data)return response;const auto* rejected=response.find("isError");
     V error;if(rejected&&rejected->b)error=*data;else if(tool=="doc_preview"&&data->find("valid")&&!data->find("valid")->b&&data->find("candidate_result"))error=*data->find("candidate_result");else return response;
-    FailureRecord record;record.id=recordId();record.baseline=baseline;record.revision=baselineRevision;record.tool=tool;record.request=args;record.replayRequest=replayArgs;record.error=error;record.environment=runtimeEnvironment(false);record.environment.set("scope",V::makeStr("Runtime at failure capture; native kernel not probed."));record.bytes=baseline.size()+args.dump().size()+replayArgs.dump().size()+error.dump().size()+record.environment.dump().size()+512;
+    FailureRecord record;record.id=recordId();record.baseline=baseline?*baseline:documentToJson(document);record.revision=baselineRevision;record.tool=tool;record.request=args;record.replayRequest=replayArgs;record.error=error;record.environment=runtimeEnvironment(false);record.environment.set("scope",V::makeStr("Runtime at failure capture; native kernel not probed."));record.bytes=record.baseline.size()+args.dump().size()+replayArgs.dump().size()+error.dump().size()+record.environment.dump().size()+512;
     if(record.bytes>storeLimit/2)return attach(std::move(response),"failure_capture",V::makeStr("Record exceeds 8 MiB diagnostic custody limit; original rejection retained, baseline not stored."));
     // call() captures rejection only after restoring the live baseline. Compare
     // its authored inputs directly, avoiding replay/history validation here.

@@ -21,6 +21,7 @@ struct EvaluationSchedulerDiagnostics070A {
     std::size_t staticSketchExtrusions084A=0,staticSketchExtrusionJobs084A=0;
     // 084A: most completed results held before their ordered publication.
     std::size_t peakUnpublishedResults084A=0;
+    std::size_t cablePoseSolves=0,boundCableJobs=0;
 };
 EvaluationSchedulerDiagnostics070A evaluationSchedulerDiagnostics070A();
 }

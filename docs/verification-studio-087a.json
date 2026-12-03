@@ -1,0 +1,321 @@
+{
+  "iteration": "087A",
+  "version": "0.9.88",
+  "source_base": "fa128492e7d074eaba9e67a53ab96898f2324b54",
+  "system": "Windows x64, MSVC Release, Core i9-14900KF, GeForce RTX 4080 SUPER, native OCCT",
+  "studio_sha256": {
+    "control_with_identical_selection_probe": "2abe0641887096c4e8d2dbf4ce3e080e28a9cd69bbe93c1aa5b54f9c6318eb2d",
+    "087A": "45f3a6a6c92e1046f3206af003c8feaac3e20e7f8ffacc8d39c67c2ec0fa3556"
+  },
+  "frame_samples_per_mode_per_run": 40,
+  "frame_order": [
+    "086D, 087A",
+    "087A, 086D"
+  ],
+  "frame_p95_estimator": "upper empirical percentile, sorted index 38 of 40 (zero-based)",
+  "framed_fixtures": {
+    "16": {
+      "occurrences": 16,
+      "086D": {
+        "orbit_frame_p95_ms": [
+          1.937,
+          1.636
+        ],
+        "selection_p95_ms": [
+          4.464,
+          3.99
+        ]
+      },
+      "087A": {
+        "orbit_frame_p95_ms": [
+          1.463,
+          1.28
+        ],
+        "selection_p95_ms": [
+          3.856,
+          4.237
+        ]
+      }
+    },
+    "128": {
+      "occurrences": 128,
+      "086D": {
+        "orbit_frame_p95_ms": [
+          4.343,
+          4.222
+        ],
+        "selection_p95_ms": [
+          7.47,
+          8.601
+        ]
+      },
+      "087A": {
+        "orbit_frame_p95_ms": [
+          2.166,
+          1.715
+        ],
+        "selection_p95_ms": [
+          5.115,
+          4.699
+        ]
+      }
+    },
+    "512": {
+      "occurrences": 512,
+      "086D": {
+        "orbit_frame_p95_ms": [
+          11.866,
+          12.744
+        ],
+        "selection_p95_ms": [
+          6.536,
+          7.8
+        ]
+      },
+      "087A": {
+        "orbit_frame_p95_ms": [
+          3.327,
+          3.156
+        ],
+        "selection_p95_ms": [
+          6.294,
+          6.023
+        ]
+      }
+    },
+    "shared512": {
+      "occurrences": 512,
+      "086D": {
+        "orbit_frame_p95_ms": [
+          10.084,
+          9.729
+        ],
+        "selection_p95_ms": [
+          4.634,
+          5.099
+        ]
+      },
+      "087A": {
+        "orbit_frame_p95_ms": [
+          2.116,
+          2.089
+        ],
+        "selection_p95_ms": [
+          4.458,
+          4.471
+        ]
+      }
+    },
+    "bicycle": {
+      "occurrences": 12,
+      "086D": {
+        "orbit_frame_p95_ms": [
+          2.627,
+          1.866
+        ],
+        "selection_p95_ms": [
+          4.784,
+          6.016
+        ]
+      },
+      "087A": {
+        "orbit_frame_p95_ms": [
+          2.081,
+          1.93
+        ],
+        "selection_p95_ms": [
+          5.821,
+          5.531
+        ]
+      }
+    }
+  },
+  "native_rebuild_median_ms": {
+    "medium": {
+      "086D": {
+        "leaf": 20.383,
+        "early_part": 140.044,
+        "early_global": 242.902,
+        "appearance": 0.769,
+        "assembly": 13.074,
+        "full_recompute": 313.971
+      },
+      "087A": {
+        "leaf": 15.979,
+        "early_part": 139.082,
+        "early_global": 233.816,
+        "appearance": 0.805,
+        "assembly": 13.232,
+        "full_recompute": 305.271
+      },
+      "paired_initial_and_edit_identities": 32,
+      "paired_full_geometry": 6
+    },
+    "large": {
+      "086D": {
+        "leaf": 24.062,
+        "early_part": 145.096,
+        "early_global": 673.736,
+        "appearance": 1.981,
+        "assembly": 140.508,
+        "full_recompute": 802.882
+      },
+      "087A": {
+        "leaf": 20.994,
+        "early_part": 149.023,
+        "early_global": 654.673,
+        "appearance": 2.029,
+        "assembly": 145.961,
+        "full_recompute": 797.555
+      },
+      "paired_initial_and_edit_identities": 32,
+      "paired_full_geometry": 6
+    }
+  },
+  "studio_scene": [
+    {
+      "occurrences": 12,
+      "reuse": false,
+      "fixture_sha256": "39f9b0c2496f83573c4ad99b3d49f1515a61f9cb470de4602830198ffdfe5031",
+      "median_ms": {
+        "086D": 1.225,
+        "087A": 0.792
+      }
+    },
+    {
+      "occurrences": 48,
+      "reuse": false,
+      "fixture_sha256": "0a01c5b4402fc9d438940d0c962b8718ee814b279e14b76ee622b218e04ae41e",
+      "median_ms": {
+        "086D": 4.359,
+        "087A": 2.291
+      }
+    },
+    {
+      "occurrences": 144,
+      "reuse": false,
+      "fixture_sha256": "9d8ec0da6d2c4777c97b99a2317c769ef10707f09eeae8d14e28b938bf3e13ef",
+      "median_ms": {
+        "086D": 13.44,
+        "087A": 5.777
+      }
+    },
+    {
+      "occurrences": 12,
+      "reuse": true,
+      "fixture_sha256": "39f9b0c2496f83573c4ad99b3d49f1515a61f9cb470de4602830198ffdfe5031",
+      "median_ms": {
+        "086D": 0.236,
+        "087A": 0.248
+      }
+    },
+    {
+      "occurrences": 48,
+      "reuse": true,
+      "fixture_sha256": "0a01c5b4402fc9d438940d0c962b8718ee814b279e14b76ee622b218e04ae41e",
+      "median_ms": {
+        "086D": 0.577,
+        "087A": 0.608
+      }
+    },
+    {
+      "occurrences": 144,
+      "reuse": true,
+      "fixture_sha256": "9d8ec0da6d2c4777c97b99a2317c769ef10707f09eeae8d14e28b938bf3e13ef",
+      "median_ms": {
+        "086D": 1.497,
+        "087A": 1.596
+      }
+    }
+  ],
+  "resource_samples": {
+    "086D": {
+      "cycles": 100,
+      "external_textures_alive_after_close": 100,
+      "studio_private_bytes_c10_c100": [
+        201728000,
+        194846720
+      ],
+      "studio_handles_c10_c100": [
+        347,
+        347
+      ],
+      "studio_gdi_objects_c10_c100": [
+        24,
+        24
+      ],
+      "driver_vram_bytes_c10_c100": [
+        20004864,
+        73318400
+      ],
+      "native_box_worker_private_bytes_min_max": [
+        4530176,
+        4530176
+      ],
+      "native_box_worker_handles_min_max": [
+        112,
+        112
+      ]
+    },
+    "087A": {
+      "cycles": 100,
+      "external_textures_alive_after_close": 0,
+      "studio_private_bytes_c10_c100": [
+        201711616,
+        193380352
+      ],
+      "studio_handles_c10_c100": [
+        352,
+        352
+      ],
+      "studio_gdi_objects_c10_c100": [
+        24,
+        24
+      ],
+      "driver_vram_bytes_c10_c100": [
+        20004864,
+        71213056
+      ],
+      "native_box_worker_private_bytes_min_max": [
+        5222400,
+        5222400
+      ],
+      "native_box_worker_handles_min_max": [
+        112,
+        112
+      ]
+    }
+  },
+  "dependency_shapes": {
+    "wide": {
+      "1": {
+        "median_edit_ms": 1443.677,
+        "parallel_features": 0
+      },
+      "8": {
+        "median_edit_ms": 257.919,
+        "parallel_features": 72
+      }
+    },
+    "chain": {
+      "1": {
+        "median_edit_ms": 1430.456,
+        "parallel_features": 0
+      },
+      "8": {
+        "median_edit_ms": 1439.529,
+        "parallel_features": 0
+      }
+    }
+  },
+  "tests": {
+    "windows_non_studio": 217,
+    "windows_studio_selected": 37
+  },
+  "limits": [
+    "Hidden 2560 x 1440 client and completed GL back-buffer pixels. Physical presentation was unavailable on the measurement desktop.",
+    "An initial camera calibration missed the bicycle. Both arms were repeated with the same fitted camera and confirmed selection pixels.",
+    "Process GPU memory counters include allocations outside document textures.",
+    "Native scheduling is local to these fixtures and hardware."
+  ]
+}

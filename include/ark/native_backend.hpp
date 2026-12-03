@@ -28,6 +28,8 @@ DocumentDerivedPayloads nativeDocumentResults(const Document& document,NativeDoc
                                               size_t capacityBytes=maxDocumentDerivedBytes,size_t capacityEntries=maxDocumentDerivedEntries);
 arkjson::Value stageNativeDocumentResults(Document& document,DocumentDerivedPayloads records);
 arkjson::Value nativeWorkerRequest(const arkjson::Value& request);
+// Display-only worker result; retains the validated channels without an expanded JSON number tree.
+NativePayload nativeDisplayTessellation(const arkjson::Value& request);
 // Aggregate identity for a fully resolved host boolean sequence. On a miss one
 // worker request runs every pairwise step; portable hits validate the saved
 // final B-rep in the worker, never replaying the intermediate CSG.

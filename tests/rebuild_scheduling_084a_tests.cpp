@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -87,6 +88,113 @@ void sameEvaluation(const Document& a,const Document& b,const std::string& label
         const auto x=a.evaluationCache.find(feature.id);const auto y=b.evaluationCache.find(feature.id);check((x==a.evaluationCache.end())==(y==b.evaluationCache.end()),label+": cache custody differs");
         if(x==a.evaluationCache.end())continue;const auto& p=x->second.fingerprints;const auto& q=y->second.fingerprints;
         check(x->second.key==y->second.key&&x->second.generation==y->second.generation&&p.definition==q.definition&&p.context==q.context&&p.parameters==q.parameters&&p.dependencies==q.dependencies&&p.tessellation==q.tessellation,label+": cache key, generation or fingerprint differs");
+    }
+}
+
+V cableBatchFixture(){
+    V commands=json(R"([
+      {"op":"param.set","name":"CableRadius","expr":"0.5"},
+      {"op":"feature.add","name":"Base","type":"native_solid","native":{"op":"box"},"p":{"width":8,"depth":8,"height":3}},
+      {"op":"feature.add","name":"Wrist","type":"native_solid","native":{"op":"box"},"p":{"width":6,"depth":6,"height":3}},
+      {"op":"assembly.add","name":"Base mount","feature":1,"fixed":true},
+      {"op":"assembly.add","name":"Wrist mount","feature":2,"p":{"tx":90}},
+      {"op":"assembly.add","name":"Pattern carrier","feature":1,"pattern":{"type":"linear","count":4,"dx":10,"skips":[2],"carry_frame":[1,0,0,0,0,1,0,0,0,0,1,0,12,4,0,1]}},
+      {"op":"assembly.add","name":"Rotary carrier","feature":2,"pattern":{"type":"circular","axis":"Z","count":3,"step":30}}
+    ])");
+    for(int i=0;i<8;++i){
+        if(i==1||i==7){
+            auto spacer=json(R"({"op":"feature.add","type":"box","p":{"dx":5,"dy":5,"dz":3}})");
+            spacer.set("name",V::makeStr("Mount spacer "+std::to_string(i)));commands.arr.push_back(std::move(spacer));
+        }
+        auto cable=json(R"({"op":"feature.add","type":"cable_route","inputs":[1,2],"native":{
+          "route_mode":"spline","start":{"node":1,"reference":"origin","offset":[0,0,0]},
+          "end":{"node":2,"reference":"origin","offset":[0,0,15]},
+          "waypoints":[[30,8,6],{"node":2,"offset":[-30,-5,12]}],"radius":0.5,"bend_radius":3}})");
+        cable.set("name",V::makeStr("Routed link "+std::to_string(i)));auto native=*cable.find("native");
+        auto start=*native.find("start");start.set("offset",json("[0,"+std::to_string(i*2)+",0]"));native.set("start",std::move(start));
+        native.set("radius",i==4?V::makeStr("CableRadius"):V::makeNum(.52+.005*i));cable.set("native",std::move(native));commands.arr.push_back(std::move(cable));
+    }
+    return commands;
+}
+
+void boundCables(bool benchmark){
+    Env disk("ARK_NATIVE_RESULT_CACHE","0"),nativeThreads("ARK_NATIVE_THREADS","1");
+    AgentSession setup;setup.suppressIterationHistory();setup.suppressFailureCapture();apply(setup,cableBatchFixture());
+    AgentSession serial,parallel;
+    for(auto* session:{&serial,&parallel}){session->suppressIterationHistory();session->suppressFailureCapture();session->document=setup.document;}
+    auto movement=[](int step){return json("[{\"op\":\"assembly.edit\",\"id\":2,\"p\":{\"tx\":"+std::to_string(90+step)+",\"ry\":"+std::to_string(step*2)+"}}]");};
+    std::vector<double> serialMs,parallelMs;V result=V::makeObj();
+    const int count=benchmark?4:1;
+    for(int step=1;step<=count;++step){
+        auto run=[&](AgentSession& s,int workers,std::vector<double>& times){
+            Env limit("ARK_FEATURE_THREADS",std::to_string(workers));
+            const auto start=std::chrono::steady_clock::now();apply(s,movement(step));
+            times.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+            return evaluationSchedulerDiagnostics070A();
+        };
+        EvaluationSchedulerDiagnostics070A s,p;
+        if(step%2){s=run(serial,1,serialMs);p=run(parallel,4,parallelMs);}
+        else{p=run(parallel,4,parallelMs);s=run(serial,1,serialMs);}
+        check(s.cablePoseSolves==1&&s.boundCableJobs==0,"Serial cables should share one resolved pose");
+        check(p.cablePoseSolves==1,"Parallel cables resolved the same pose repeatedly");
+        if(p.resourcePolicy.featureWorkers>=2&&p.resourcePolicy.payloadLimitBytes>16*1024*1024)
+            check(p.boundCableJobs>=2,"Independent occurrence-bound cables did not reach the worker pool");
+        result.set("last_parallel_jobs",V::makeNum(p.boundCableJobs));
+        result.set("last_pose_solves",V::makeNum(p.cablePoseSolves));
+        for(size_t i=0;i<serial.document.features.size();++i)if(serial.document.features[i].type==FeatureType::CableRoute){
+            const auto& a=serial.document.evalBodies[i];const auto& b=parallel.document.evalBodies[i];
+            for(const auto* key:{"brep_base64","topology","electronics"}){
+                const auto* left=a.nativeData.find(key);const auto* right=b.nativeData.find(key);
+                check(left&&right&&left->dump()==right->dump(),std::string("Cable output differs: ")+key);
+            }
+            check(a.baked->pos==b.baked->pos&&a.baked->idx==b.baked->idx&&a.baked->nrm==b.baked->nrm,"Cable display buffers differ between workers");
+            check(field(*a.nativeData.find("report"),"occurrence_binding_report").dump()==field(*b.nativeData.find("report"),"occurrence_binding_report").dump(),"Occurrence binding provenance differs");
+        }
+    }
+    const auto revision=parallel.revision;const auto before=documentToJson(parallel.document);
+    auto invalid=movement(9);invalid.arr.push_back(json(R"({"op":"param.set","name":"CableRadius","expr":"-0.1"})"));
+    V rejection1,rejection4;{Env limit("ARK_FEATURE_THREADS","1");rejection1=call(serial,invalid);}
+    {Env limit("ARK_FEATURE_THREADS","4");rejection4=call(parallel,invalid);}
+    check(field(rejection1,"isError").b&&field(rejection4,"isError").b&&field(field(rejection1,"structuredContent"),"error").str==field(field(rejection4,"structuredContent"),"error").str,"Cable rejection changed with pool size");
+    check(revision==parallel.revision&&before==documentToJson(parallel.document),"An invalid cable published a partial assembly");
+    if(benchmark){
+        V a=V::makeArr(),b=V::makeArr();for(double t:serialMs)a.arr.push_back(V::makeNum(t));for(double t:parallelMs)b.arr.push_back(V::makeNum(t));
+        result.set("serial_ms",a);result.set("parallel_ms",b);std::cout<<result.dump()<<'\n';
+    }
+}
+
+void literalCableWithMetadata(){
+    AgentSession s;s.suppressIterationHistory();s.suppressFailureCapture();
+    apply(s,json(R"([{"op":"param.set","name":"r","expr":0.5},
+      {"op":"feature.add","type":"box","name":"Fixture","p":{"dx":5,"dy":5,"dz":5}},
+      {"op":"assembly.add","feature":1,"name":"Mount","fixed":true},
+      {"op":"feature.add","name":"Free cable","type":"cable_route","inputs":[1],
+       "native":{"start":[0,0,0],"end":[15,0,0],"radius":"r","notes":{"node":1}}}])"));
+    apply(s,json(R"([{"op":"param.set","name":"r","expr":0.6}])"));
+    check(!s.document.evalBodies.back().nativeData.find("report")->find("occurrence_binding_report"),
+          "A metadata node was reported as an occurrence binding on a literal cable");
+}
+
+void consumedDisplayIsDeferred(){
+    AgentSession session;session.suppressIterationHistory();session.suppressFailureCapture();
+    Env nativeMemo("ARK_NATIVE_BODY_CACHE","0");
+    const auto commands=json(R"([{"op":"feature.add","name":"Plate","type":"native_solid","native":{"op":"box"},"p":{"width":12,"depth":11,"height":3}},{"op":"feature.add","name":"Rounded","type":"native_solid","inputs":[1],"native":{"op":"fillet","edges":["edge.x.ymin.zmin"]},"p":{"radius":0.5}}])");
+    apply(session,commands);
+    const auto& stock=session.document.evalBodies.front();
+    check(stock.baked && stock.baked.displayPending(),"Consumed exact stock allocated a display mesh eagerly");
+    const auto bounds=stock.bbox();const auto triangles=stock.baked.triangleCount();
+    check(bounds.valid()&&triangles>0&&stock.baked.displayPending(),"Volume bounds or triangle counters materialized a consumed mesh");
+    const Mesh expected=stock.nativeData.displayMesh();
+    auto copy=stock.baked;
+    auto parallel=std::async(std::launch::async,[copy]{return copy.get();});
+    const auto* rendered=stock.baked.get();
+    check(parallel.get()==rendered&&!stock.baked.displayPending(),"Concurrent display requests must share one immutable mesh");
+    check(rendered->pos==expected.pos&&rendered->idx==expected.idx&&rendered->nrm==expected.nrm&&triangles==expected.triCount(),"Deferred display or normals differ from the native producer");
+    auto changed=copy;changed.mutate([](Mesh& mesh){mesh.pos[0]+=10;});
+    check(copy.get()==rendered&&rendered->pos==expected.pos&&changed.get()!=rendered,"Deferred mesh mutation escaped its owning value");
+    for(const char* raw:{R"({"mesh":{"pos":[0,0,0],"idx":[0,0,1]}})",R"({"mesh":{"pos":[100000001,0,0],"idx":[0,0,0]}})"}){
+        bool rejected=false;try{(void)MeshSnapshot::fromNative(NativePayload(json(raw)));}catch(const std::exception&){rejected=true;}
+        check(rejected,"Invalid native display input was admitted pending validation");
     }
 }
 
@@ -244,13 +352,14 @@ void nativeIdentityAndCacheTrim(const fs::path& root){
 #endif
 #endif
 }
-int main(){try{
+int main(int argc,char** argv){try{
 #ifdef ARK_REBUILD_SCHEDULING_NATIVE_TESTS
     // Private native result cache for the whole run; the user's cache is untouched.
     const auto root=fs::temp_directory_path()/("ark-rebuild-084a-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directories(root/"cache");
     struct Cleanup {fs::path path;~Cleanup(){std::error_code e;fs::remove_all(path,e);}} cleanup{root};
     Env directory("ARK_NATIVE_CACHE_DIRECTORY",(root/"cache").string());
-    staticExtrusionParityAndVetoes();staticExtrusionCancellation();reopenedIdenticalRequestsAreDeterministic(root);
+    if(argc==2&&std::string(argv[1])=="--profile-cables"){boundCables(true);return 0;}
+    literalCableWithMetadata();boundCables(false);consumedDisplayIsDeferred();staticExtrusionParityAndVetoes();staticExtrusionCancellation();reopenedIdenticalRequestsAreDeterministic(root);
 #ifdef _WIN32
     nativeIdentityAndCacheTrim(root);
 #endif

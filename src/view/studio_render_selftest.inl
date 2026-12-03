@@ -55,6 +55,12 @@ static int studioRenderSelfTest(HDC dc,const std::string& output){
  // to a human's saved settings while using the same checkbox dispatch.
  drawFrame(dc);glFinish();g_dialogShot=output+".system-options.png";g_dialogOverrides={"1","0","1","1","0","2","0.72","1","1"};g_dialogSmoke=3;graphicsDialog();g_dialogSmoke=0;g_dialogShot.clear();if(!g_pathTracing||!std::filesystem::is_regular_file(output+".system-options.png"))return fail(785,"System options path-tracing checkbox did not activate or capture");
  auto tracedFirst=capture(".path-1spp.png");if(!tracedFirst||!g_trace.active||g_trace.samples!=1)return fail(786,"Actual GPU path tracer failed to render one sample");
+ for(bool playing:{false,true}){
+    g_bakedMotions.playing=playing;g_bakedMotions.scrubbing=!playing;drawFrame(dc);glFinish();
+    if(g_trace.active||g_trace.samples||!g_pathTracing)return fail(786,"Progressive lighting rendered stale samples during motion");
+ }
+ g_bakedMotions.playing=g_bakedMotions.scrubbing=false;drawFrame(dc);glFinish();
+ if(!g_trace.active||g_trace.samples!=1)return fail(786,"Progressive lighting did not restart on the settled pose");
  std::vector<double> timing;for(int sample=1;sample<32;++sample){auto start=std::chrono::steady_clock::now();drawFrame(dc);glFinish();timing.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());}
  if(g_trace.samples!=32||glGetError()!=GL_NO_ERROR)return fail(787,"Accumulation failed to advance consistently");
  auto traced=capture(".path-33spp.png");if(!traced||traced==tracedFirst||traced==edges)return fail(788,"Progressive ray samples do not change the image");

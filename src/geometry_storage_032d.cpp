@@ -77,6 +77,8 @@ struct NativePayload::Storage {
         if(encodedMetadata.empty())return metadata;
         std::call_once(metadataOnce,[&]{V next;const auto text=metadataOriginalBytes?decodeMetadata(encodedMetadata,metadataOriginalBytes):encodedMetadata;if(!arkjson::parse(text,next))throw std::runtime_error("Retained native metadata decode failed");const auto bytes=allocation(next);decodedMetadata=std::move(next);decodedAllocation.store(bytes,std::memory_order_release);});return decodedMetadata;
     }
+    Storage(V value,std::vector<double> pos,std::vector<u32> idx)
+        :metadata(std::move(value)),positions(std::move(pos)),indices(std::move(idx)),packed(true){}
     explicit Storage(V value):metadata(std::move(value)){
         auto* mesh=member(metadata,"mesh");if(!mesh||mesh->t!=V::Obj)return;
         // A manually constructed Value may contain duplicate object keys. Keep
@@ -101,6 +103,11 @@ struct NativePayload::Storage {
         return expanded;
     }
 };
+NativePayload NativePayload::fromTransport(V metadata,std::vector<double> pos,std::vector<u32> idx){
+    NativePayload result;
+    result.storage_=std::make_shared<const Storage>(std::move(metadata),std::move(pos),std::move(idx));
+    return result;
+}
 NativePayload::NativePayload(V value):storage_(std::make_shared<const Storage>(std::move(value))){}
 NativePayload& NativePayload::operator=(V value){storage_=std::make_shared<const Storage>(std::move(value));return *this;}
 const V& NativePayload::metadata() const{return storage_?storage_->meta():empty();}
@@ -130,4 +137,76 @@ Mesh NativePayload::displayMesh() const{
     for(u32 value:mesh.idx)if(value>=mesh.vertCount())throw std::runtime_error("Invalid native mesh index");
     mesh.computeNormals();return mesh;
 }
+
+bool NativePayload::checkedDisplayCounts(size_t& vertices,size_t& triangles,AABB& bounds) const{
+    if(!packedMesh())return false;
+    const auto& p=storage_->positions;
+    const auto& indices=storage_->indices;
+    if(p.empty()||indices.empty()||p.size()%3||indices.size()%3)throw std::runtime_error("Invalid native mesh buffers");
+    vertices=p.size()/3;triangles=indices.size()/3;
+    bounds=AABB{};
+    for(size_t i=0;i<p.size();i+=3){
+        if(!std::isfinite(p[i])||!std::isfinite(p[i+1])||!std::isfinite(p[i+2])||
+           std::abs(p[i])>1e8||std::abs(p[i+1])>1e8||std::abs(p[i+2])>1e8)
+            throw std::runtime_error("Invalid native mesh coordinate");
+        bounds.grow(Vec3{static_cast<float>(p[i]),static_cast<float>(p[i+1]),static_cast<float>(p[i+2])});
+    }
+    for(u32 index:indices)if(index>=vertices)throw std::runtime_error("Invalid native mesh index");
+    return true;
+}
+
+struct MeshSnapshot::Deferred {
+    NativePayload source;
+    std::weak_ptr<const void> sourceIdentity;
+    std::mutex sourceMutex;
+    size_t vertices=0,triangles=0;
+    AABB bounds;
+    std::once_flag once;
+    Mesh mesh;
+    std::atomic<bool> ready{false};
+};
+
+MeshSnapshot MeshSnapshot::fromNative(const NativePayload& payload){
+    size_t vertices=0,triangles=0;AABB bounds;
+    if(!payload.checkedDisplayCounts(vertices,triangles,bounds))return std::make_unique<Mesh>(payload.displayMesh());
+    auto data=std::make_shared<Deferred>();
+    data->vertices=vertices;data->triangles=triangles;data->bounds=bounds;
+    data->source=payload;data->sourceIdentity=payload.weakOwner();
+    MeshSnapshot result;result.deferred_=std::move(data);return result;
+}
+const Mesh* MeshSnapshot::materializeDeferred() const{
+    auto& data=*deferred_;
+    std::call_once(data.once,[&]{
+        data.mesh=data.source.displayMesh();
+        std::lock_guard lock(data.sourceMutex);
+        data.source=NativePayload{};
+        data.ready.store(true,std::memory_order_release);
+    });
+    return &data.mesh;
+}
+size_t MeshSnapshot::triangleCount() const{
+    return deferred_?deferred_->triangles:mesh_?mesh_->triCount():0;
+}
+bool MeshSnapshot::matchesNativeDisplay(const NativePayload& payload) const{
+    auto owner=deferred_?deferred_->sourceIdentity.lock():nullptr;
+    return owner&&owner.get()==payload.ownerIdentity();
+}
+size_t MeshSnapshot::allocatedChannelBytes() const{
+    const auto* mesh=deferred_?(deferred_->ready.load(std::memory_order_acquire)?&deferred_->mesh:nullptr):mesh_.get();
+    return mesh?(mesh->pos.capacity()+mesh->nrm.capacity())*sizeof(f32)+mesh->idx.capacity()*sizeof(u32):0;
+}
+size_t MeshSnapshot::allocationAllowance(const NativePayload* companion) const{
+    if(deferred_){
+        size_t bytes=sizeof(Deferred)+deferred_->vertices*6*sizeof(f32)+deferred_->triangles*3*sizeof(u32);
+        if(!companion||!matchesNativeDisplay(*companion)){
+            std::lock_guard lock(deferred_->sourceMutex);
+            bytes+=deferred_->source.allocatedBytes();
+        }
+        return bytes;
+    }
+    return mesh_?sizeof(Mesh)+allocatedChannelBytes():0;
+}
+AABB MeshSnapshot::bounds() const{return deferred_?deferred_->bounds:mesh_?mesh_->computeBBox():AABB{};}
+bool MeshSnapshot::displayPending() const{return deferred_&&!deferred_->ready.load(std::memory_order_acquire);}
+
 }

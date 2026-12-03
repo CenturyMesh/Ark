@@ -102,6 +102,9 @@ typedef ptrdiff_t GLsizeiptr;
 #include "ark/agent_activity.hpp"
 #include "ark/bom.hpp"
 #include "ark/mesh_analysis.hpp"
+#include "occurrence_pick_index.hpp"
+#include "ark/display_tessellation.hpp"
+#include "ark/resource_policy_071d.hpp"
 #include "ark/mesh_model.hpp"
 #include "ark/notch.hpp"
 #include "ark/source_tube.hpp"
@@ -182,6 +185,7 @@ typedef void (APIENTRY *PFNGLUNIFORM1FPROC)(GLint,GLfloat);
 typedef void (APIENTRY *PFNGLUNIFORM2FPROC)(GLint,GLfloat,GLfloat);
 typedef void (APIENTRY *PFNGLUNIFORM3FPROC)(GLint,GLfloat,GLfloat,GLfloat);
 typedef void (APIENTRY *PFNGLUNIFORM4FPROC)(GLint,GLfloat,GLfloat,GLfloat,GLfloat);
+using DrawElementsInstancedProc = void (APIENTRY*)(GLenum, GLsizei, GLenum, const void*, GLsizei);
 typedef void (APIENTRY *PFNGLUNIFORMMATRIX4FVPROC)(GLint,GLsizei,GLboolean,const GLfloat*);
 typedef void (APIENTRY *PFNGLGENVERTEXARRAYSPROC)(GLsizei,GLuint*);
 typedef void (APIENTRY *PFNGLBINDVERTEXARRAYPROC)(GLuint);
@@ -219,6 +223,7 @@ typedef void (APIENTRY *PFNGLTEXBUFFERPROC)(GLenum,GLenum,GLuint);
  X(PFNGLUNIFORM3FPROC,           glUniform3f) \
  X(PFNGLUNIFORM2FPROC,           glUniform2f) \
  X(PFNGLUNIFORM4FPROC,           glUniform4f) \
+ X(DrawElementsInstancedProc, glDrawElementsInstanced) \
  X(PFNGLUNIFORMMATRIX4FVPROC,    glUniformMatrix4fv) \
  X(PFNGLGENVERTEXARRAYSPROC,     glGenVertexArrays) \
  X(PFNGLBINDVERTEXARRAYPROC,     glBindVertexArray) \
@@ -248,6 +253,8 @@ static WGLCHOOSEPFARB      wglChoosePixelFormatARB_=nullptr;
 static WGLCREATECTXATTRIBS wglCreateContextAttribsARB_=nullptr;
 
 static bool g_headless=false;
+// UI-thread signals. A frame can both consume an input and discover a clock-driven visual.
+static bool g_studioFrameRequested=true,g_studioClockVisual=false;
 #include "shader_cache.inl"
 static GLuint mkShader(GLenum type,const char* src){
     GLuint s=glCreateShader(type);
@@ -313,13 +320,27 @@ static std::vector<std::string> g_instanceNames;
 static std::vector<Mat4> g_instanceWorld;
 static AssemblyDiagnostics g_assemblyDiagnostics;
 static AssemblyMotionProgram g_motionProgram;static u64 g_motionRevision=std::numeric_limits<u64>::max(),g_motionDriver=0;
-struct ComponentMove {bool armed=false,dragging=false,active=false;u64 revision=0,epoch=0,driver=0;int x=0,y=0;double delta=0,pointerCoordinate=0,pointerAngle=0;Vec3 radial,dragPlaneNormal,pointerWorld;AssemblyManipulationProgram program;std::shared_ptr<AssemblyManipulationPath> path;AssemblyManipulationJoint joint;std::vector<Mat4> baseline;};
+struct ComponentMove {bool armed=false,dragging=false,active=false;u64 revision=0,epoch=0,driver=0;int x=0,y=0;double delta=0,pointerCoordinate=0,pointerAngle=0;Vec3 radial,dragPlaneNormal,pointerWorld;AssemblyManipulationProgram program;std::shared_ptr<AssemblyManipulationPath> path;AssemblyManipulationJoint joint;std::vector<Mat4> baseline;
+    std::string parameter;
+    std::chrono::steady_clock::time_point lastPoseInput{};
+    std::vector<size_t> movingSlots,previewSlots;
+    bool hasCables=false,checkedCableSkin=false,canSkinCables=false,preparationAttempted=false;
+    size_t inputSamples=0,publishedPoses=0;
+    u64 workerToken=0,requestSequence=0,displaySequence=0;double requestedDelta=0;
+    bool rigidOnly=false,radialTracking=false,pending=false;
+    double tangentX=.35,tangentY=0,pendingDelta=0;
+};
 static ComponentMove g_componentMove;
+static bool g_collectingJointInput=false;
 static bool g_componentCablePreview=false;
+static size_t g_cableStreamBytes088=0,g_peakCableStreamBytes088=0;
 static void displayComponentCables(const std::map<u64,Mesh>&);
+static bool prepareManualCablePreview088(const AssemblyManipulationProgram&,const std::vector<u64>&);
+static bool sampleManualCablePreview088(const std::vector<AssemblyPlacement>&);
+static bool manualCablePreviewVisible088();
 struct ComponentDragIntent {bool pending=false;int x=0,y=0;u64 revision=0,epoch=0;};
 static ComponentDragIntent g_componentDragIntent;
-static void armComponentMove();static void cancelComponentMove(bool restore=true);static void applyComponentMove();
+static void armComponentMove();static void cancelComponentMove(bool restore=true);static void applyComponentMove(bool interactiveRelease=false);
 static bool g_motionActive=false,g_motionPlaying=false;static double g_motionTime=0,g_motionRpm=60;static std::string g_motionRpmExpression="cadence_rpm";
 static arkjson::Value g_motionReport;
 static int g_selectedMate=-1;
@@ -458,6 +479,8 @@ static std::optional<UsageReceipt> g_currentUsageReceipt,g_pendingUsageReceipt;
 static unsigned g_deferredUsageCount=0;
 static std::deque<std::unique_ptr<UiToolRequest>> g_toolQueue;
 static bool g_uiReady=false,g_busy=false,g_busyClosePending=false,g_busyTestMode=false;
+struct BusyFeatureProgress {u64 id=0;std::string name;size_t index=0,total=0;bool completed=false,reused=false;};
+static std::mutex g_busyProgressMutex;static BusyFeatureProgress g_busyFeatureProgress;
 static bool g_preparingEdit=false,g_authoringUiTestMode=false;static RECT g_authoringCancelRect{};static std::atomic_uint g_authoringTestDelayMs{0};static std::function<void()> g_authoringPumpTest;static std::function<bool()> g_authoringExternalCancel;static std::unique_ptr<AsyncAuthoringWorker> g_authoringWorker;
 static arkjson::Value prepareAuthoringWithProgress(const arkjson::Value& args);
 static unsigned g_busyTestDelayMs=0,g_busyFrameCount=0,g_busyPumpCount=0;
@@ -468,7 +491,8 @@ static std::chrono::steady_clock::time_point g_busyStarted;
 static arkjson::Value callSessionWithProgress(const std::string& tool,const arkjson::Value& args,std::function<arkjson::Value()> operation={});
 static GLuint sketchVao=0,sketchVbo=0,canvasVao=0,canvasVbo=0,g_canvasMissing=0;static bool g_sketchGpuDirty=true;static std::vector<float> g_sketchLines,g_sketchPoints,g_constraintHighlightLines,g_datumLines,g_sketchFill,g_datumFill;static AABB g_sketchBounds;
 struct CanvasTexture { std::string path; unsigned long long stamp=0; bool missing=true; GLuint tex=0; };
-static std::vector<CanvasTexture> g_canvasTextures;
+static std::vector<CanvasTexture> g_canvasTextures, g_interfaceTextures;
+static void releaseUnusedDocumentTextures();
 
 
 static std::vector<Zone>    g_zones;
@@ -486,6 +510,7 @@ static std::thread g_pricingWorker;static PricingCatalog g_pricing;static bool g
 static constexpr UINT WM_ARK_PRICE=WM_APP+26,WM_ARK_TEAM=WM_APP+27;
 static std::array<AssistantUsage,teamCapacity> g_teamLiveUsage{};static std::string g_activeToolRole,g_activeToolName,g_liveStepLabel;static u64 g_liveCompletedSteps=0;
 #include "agent_presence_state.inl"
+#include "recorded_pose_interval_088a.inl"
 #include "baked_motions_state.inl"
 #include "inertial_state_056c.inl"
 #include "rubber_state_059c.inl"
@@ -493,6 +518,10 @@ static std::array<AssistantUsage,teamCapacity> g_teamLiveUsage{};static std::str
 #include "transmission_state_061c.inl"
 #include "media_playback_state.inl"
 static void restoreMotionCables054B();static void shutdownMotionCables054B();
+static void shutdownJointWork088();
+static void discardPosePreparation088();
+static bool deferredJointCommitActive088();
+static std::optional<arkjson::Value> publishDeferredJointResult088(const arkjson::Value&);
 #include "exploded_view_state.inl"
 struct DraftSketchView {arkjson::Value commands;std::vector<float> lines;std::string role,step;bool committed=false;std::vector<float> fill,points;};static std::map<std::pair<std::string,std::string>,DraftSketchView> g_draftViews;static std::map<std::string,DraftSketchView> g_committedRoleSketches;
 static std::vector<Parameter> g_draftParameters;static std::vector<DatumPlane> g_draftPlaneDefinitions;
@@ -802,11 +831,12 @@ void main(){
 })";
 static const char* VS_SOLID=R"(#version 330 core
 layout(location=0) in vec3 P; layout(location=1) in vec3 N;
-uniform mat4 vp,model; uniform float outline;
+uniform mat4 vp,model,modelBatch[32]; uniform bool instanced; uniform float outline;
 out vec3 nrm,wpos,lpos,lnrm;
 void main(){
  vec3 p=P; if(outline>0.)p+=N*outline;
- vec4 w=model*vec4(p,1.); wpos=w.xyz; nrm=transpose(inverse(mat3(model)))*N; lpos=P;lnrm=N;
+ mat4 world=instanced?modelBatch[gl_InstanceID]:model;
+ vec4 w=world*vec4(p,1.); wpos=w.xyz; nrm=transpose(inverse(mat3(world)))*N; lpos=P;lnrm=N;
  gl_Position=vp*w;
 })";
 static const char* FS_BUSY=R"(#version 330 core
@@ -818,8 +848,8 @@ in vec3 nrm,wpos,lpos,lnrm;out vec4 o;uniform vec3 color,eye;
 void main(){vec3 n=normalize(nrm),v=normalize(eye-wpos),l=normalize(vec3(-.35,.85,.48));float key=max(dot(n,l),0.),fill=max(dot(n,normalize(vec3(.70,.25,-.55))),0.);float gloss=.035*pow(max(dot(n,normalize(l+v)),0.),24.);o=vec4(color*(.76+.20*key+.08*fill)+vec3(gloss),1.);})";
 static const char* VS_GEOM=R"(#version 330 core
 layout(location=0) in vec3 P; layout(location=1) in vec3 N;
-uniform mat4 view,proj,model; out vec3 vpos,vn;
-void main(){vec4 v=view*model*vec4(P,1.); vpos=v.xyz; vn=mat3(view)*transpose(inverse(mat3(model)))*N; gl_Position=proj*v;}
+uniform mat4 view,proj,model,modelBatch[32]; uniform bool instanced; out vec3 vpos,vn;
+void main(){mat4 world=instanced?modelBatch[gl_InstanceID]:model; vec4 v=view*world*vec4(P,1.); vpos=v.xyz; vn=mat3(view)*transpose(inverse(mat3(world)))*N; gl_Position=proj*v;}
 )";
 static const char* FS_GEOM=R"(#version 330 core
 in vec3 vpos,vn; out vec4 o; uniform float hardSurface,depthFar,cameraOrtho;
@@ -1122,6 +1152,7 @@ static void rebuildSketchOverlay(){
     refreshSelectionLines();
 }
 static void includeCanvasBounds(){
+    if(g_doc.canvases.empty())return;
     ExprEnv env=g_doc.buildEnv();
     for(const auto& canvas:g_doc.canvases){
         bool okWidth=false,okHeight=false;
@@ -1131,7 +1162,14 @@ static void includeCanvasBounds(){
         catch(...){}
     }
 }
+#include "scene_preparation.inl"
+#include "occurrence_picking_088a.inl"
+static void resetSelectedBodyGlow088();
+static void resetScreenDetail088();
+static void screenDetailPoseChanged088();
+static void bindScreenDetail088();
 static void rebuildScene(bool evaluate=false){
+    resetOccurrencePicking();resetScreenDetail088();resetSelectedBodyGlow088();
     g_displayMeshAllocationError078.clear();
     restoreMotionCables054B();
     const auto sceneStarted=std::chrono::steady_clock::now();g_sceneRebuiltParts=0;g_sceneReusedParts=0;
@@ -1139,6 +1177,7 @@ static void rebuildScene(bool evaluate=false){
     auto previousIds=g_bodyIds,previousNodes=g_instanceIds;auto previousCopies=g_instanceCopies;auto previousHidden=g_hiddenBodies;
     const bool hadSelection=selBody>=0&&(size_t)selBody<g_bodyIds.size();const u64 selectedFeature=hadSelection?g_bodyIds[(size_t)selBody]:0,selectedNode=hadSelection?g_instanceIds[(size_t)selBody]:0;const int selectedCopy=hadSelection?g_instanceCopies[(size_t)selBody]:0;
     if(evaluate)g_doc.recompute();
+    releaseUnusedDocumentTextures();
     std::unordered_map<u64,const Body*> bodies;for(const auto& body:g_doc.evalBodies)bodies.emplace(body.id,&body);
     if(g_allSheetsFlat||g_allSheetsPlaying){g_sheetProgress.clear();g_sheetFlatViews.clear();}
     g_allSheetsFlat=false;g_allSheetsPlaying=false;g_flatShowChassis=false;g_allSheetsStage=0;g_stockMode=false;g_stockFeatureId=0;g_stockReport=arkjson::Value{};
@@ -1153,30 +1192,29 @@ static void rebuildScene(bool evaluate=false){
         for(auto& b:g_doc.evalBodies)if(!consumed.count(b.id)){auto* f=g_doc.find(b.id);placements.push_back({0,b.id,f?f->name:"Body",Mat4{},true});}
     }else if(!resolveAssembly(g_doc,placements,error,&g_assemblyDiagnostics)){g_error=true;g_status=error;}
     if(g_selectedMate>=(int)g_doc.mates.size())g_selectedMate=-1;
+    auto plans=prepareSceneDefinitions(placements,bodies);
     auto oldCpu=std::move(g_cpuMeshes);auto oldPicks=std::move(g_partPicks);auto oldReports=std::move(g_reports);auto oldBvhs=std::move(g_bvhs);auto oldGpu=std::move(g_meshes);auto oldEdges=std::move(g_edgeLines);auto oldCache=std::move(g_scenePartCache);
     struct ReleasePrevious {std::vector<GPUMesh>& meshes;std::vector<GPULines>& edges;~ReleasePrevious(){for(auto& mesh:meshes)releaseMesh(mesh);for(auto& lines:edges){if(lines.vbo)glDeleteBuffers(1,&lines.vbo);if(lines.vao)glDeleteVertexArrays(1,&lines.vao);}if(g_bodyIds.empty())trimDisplayMeshCache056(0);}} releasePrevious{oldGpu,oldEdges};
     g_cpuMeshes.clear();g_partPicks.clear();g_reports.clear();g_bvhs.clear();g_meshes.clear();g_edgeLines.clear();g_scenePartCache.clear();
     g_bodyIds.clear();g_instanceIds.clear();g_instanceCopies.clear();g_instanceNames.clear();g_instanceWorld.clear();g_instancePart.clear();
     g_tubeInfo.clear();g_triangleCount=0;g_sceneBounds=AABB{};
-    std::unordered_map<u64,size_t> previousParts;for(size_t i=0;i<oldCache.size();++i)previousParts.emplace(oldCache[i].feature,i);
     std::unordered_map<u64,size_t> parts;
     for(auto& placement:placements){
         if(!placement.visible)continue;
         auto part=parts.find(placement.feature);
         if(part==parts.end()){
             auto foundBody=bodies.find(placement.feature);if(foundBody==bodies.end())continue;const Body* body=foundBody->second;
-            size_t i=g_cpuMeshes.size();auto evaluated=g_doc.evaluationCache.find(body->id);auto previous=previousParts.find(body->id);
-            const auto* source=g_doc.find(body->id);
-            // Analytic bodies can be promoted to native references by a read
-            // query without changing the evaluation cache owner. Include the
-            // actual reference registry so picking follows that promotion.
+            size_t i=g_cpuMeshes.size();
+            const auto evaluated=g_doc.evaluationCache.find(body->id);
+            auto& plan=plans.at(body->id);
+            const size_t prior=plan.prior;
             const auto nativeOwner=body->nativeData.weakOwner();
-            const bool stable=source&&source->type!=FeatureType::SheetMetal&&source->type!=FeatureType::SourceSheet&&source->type!=FeatureType::Suspension&&source->type!=FeatureType::NotchedTube&&source->type!=FeatureType::SourceTube&&source->type!=FeatureType::Tube;
-            const size_t prior=previous==previousParts.end()?oldCache.size():previous->second;
-            if(g_sceneReuseEnabled&&stable&&evaluated!=g_doc.evaluationCache.end()&&prior<oldCpu.size()&&prior<oldPicks.size()&&prior<oldReports.size()&&prior<oldBvhs.size()&&prior<oldGpu.size()&&prior<oldEdges.size()&&oldCache[prior].body.lock()==evaluated->second.body&&oldCache[prior].gpuSerial==oldGpu[prior].serial&&oldCache[prior].hadNativeOwner==(body->nativeData.ownerIdentity()!=nullptr)&&oldCache[prior].nativeOwner.lock()==nativeOwner.lock()){
+            if(plan.reuse){
                 g_cpuMeshes.push_back(std::move(oldCpu[prior]));g_partPicks.push_back(std::move(oldPicks[prior]));g_reports.push_back(oldReports[prior]);g_bvhs.push_back(std::move(oldBvhs[prior]));g_meshes.push_back(oldGpu[prior]);oldGpu[prior]={};g_edgeLines.push_back(oldEdges[prior]);oldEdges[prior]={};g_scenePartCache.push_back(oldCache[prior]);part=parts.emplace(body->id,i).first;++g_sceneReusedParts;
             }else{
-            ++g_sceneRebuiltParts;Mesh display=body->tessellate(g_doc.tessOpt);bool nativeMesh=true;
+            ++g_sceneRebuiltParts;
+            Mesh display=plan.prepared ? std::move(plan.prepared->mesh) : body->tessellate(g_doc.tessOpt);
+            bool nativeMesh=true;
             if(auto* f=g_doc.find(body->id);f&&(f->type==FeatureType::SheetMetal||f->type==FeatureType::SourceSheet)){
                 double progress=g_sheetProgress.count(body->id)?g_sheetProgress[body->id]:g_sheetFlatViews[body->id]?0.:1.;
                 if(progress<=0){if(auto* flat=body->nativeData.find("flat_mesh")){display=nativePreviewMesh(*flat);nativeMesh=false;}}
@@ -1190,9 +1228,16 @@ static void rebuildScene(bool evaluate=false){
                 while(cache.gpu.size()<cache.preview.parts.size())cache.gpu.emplace_back();
                 for(size_t part=0;part<cache.preview.parts.size();++part)uploadMesh(cache.gpu[part],cache.preview.parts[part].mesh);
             }
-            g_partPicks.push_back(nativeMesh?partPickFrom(*body):PartPick{});
+            g_partPicks.push_back(plan.prepared ? std::move(plan.prepared->pick) : nativeMesh ? partPickFrom(*body) : PartPick{});
             g_cpuMeshes.push_back(std::move(display));
-            if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::Tube){arkjson::Value a=arkjson::Value::makeObj();a.set("id",arkjson::Value::makeNum((double)body->id));auto r=g_session.call("tube_inspect",a);if(!r.find("isError")->b)g_tubeInfo[body->id]=*r.find("structuredContent");}g_reports.push_back(analyzeMesh(g_cpuMeshes.back()));g_bvhs.emplace_back(g_cpuMeshes.back());
+            if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::Tube){arkjson::Value a=arkjson::Value::makeObj();a.set("id",arkjson::Value::makeNum((double)body->id));auto r=g_session.call("tube_inspect",a);if(!r.find("isError")->b)g_tubeInfo[body->id]=*r.find("structuredContent");}
+            if(plan.prepared){
+                g_reports.push_back(std::move(plan.prepared->report));
+                g_bvhs.push_back(std::move(plan.prepared->bvh));
+            }else{
+                g_reports.push_back(analyzeMesh(g_cpuMeshes.back()));
+                g_bvhs.emplace_back(g_cpuMeshes.back());
+            }
             if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::NotchedTube){
                 auto& cache=g_notchViews[f->id];cache.preview=buildNotchPreview(notchRequestForFeature(*f,g_doc.buildEnv()));
                 while(cache.gpu.size()>cache.preview.segments.size()){releaseMesh(cache.gpu.back());cache.gpu.pop_back();}
@@ -1219,7 +1264,7 @@ static void rebuildScene(bool evaluate=false){
             const bool uploaded=uploadMesh(g_meshes[i],g_cpuMeshes.back());uploadEdges(i);part=parts.emplace(placement.feature,i).first;
             // A retained old handle after allocation failure is not a display
             // of this new body. Do not admit it into unchanged-scene reuse.
-            g_scenePartCache.push_back({body->id,uploaded&&stable&&evaluated!=g_doc.evaluationCache.end()?evaluated->second.body:std::shared_ptr<const Body>{},g_meshes[i].serial,nativeOwner,body->nativeData.ownerIdentity()!=nullptr});
+            g_scenePartCache.push_back({body->id,uploaded&&plan.stable&&evaluated!=g_doc.evaluationCache.end()?evaluated->second.body:std::shared_ptr<const Body>{},g_meshes[i].serial,nativeOwner,body->nativeData.ownerIdentity()!=nullptr});
             }
         }
         auto i=part->second;g_bodyIds.push_back(placement.feature);g_instanceIds.push_back(placement.node);g_instanceCopies.push_back(placement.copy);g_instanceNames.push_back(placement.name);g_instanceWorld.push_back(placement.world);g_instancePart.push_back(i);
@@ -1237,10 +1282,12 @@ static void rebuildScene(bool evaluate=false){
     rebuildSketchOverlay();
     includeCanvasBounds();
     if(auto* f=selectedNotchedTube())g_selectedNotch=std::max(0,std::min(g_selectedNotch,(int)f->notches.size()-1));
+    bindScreenDetail088();
     g_sceneRebuildMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-sceneStarted).count();
 }
 static double sheetDisplayProgress(u64 id){auto it=g_sheetProgress.find(id);return it==g_sheetProgress.end()?(g_sheetFlatViews[id]?0.:1.):it->second;}
 static void rebuildDisplayBounds(){
+    g_occurrencePickPoseDirty=true;screenDetailPoseChanged088();
     g_sceneBounds=AABB{};g_triangleCount=0;
     for(size_t i=0;i<g_bodyIds.size();++i)if(displayInstance(i)){
         size_t part=g_instancePart[i];g_sceneBounds.grow(g_reports[part].bounds.transformed(g_instanceWorld[i]));g_triangleCount+=g_cpuMeshes[part].triCount();
@@ -1580,6 +1627,7 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     if(tool=="image_asset"&&args.find("action")&&args.find("action")->asStr()=="playback"){
         using V=arkjson::Value;V response=V::makeObj(),data;bool failed=false;try{data=mediaPlaybackTool(args);}catch(const std::exception& e){failed=true;data=V::makeObj();data.set("error",V::makeStr(e.what()));data.set("document_unchanged",V::makeBool(true));data.set("revision",V::makeNum((double)g_session.revision));}V content=V::makeArr(),item=V::makeObj();item.set("type",V::makeStr("text"));item.set("text",V::makeStr(data.dump()));content.arr.push_back(item);response.set("content",content);response.set("structuredContent",data);response.set("isError",V::makeBool(failed));g_error=failed;g_status=failed?data.find("error")->str:data.find("status")->str;return response;
     }
+    const auto revisionBeforeTool=g_session.revision;
     size_t previousVisibleBodies=g_bodyIds.size();
     g_progressTiming030={};
     flushPendingUsage();
@@ -1588,7 +1636,8 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     if(tool=="doc_apply"&&!effectiveArgs.find("checks")&&metadataOnlyApply(g_doc,effectiveArgs))potentiallySlow=false;
     bool viewportSnapshot=tool=="snapshot"&&!effectiveArgs.find("candidate_id")&&effectiveArgs.find("view")&&effectiveArgs.find("view")->asStr()=="viewport";
     const bool backgroundAuthoring=tool=="doc_apply"&&!effectiveArgs.find("candidate_id")&&(!metadataOnlyApply(g_doc,effectiveArgs)||effectiveArgs.find("checks"))&&g_uiReady&&(!g_headless||g_authoringUiTestMode);if(backgroundAuthoring&&!effectiveArgs.find("expected_revision"))effectiveArgs.set("expected_revision",arkjson::Value::makeNum((double)g_session.revision));
-    auto result=backgroundAuthoring?prepareAuthoringWithProgress(effectiveArgs):viewportSnapshot?captureViewportSnapshot(effectiveArgs):potentiallySlow&&g_uiReady&&(!g_headless||g_busyTestMode)?callSessionWithProgress(tool,effectiveArgs):g_session.call(tool,effectiveArgs);g_error=result.find("isError")->b;
+    auto released=tool=="doc_apply"?publishDeferredJointResult088(effectiveArgs):std::optional<arkjson::Value>{};
+    auto result=released?std::move(*released):backgroundAuthoring?prepareAuthoringWithProgress(effectiveArgs):viewportSnapshot?captureViewportSnapshot(effectiveArgs):potentiallySlow&&g_uiReady&&(!g_headless||g_busyTestMode)?callSessionWithProgress(tool,effectiveArgs):g_session.call(tool,effectiveArgs);g_error=result.find("isError")->b;
     if(auto* data=result.find("structuredContent"))if(auto* id=data->find("failure_id");id&&id->t==arkjson::Value::Str)g_lastFailureId=id->str;
     u64 loadedUsageSerial=g_doc.usage.serial;
     if(!g_error&&tool=="selection_set"){
@@ -1612,6 +1661,7 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     if(tool=="doc_apply")if(auto* content=result.find("structuredContent"))if(auto* prepared=content->find("applied_prepared");prepared&&prepared->b){const auto* changed=content->find("geometry_changed");appearanceOnly=changed&&changed->t==arkjson::Value::Bool&&!changed->b;}
     if(!g_error&&(tool=="doc_new"||tool=="doc_load"||tool=="iteration_restore")){resetDatumViewState();g_familyFilter054B.clear();g_picked.clear();g_hiddenBodies.clear();g_beforeSpotlightHidden.clear();g_spotlightActive=false;g_spotlightBody=-1;selBody=-1;}else if(!g_error&&documentWrite)sanitizeDatumViewState();
     if(!g_error&&(!appearanceOnly||placementChanged)&&(tool=="library_insert"||tool=="doc_apply"||tool=="doc_load"||tool=="iteration_restore"||tool=="doc_undo"||tool=="doc_redo"||tool=="import_step"||tool=="import_sheet_step"||tool=="import_mesh"||tool=="import_cad"||tool=="plane_authoring"||containerWrite||tool=="doc_new"))rebuildScene();
+    else if(!g_error&&g_session.revision!=revisionBeforeTool)releaseUnusedDocumentTextures();
     if(!g_error&&tool=="doc_apply"){if(auto* commands=args.find("commands");commands&&commands->t==arkjson::Value::Arr)for(const auto& command:commands->arr){auto* op=command.find("op"),*name=command.find("name");if(op&&name&&op->t==arkjson::Value::Str&&name->t==arkjson::Value::Str&&op->str.rfind("sketch.",0)==0&&op->str!="sketch.remove"&&g_doc.findSketch(name->str)){g_activeSketch=name->str;g_activePlane=g_doc.findSketch(name->str)->sk.plane;g_showSketches=true;rebuildSketchOverlay();}}
         if(!previousVisibleBodies&&!g_bodyIds.empty())frameScene();}
     if(!g_error&&(!appearanceOnly)&&(tool=="doc_apply"||tool=="plane_authoring"||tool=="doc_undo"||tool=="doc_redo")){if(tool=="doc_apply"&&!g_activeToolRole.empty())if(auto* commands=args.find("commands"))for(const auto& command:commands->arr){auto* op=command.find("op"),*name=command.find("name");if(op&&name&&op->t==arkjson::Value::Str&&name->t==arkjson::Value::Str&&op->str.rfind("sketch.",0)==0&&op->str!="sketch.remove"&&g_doc.findSketch(name->str))g_committedRoleSketches[name->str].role=g_activeToolRole;}rebuildRoleSketches();}
@@ -1629,7 +1679,7 @@ static arkjson::Value runTool(const std::string& tool,const arkjson::Value& args
     }
     if(!g_error&&documentWrite)invalidateRemovedObjectTarget();
     flushPendingUsage();refreshDocumentUsage();
-    if(!g_error&&(tool=="doc_save"||tool=="doc_load")){if(auto* path=args.find("path"))g_path=path->asStr();g_savedRevision=g_session.revision;g_savedUsageSerial=tool=="doc_load"?loadedUsageSerial:g_doc.usage.serial;g_savedActivitySerial=agentActivitySerial(g_doc);const auto* actor=effectiveArgs.find("actor");const std::string actorKind=actor&&actor->find("kind")?actor->find("kind")->asStr():std::string();const auto* data=result.find("structuredContent");if((actorKind=="agent"||(actorKind=="client"&&data&&data->find("activity_id")))&&g_savedActivitySerial)--g_savedActivitySerial;}
+    if(!g_error&&(tool=="doc_save"||tool=="doc_load")){if(auto* path=args.find("path");path&&g_path!=path->asStr()){g_path=path->asStr();releaseUnusedDocumentTextures();}g_savedRevision=g_session.revision;g_savedUsageSerial=tool=="doc_load"?loadedUsageSerial:g_doc.usage.serial;g_savedActivitySerial=agentActivitySerial(g_doc);const auto* actor=effectiveArgs.find("actor");const std::string actorKind=actor&&actor->find("kind")?actor->find("kind")->asStr():std::string();const auto* data=result.find("structuredContent");if((actorKind=="agent"||(actorKind=="client"&&data&&data->find("activity_id")))&&g_savedActivitySerial)--g_savedActivitySerial;}
     if(!g_error&&tool=="doc_save")if(const auto* data=result.find("structuredContent"))if(const auto* saved=data->find("saved_geometry");saved&&saved->find("status")&&saved->find("status")->asStr()=="partial")
         g_status="Saved / "+std::to_string((long long)saved->find("entries_omitted")->asNum())+" saved geometry entries over the geometry cache capacity omitted / they recompute from authoring on open";
     if(!g_error)recoveryDocumentEvent(tool,args);
@@ -1653,6 +1703,11 @@ static void addFeat(FeatureType type, std::initializer_list<std::pair<const char
 }
 // Native modal editors remain clients of the same transactional agent API.
 static HWND g_edit=nullptr,g_dialog=nullptr;static bool g_dialogDone=false,g_dialogAccept=false;
+namespace studio_dialog_text {
+static std::string recode(const std::string& s,UINT from,UINT to){if(s.empty())return {};const int n=MultiByteToWideChar(from,0,s.data(),(int)s.size(),nullptr,0);std::wstring w(n,L' ');MultiByteToWideChar(from,0,s.data(),(int)s.size(),w.data(),n);const int bytes=WideCharToMultiByte(to,0,w.data(),n,nullptr,0,nullptr,nullptr);std::string out(bytes,' ');WideCharToMultiByte(to,0,w.data(),n,out.data(),bytes,nullptr,nullptr);return out;}
+static std::string toDialog(const std::string& s){return recode(s,CP_UTF8,CP_ACP);}
+static std::string fromDialog(const std::string& s){return recode(s,CP_ACP,CP_UTF8);}
+}
 static int g_dialogSmoke=0;static std::string g_dialogShot,g_dialogReplacement="32";static std::vector<std::string> g_dialogOverrides;
 static std::deque<std::vector<std::string>> g_dialogOverrideQueue;
 static HBRUSH dialogBrush=CreateSolidBrush(RGB(30,31,33)),fieldBrush=CreateSolidBrush(RGB(43,45,49)),chatBrush=CreateSolidBrush(RGB(16,17,18));
@@ -3138,6 +3193,7 @@ static void pricingDetails(){
     if(!g_displayMeshAllocationError078.empty()&&!g_dialogSmoke){if(MessageBoxA(g_window,g_displayMeshAllocationError078.c_str(),"Display memory / retry rendering",MB_RETRYCANCEL|MB_ICONWARNING)==IDRETRY){g_error=false;rebuildScene();if(g_displayMeshAllocationError078.empty()&&!g_error)g_status="Display rebuilt / revision "+std::to_string(g_session.revision);}return;}
     updateCostDisplay(true);std::ostringstream text;text<<costSummary()<<"\r\n\r\nCurrent-rate standard API-equivalent USD scenarios, not a bill.\r\nPurchased standard credit equivalent is not plan allowance or actual account spending.\r\nHistorical receipts are revalued at the currently fetched published rates.\r\nCache-write charges, request context, service tier and region are unknown. Output includes reasoning once.\r\nUnpriced API tokens: "<<g_costEstimate.unpricedTokens<<" / Unpriced credit tokens: "<<g_costEstimate.unpricedCreditTokens<<"\r\nFetched UTC: "<<(g_pricing.fetchedAtUtc.empty()?"Unavailable":g_pricing.fetchedAtUtc)<<"\r\nAPI source: "<<g_pricing.sourceUrl<<"\r\nPlan/credit source: "<<g_pricing.subscriptionSourceUrl<<"\r\n\r\n"<<g_pricing.subscriptionSummary;
     text<<"\r\n\r\nDisplay mesh buffers: "<<(g_displayMeshResidentBytes078-g_displayMeshIdleBytes056)/1048576.<<" MiB active / "<<g_displayMeshIdleBytes056/1048576.<<" MiB idle / "<<g_displayMeshPeakResidentBytes078/1048576.<<" MiB peak. Upload staging peak: "<<g_displayMeshPeakStagingBytes078/1048576.<<" MiB. These cover shared mesh buffers, not textures, framebuffers or all driver memory.\r\n";
+    text<<"Motion vertex and index buffers "<<g_cableStreamBytes088/1048576.<<" MiB active, "<<g_peakCableStreamBytes088/1048576.<<" MiB peak.\r\n";
     std::set<std::string> selected{g_assistantConfig.model};for(size_t i=0;i<teamCapacity;++i)selected.insert(g_teamModels[i].empty()?g_assistantConfig.model:g_teamModels[i]);text<<"\r\n\r\nSelected models / standard USD per million tokens:\r\n";for(const auto& model:selected){if(model.empty())continue;auto rate=std::find_if(g_pricing.models.begin(),g_pricing.models.end(),[&](const auto& price){return price.model==model;});text<<model<<": ";if(rate==g_pricing.models.end())text<<"Unavailable";else text<<"input "<<rate->inputPerMillion<<" / cached input "<<rate->cachedInputPerMillion<<" / output "<<rate->outputPerMillion<<" (negative means unavailable)";text<<"\r\n";}
     text<<"\r\nCPU sys and RAM sys include all applications and kernel workers. ARK CPU/RAM are this process only; RAM "<<(g_resources.privateRam?"private working set":"working set including shared pages")<<". GPU is this process's busiest engine; VRAM is dedicated bytes across matching adapters. Missing counters are N/A. Sampling is once per second.\r\n";if(!g_pricing.error.empty())text<<"\r\nPricing fetch: "<<g_pricing.error;if(!g_dialogSmoke)MessageBoxA(g_window,text.str().c_str(),"Resources and drawing cost / scope and sources",MB_OK|MB_ICONINFORMATION);
 }
@@ -3437,7 +3493,7 @@ static void shutdownSurfaceEdit059();static void beginSurfaceEdit059();
 static void stopIntegrations(){
     claudeReconnect071::shutdown();
     shutdownSurfaceEdit059();
-    g_closing=true;stopTransmission061();shutdownManufacturing060();shutdownMotionCables054B();if(g_authoringWorker)g_authoringWorker->shutdown();*g_pricingCancel=true;*g_teamCancel=true;g_agentTeam.cancel();*g_assistantCancel=true;*g_authCancel=true;g_liveBridge.stop();shutdownExactJobs046();
+    g_closing=true;shutdownJointWork088();stopTransmission061();shutdownManufacturing060();shutdownMotionCables054B();if(g_authoringWorker)g_authoringWorker->shutdown();*g_pricingCancel=true;*g_teamCancel=true;g_agentTeam.cancel();*g_assistantCancel=true;*g_authCancel=true;g_liveBridge.stop();shutdownExactJobs046();
     MSG msg{};while(PeekMessage(&msg,g_window,WM_ARK_TOOL,WM_ARK_AUTH,PM_REMOVE)){if(msg.message==WM_ARK_TOOL){std::unique_ptr<UiToolRequest> request((UiToolRequest*)msg.lParam);request->complete(cancelledTool());}else if(msg.message==WM_ARK_CHAT)delete (UiChatEvent*)msg.lParam;else if(msg.message==WM_ARK_AUTH)delete (UiAuthEvent*)msg.lParam;}
     while(!g_toolQueue.empty()){g_toolQueue.front()->complete(cancelledTool());g_toolQueue.pop_front();}
     if(g_assistantWorker.joinable())g_assistantWorker.join();
@@ -4174,7 +4230,7 @@ static void uiAction(int id){
     if(id==700){spatialConstraintsDialog();return;}
     if(id==567){showProjectActivity();return;}
     if(id==565){askAgentAboutBody(selBody);return;}if(id==566){g_pendingObjectTarget.reset();g_error=false;g_status="Object target removed from the next message";return;}
-    if(id==562){armComponentMove();return;}if(id==563){applyComponentMove();return;}if(id==564){cancelComponentMove();g_status="Component movement cancelled / drawing unchanged";return;}
+    if(id==562){armComponentMove();return;}if(id==563){applyComponentMove(true);return;}if(id==564){cancelComponentMove();g_status="Component movement cancelled / drawing unchanged";return;}
     if(id==542){renameSketchEntity();return;}
     if(id==549){tubeEndFitDialog();return;}
     if(id>=543&&id<=546){basicCurveSketchDialog(id-543);return;}if(id==547||id==548){spatialArcRecipeDialog(id==548);return;}
@@ -4572,13 +4628,14 @@ static void viewRay(int mx,int my,Vec3& origin,Vec3& direction){
 }
 struct SurfaceHit { int body=-1; u32 triangle=0; Vec3 local; bool hit=false;double distance=0; };
 static SurfaceHit sectionPick062(int mx,int my,std::vector<SurfaceHit>* hits);
-static SurfaceHit pickSurface(int mx,int my,std::vector<SurfaceHit>* hits=nullptr){
-    SurfaceHit best;if(g_cpuMeshes.empty()||mx<viewX||my<viewY||mx>=viewX+viewW||my>=viewY+viewH)return best;
-    if(sectionActive062())return sectionPick062(mx,my,hits);
-    Vec3 eye,rd;viewRay(mx,my,eye,rd);
+static SurfaceHit pickSceneRay088(const Vec3& eye,const Vec3& rd,std::vector<SurfaceHit>* hits,const std::vector<size_t>* candidates){
+    SurfaceHit best;
     f64 bt=1e300;
     auto record=[&](int body,u32 triangle,Vec3 local,double distance){SurfaceHit found{body,triangle,local,true,distance};if(hits)hits->push_back(found);if(distance<bt){bt=distance;best=found;}};
-    for(size_t bi=0;bi<g_bodyIds.size();++bi){if(!displayInstance(bi))continue;
+    const size_t count=candidates?candidates->size():g_bodyIds.size();
+    for(size_t row=0;row<count;++row){
+        const size_t bi=candidates?(*candidates)[row]:row;
+        if(!displayInstance(bi))continue;
         if(auto* f=g_doc.find(g_bodyIds[bi]);f&&f->type==FeatureType::SourceTube){
             auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(bi);double progress=(int)bi==selBody?g_foldProgress:0.;updateSourceHinges(cache,progress);
             auto cast=[&](const Mesh& mesh,const MeshBVH& bvh,const Mat4& world){auto inv=world.inverted();auto hit=bvh.raycast(mesh,{inv.transformPoint(eye),inv.transformDir(rd)});if(hit.hit)record((int)bi,hit.triangle,hit.point,hit.distance);};
@@ -4600,6 +4657,12 @@ static SurfaceHit pickSurface(int mx,int my,std::vector<SurfaceHit>* hits=nullpt
     }
     return best;
 }
+static SurfaceHit pickSurface(int mx,int my,std::vector<SurfaceHit>* hits=nullptr){
+    if(g_cpuMeshes.empty()||mx<viewX||my<viewY||mx>=viewX+viewW||my>=viewY+viewH)return {};
+    if(sectionActive062())return sectionPick062(mx,my,hits);
+    Vec3 eye,direction;viewRay(mx,my,eye,direction);
+    return pickSceneRay088(eye,direction,hits,occurrenceCandidates({eye,direction}));
+}
 static int pickBody(int mx,int my){return pickSurface(mx,my).body;}
 static bool projectScreen(Vec3 p,float& x,float& y){
     Mat4 vp=cameraProjection()*cameraView();
@@ -4610,19 +4673,32 @@ static bool g_emissionPass=false;
 static GLuint pBg,pBusy,pSolid,pCube,pGrid,pShadow,pUI,pText,pSketch,pGeom,pAo,pCompose,pEdge,pCanvas,pIcons,pImage,pFeatureEdge,pContour;
 #include "sketch_interaction.inl"
 #include "sketch_edit.inl"
-#include "selection_glow_render.inl"
 #include "curve_dimensions.inl"
 #include "direct_authoring.inl"
 #include "cable_guide_035b.inl"
 #include "solid_dimensions.inl"
 #include "geometry_authoring.inl"
 #include "measurement.inl"
+#include "joint_pose_worker_088a.inl"
 static void cancelComponentMove(bool restore){
+    discardPosePreparation088();
+    cancelJointWork088(g_componentMove.workerToken);
     g_componentDragIntent={};
-    if(g_componentCablePreview){restoreMotionCables054B();g_componentCablePreview=false;}
+    if(g_componentCablePreview||g_componentMove.canSkinCables){restoreMotionCables054B();g_componentCablePreview=false;}
     bool armed=g_componentMove.armed;
     if(restore&&g_componentMove.active){if(g_componentMove.revision==g_session.revision&&g_componentMove.epoch==g_documentEpoch&&g_componentMove.baseline.size()==g_instanceWorld.size()){g_instanceWorld=g_componentMove.baseline;rebuildDisplayBounds();refreshSelectionLines();}else rebuildScene();}
     g_componentMove={};if(!restore)g_componentMove.armed=armed;
+}
+#include "direct_joint_pose_088a.inl"
+static std::string jointChoiceLabel088(const AssemblyManipulationJoint& joint){
+    std::string label=(joint.mode=="translate"?std::string("Translate"):std::string("Rotate"))+" / joint #"+std::to_string(joint.mate);
+    for(const auto& motion:g_doc.motions.arr)if(const auto* graph=motion.find("graph"))if(const auto* channels=graph->find("channels")){
+        for(const auto& channel:channels->arr){
+            const auto* id=channel.find("mate");const auto* name=channel.find("name");
+            if(id&&id->asNum()==static_cast<double>(joint.mate)&&name&&!name->str.empty())return label+" / "+studio_dialog_text::toDialog(name->str);
+        }
+    }
+    return label;
 }
 static void prepareComponentMove(int body,bool explicitChoice=true,AssemblyManipulationProgram* prepared=nullptr){
     if(body<0||(size_t)body>=g_instanceIds.size()||!g_instanceIds[(size_t)body])throw std::runtime_error("Select an assembly component with a supported joint");
@@ -4631,31 +4707,48 @@ static void prepareComponentMove(int body,bool explicitChoice=true,AssemblyManip
     stopBakedMotion();collapseExplodedDisplay("Component move");if(g_motionActive){g_motionActive=false;g_motionPlaying=false;g_instanceWorld=g_formedInstanceWorld;rebuildDisplayBounds();}
     ComponentMove next;next.armed=true;next.driver=g_instanceIds[(size_t)body];next.revision=g_session.revision;next.epoch=g_documentEpoch;next.baseline=g_instanceWorld;std::string error;
     if(prepared)next.program=std::move(*prepared);else if(!buildAssemblyManipulation(g_doc,next.program,error))throw std::runtime_error(error);
+    if(prepareParameterAngle(next)){
+        bindMotionSlots(next);
+        if(!next.rigidOnly)throw std::runtime_error("This parameter requires a full model edit");
+        g_componentMove=std::move(next);selBody=body;g_pickKind=0;g_picked.clear();refreshSelectionLines();
+        return;
+    }
     // Compare graph distance across both motion modes before choosing a joint.
     std::unordered_map<u64,int> distance;std::vector<u64> queue{next.program.rigidCluster.at(next.driver)};distance[queue[0]]=0;
     for(size_t i=0;i<queue.size();++i)for(const auto& edge:next.program.constraints){if(isMechanicalMate(edge.mate.type))continue;
         u64 a=next.program.rigidCluster.at(edge.mate.a),b=next.program.rigidCluster.at(edge.mate.b),other=a==queue[i]?b:b==queue[i]?a:0;
         if(other&&!distance.count(other)){distance[other]=distance.at(queue[i])+1;queue.push_back(other);}}
     int nearest=100000;std::vector<AssemblyManipulationJoint> candidates;
+    std::vector<std::pair<int,AssemblyManipulationJoint>> explicitAxes;
     for(const auto& candidate:next.program.joints){AssemblyManipulationJoint resolved;std::string rejected;
         if(!selectAssemblyManipulationJoint(next.program,next.driver,candidate.mate,candidate.mode,resolved,rejected))continue;
         auto relation=std::find_if(next.program.constraints.begin(),next.program.constraints.end(),[&](const AssemblyMotionRelation& edge){return edge.mate.id==candidate.mate;});if(relation==next.program.constraints.end())continue;
         u64 endpoint=std::binary_search(candidate.movingNodes.begin(),candidate.movingNodes.end(),relation->mate.a)?relation->mate.a:relation->mate.b;
-        auto depth=distance.find(next.program.rigidCluster.at(endpoint));if(depth==distance.end()||depth->second>nearest)continue;
+        auto depth=distance.find(next.program.rigidCluster.at(endpoint));
+        if(depth==distance.end())continue;
+        if(explicitChoice && std::none_of(explicitAxes.begin(),explicitAxes.end(),[&](const auto& entry){return entry.second.mate==resolved.mate && entry.second.mode==resolved.mode;}))
+            explicitAxes.emplace_back(depth->second,resolved);
+        if(depth->second>nearest)continue;
         if(depth->second<nearest){nearest=depth->second;candidates.clear();}
         auto equivalent=std::find_if(candidates.begin(),candidates.end(),[&](const AssemblyManipulationJoint& item){return item.mode==resolved.mode&&item.movingNodes==resolved.movingNodes&&item.origin.approx(resolved.origin,1e-6)&&item.axis.approx(resolved.axis,1e-8)&&item.limited==resolved.limited&&(!item.limited||(item.min==resolved.min&&item.max==resolved.max&&item.coordinateSign==resolved.coordinateSign&&item.position==resolved.position));});
         if(equivalent==candidates.end())candidates.push_back(resolved);else if(resolved.mate<equivalent->mate)*equivalent=resolved;
     }
     if(candidates.empty()){selectAssemblyManipulationJoint(next.program,next.driver,0,"translate",next.joint,error);throw std::runtime_error(error);}
+    if(explicitChoice && explicitAxes.size()>1){
+        std::stable_sort(explicitAxes.begin(),explicitAxes.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+        candidates.clear();for(auto& entry:explicitAxes)candidates.push_back(std::move(entry.second));
+    }
     if(candidates.size()==1)next.joint=candidates.front();else{
         if(!explicitChoice)throw std::runtime_error("This component has more than one joint motion. Use Move component to choose the motion first.");
-        std::vector<std::string> choices;for(const auto& joint:candidates)choices.push_back((joint.mode=="translate"?std::string("Translate"):std::string("Rotate"))+" / joint #"+std::to_string(joint.mate));
+        std::vector<std::string> choices;for(const auto& joint:candidates)choices.push_back(jointChoiceLabel088(joint));
         std::vector<EditorField> fields{{"Motion / joint",choices.front(),false,choices}};
-        if(!editFields("Choose component motion","More than one nearest joint can move this component. Select the intended motion explicitly.",fields))throw std::runtime_error("Component movement cancelled / no motion selected");
+        if(!editFields("Choose component motion","Choose the joint to drive. The closest axes are listed first.",fields))throw std::runtime_error("Component movement cancelled / no motion selected");
         auto selected=std::find(choices.begin(),choices.end(),fields[0].value);if(selected==choices.end())throw std::runtime_error("Select a supported joint");next.joint=candidates[(size_t)std::distance(choices.begin(),selected)];
         if(next.revision!=g_session.revision||next.epoch!=g_documentEpoch)throw std::runtime_error("The drawing changed while choosing a joint; select the component again");
     }
-    next.path=std::make_shared<AssemblyManipulationPath>(next.program,next.driver,next.joint.mate,next.joint.mode);g_componentMove=std::move(next);selBody=body;g_pickKind=0;g_picked.clear();refreshSelectionLines();
+    bindMotionSlots(next);
+    if(!next.rigidOnly)next.path=std::make_shared<AssemblyManipulationPath>(next.program,next.driver,next.joint.mate,next.joint.mode);
+    g_componentMove=std::move(next);selBody=body;g_pickKind=0;g_picked.clear();refreshSelectionLines();
 }
 static void armComponentMove(){
     cancelComponentMove();prepareComponentMove(selBody);g_navMode=0;
@@ -4678,6 +4771,46 @@ static double boundedComponentDelta(const AssemblyManipulationJoint& joint,doubl
     double a=(joint.min-joint.position)/joint.coordinateSign,b=(joint.max-joint.position)/joint.coordinateSign;
     return std::clamp(delta,std::min(a,b),std::max(a,b));
 }
+static void beginRotationTracking(int x,int y,int body,const SurfaceHit& hit){
+    auto& move=g_componentMove;
+    const auto& joint=move.joint;
+    Vec3 point=hit.hit ? g_instanceWorld[static_cast<size_t>(body)].transformPoint(hit.local) :
+        g_reports[g_instancePart[static_cast<size_t>(body)]].bounds.transformed(g_instanceWorld[static_cast<size_t>(body)]).center();
+    Vec3 lever=point-joint.origin;
+    lever=lever-joint.axis*lever.dot(joint.axis);
+    float px=0,py=0;
+    move.radialTracking=projectScreen(joint.origin,px,py) && std::hypot(x-px,y-py)>=8 &&
+        jointPointerRadial(x,y,move.radial);
+    if(move.radialTracking)return;
+    Vec3 direction=lever.normalized();
+    if(direction.len()<.5){
+        Vec3 eye,ray;viewRay(x,y,eye,ray);
+        direction=(ray-joint.axis*joint.axis.dot(ray)).normalized();
+    }
+    move.radial=direction; // Retain the chosen surface radial for an edge-on drag.
+    const double radius=std::max(lever.len(),dist*.035);
+    const Vec3 anchor=joint.origin+direction*radius;
+    const Vec3 tangent=joint.axis.cross(direction);
+    float ax,ay,bx,by;
+    if(projectScreen(anchor,ax,ay)&&projectScreen(anchor+tangent*radius,bx,by)){
+        const double dx=bx-ax,dy=by-ay,length2=dx*dx+dy*dy;
+        if(length2>=16){move.tangentX=rad2deg(dx/length2);move.tangentY=rad2deg(dy/length2);}
+    }
+}
+
+static double rotationDragDelta(int x,int y){
+    auto& move=g_componentMove;
+    if(!move.radialTracking)return (x-move.x)*move.tangentX+(y-move.y)*move.tangentY;
+    Vec3 next;float px,py;
+    if(!projectScreen(move.joint.origin,px,py)||std::hypot(x-px,y-py)<6||!jointPointerRadial(x,y,next)){
+        move.radial={};
+        return move.pointerAngle;
+    }
+    if(move.radial.len()>.5)
+        move.pointerAngle+=rad2deg(std::atan2(move.joint.axis.dot(move.radial.cross(next)),move.radial.dot(next)));
+    move.radial=next;
+    return move.pointerAngle;
+}
 static int pickComponentDragBody(int x,int y,AssemblyManipulationProgram& program,SurfaceHit& selectedHit){
     std::vector<SurfaceHit> hits;selectedHit=pickSurface(x,y,&hits);int nearest=selectedHit.body;if(nearest<0)return nearest;
     std::string error;if(!buildAssemblyManipulation(g_doc,program,error))throw std::runtime_error(error);
@@ -4685,6 +4818,7 @@ static int pickComponentDragBody(int x,int y,AssemblyManipulationProgram& progra
     for(const auto& hit:hits){if(!seen.insert(hit.body).second)continue;size_t body=(size_t)hit.body;u64 driver=g_instanceIds[body];bool movable=false;
         if(driver&&g_instanceCopies[body]==0)for(const auto& candidate:program.joints){AssemblyManipulationJoint joint;std::string rejected;
             if(selectAssemblyManipulationJoint(program,driver,candidate.mate,candidate.mode,joint,rejected)){movable=true;break;}}
+        if(!movable && driver && g_instanceCopies[body]==0 && g_doc.mates.empty())movable=directAngleBinding(driver).parameter!=nullptr;
         if(movable){selectedHit=hit;return hit.body;}
         auto* feature=g_doc.find(g_bodyIds[body]);bool transparent=feature&&resolvedAppearance(g_doc,*feature).opacity<.999;
         if(!transparent){selectedHit=hit;return hit.body;} // An opaque immovable surface still occludes parts behind it.
@@ -4693,7 +4827,16 @@ static int pickComponentDragBody(int x,int y,AssemblyManipulationProgram& progra
 }
 static void beginComponentDrag(int x,int y,bool direct=false){
     stopInertialDisplay056();
-    AssemblyManipulationProgram program;SurfaceHit selectedHit;int body=pickComponentDragBody(x,y,program,selectedHit);
+    AssemblyManipulationProgram program;SurfaceHit selectedHit;
+    int body=-1;
+    const bool armed=!direct && g_componentMove.armed && g_componentMove.revision==g_session.revision &&
+        g_componentMove.epoch==g_documentEpoch && selBody>=0 && static_cast<size_t>(selBody)<g_instanceIds.size() &&
+        g_instanceIds[static_cast<size_t>(selBody)]==g_componentMove.driver;
+    if(armed){
+        selectedHit=pickSurface(x,y);
+        if(!selectedHit.hit || selectedHit.body==selBody)body=selBody;
+    }
+    if(body<0)body=pickComponentDragBody(x,y,program,selectedHit);
     if(body<0)throw std::runtime_error("Click an assembly component to move it");
     if(direct||!g_componentMove.armed||g_componentMove.driver!=g_instanceIds[(size_t)body]||g_componentMove.revision!=g_session.revision||g_componentMove.epoch!=g_documentEpoch)prepareComponentMove(body,!direct,&program);
     g_componentMove.armed=!direct;
@@ -4705,9 +4848,89 @@ static void beginComponentDrag(int x,int y,bool direct=false){
         if(normal.len()<.08||!projectScreen(g_componentMove.joint.origin,ax,ay)||!projectScreen(g_componentMove.joint.origin+g_componentMove.joint.axis*span,bx,by)||std::hypot(bx-ax,by-ay)<4)throw std::runtime_error("Translation axis points into the view. Orbit to see the travel direction before dragging.");
         g_componentMove.dragPlaneNormal=normal.normalized();
         if(!jointPointerCoordinate(x,y,g_componentMove.pointerCoordinate,&g_componentMove.pointerWorld))throw std::runtime_error("The pointer cannot resolve travel along this joint. Orbit and try again.");
-    }else if(!jointPointerRadial(x,y,g_componentMove.radial)){Vec3 point=selectedHit.hit?g_instanceWorld[(size_t)body].transformPoint(selectedHit.local):g_reports[g_instancePart[(size_t)body]].bounds.transformed(g_instanceWorld[(size_t)body]).center();Vec3 radius=point-g_componentMove.joint.origin;radius=radius-g_componentMove.joint.axis*radius.dot(g_componentMove.joint.axis);g_componentMove.radial=radius.normalized();}
+    }else beginRotationTracking(x,y,body,selectedHit);
     g_componentMove.dragging=true;g_componentMove.active=true;
 }
+static void publishComponentDelta(double delta,AssemblyManipulationPreview* prepared=nullptr){
+    auto& move=g_componentMove;
+    if(delta==move.delta)return;
+    if(move.revision!=g_session.revision||move.epoch!=g_documentEpoch)
+        throw std::runtime_error("The drawing changed during movement; drag cancelled");
+    if(!std::isfinite(delta)||std::abs(delta)>1e6||(!move.parameter.empty()&&std::abs(move.joint.position+delta)>1e6))
+        throw std::runtime_error("Joint coordinate is outside the supported range");
+    if(move.rigidOnly){
+        const auto& joint=move.joint;
+        const Mat4 change=joint.mode=="rotate"
+            ? Mat4::translation(joint.origin)*Mat4::axisAngle(joint.axis,deg2rad(std::remainder(delta,360.)))*Mat4::translation(-joint.origin)
+            : Mat4::translation(joint.axis*delta);
+        for(size_t i:move.movingSlots)g_instanceWorld[i]=change*move.baseline[i];
+    }else{
+        AssemblyManipulationPreview local;std::string error;
+        auto& preview=prepared?*prepared:local;
+        if(!prepared&&(!move.path||!move.path->previewPose(delta,preview,error)))throw std::runtime_error(error.empty()?"Joint preview lost its baseline":error);
+        if(preview.placements.size()!=move.program.baseline.size())throw std::runtime_error("Joint preview changed occurrence count");
+        for(size_t i=0;i<move.previewSlots.size();++i){
+            const auto& pose=preview.placements[move.previewSlots[i]];
+            if(pose.node!=g_instanceIds[i]||pose.copy!=g_instanceCopies[i])throw std::runtime_error("Joint preview changed occurrence identity");
+        }
+        if(move.hasCables && !move.checkedCableSkin){
+            move.checkedCableSkin=true;move.canSkinCables=prepareManualCablePreview088(move.program,move.joint.movingNodes);
+        }
+        if(move.canSkinCables && sampleManualCablePreview088(preview.placements)){
+            g_componentCablePreview=manualCablePreviewVisible088();
+        }else if(move.hasCables){
+            move.canSkinCables=false;
+            std::set<u64> moved;
+            for(size_t i=0;i<preview.placements.size();++i){
+                const auto& start=move.program.baseline[i];
+                if(!std::equal(std::begin(start.world.m),std::end(start.world.m),preview.placements[i].world.m))moved.insert(start.node);
+            }
+            const auto cables=previewMovedCables(g_doc,preview.placements,moved);
+            if(!cables.empty()||g_componentCablePreview)displayComponentCables(cables);
+            g_componentCablePreview=!cables.empty();
+        }
+        for(size_t i=0;i<move.previewSlots.size();++i)g_instanceWorld[i]=preview.placements[move.previewSlots[i]].world;
+    }
+    move.delta=delta;++move.publishedPoses;g_studioFrameRequested=true;
+    rebuildDisplayBounds();
+    if(!g_picked.empty()||!g_selectedDatumName.empty())refreshSelectionLines();
+    const bool absolute=!move.parameter.empty()||move.joint.type=="prismatic"||move.joint.type=="revolute";
+    char text[256];
+    const auto label=move.parameter.empty()?"Joint "+std::to_string(move.joint.mate):move.parameter;
+    std::snprintf(text,sizeof text,"%s / %s %.2f %s / release saves / Esc cancels",label.c_str(),absolute?"position":"displacement",
+                  absolute?move.joint.position+move.joint.coordinateSign*delta:delta,move.joint.mode=="translate"?"mm":"deg");
+    g_status=text;if(move.canSkinCables&&g_componentCablePreview)g_status+=" / cable display preview";g_error=false;
+}
+
+static void flushComponentInput(){
+    if(g_closing)return;
+    auto& move=g_componentMove;
+    if(!move.pending&&!move.workerToken)return;
+    try{
+        if(move.revision!=g_session.revision||move.epoch!=g_documentEpoch)
+            throw std::runtime_error("The drawing changed during movement; drag cancelled");
+        if(move.pending){
+            move.pending=false;
+            if(move.path && move.joint.constrained && (!g_headless||g_testJointPipeline088)){
+                if(!move.workerToken||move.pendingDelta!=move.requestedDelta)submitJointWork088(move,move.pendingDelta);
+            }else publishComponentDelta(move.pendingDelta);
+        }
+        if(move.workerToken)if(auto result=g_jointWorker088->take(move.workerToken)){
+            if(!result->error.empty()){
+                if(result->sequence==move.requestSequence)throw std::runtime_error(result->error);
+                return;
+            }
+            // After a reversal do not display a completed sample that moves
+            // away from the latest target or overshoots it.
+            const double advance=result->delta-move.delta,remaining=move.requestedDelta-move.delta;
+            if(result->sequence==move.requestSequence || (advance*remaining>0 && std::abs(advance)<=std::abs(remaining))){
+                publishComponentDelta(result->delta,&result->pose);
+                move.displaySequence=result->sequence;
+            }
+        }
+    }catch(const std::exception& e){cancelComponentMove();g_error=true;g_status=e.what();}
+}
+
 static void moveComponentDrag(int x,int y){
     auto& move=g_componentMove;if(!move.dragging)return;if(move.revision!=g_session.revision||move.epoch!=g_documentEpoch){cancelComponentMove();throw std::runtime_error("The drawing changed during movement; drag cancelled");}
     double delta=0;Vec3 radial;
@@ -4722,32 +4945,25 @@ static void moveComponentDrag(int x,int y){
             }
         }
         if(!atBound){double coordinate;if(!jointPointerCoordinate(x,y,coordinate))throw std::runtime_error("Travel cannot be resolved in this view; drag cancelled");delta=coordinate-move.pointerCoordinate;}
-    }else{
-        if(move.radial.len()>.5&&jointPointerRadial(x,y,radial))delta=std::atan2(move.joint.axis.dot(move.radial.cross(radial)),move.radial.dot(radial))*180./K_PI;
-        else {Vec3 tangent=move.joint.axis.cross(move.radial).normalized();double radius=std::max(dist*.12,g_sceneBounds.valid()?g_sceneBounds.diagonal()*.12:10.);float ax,ay,bx,by;Vec3 point=move.joint.origin+move.radial*radius;
-            if(tangent.len()>.5&&projectScreen(point,ax,ay)&&projectScreen(point+tangent*radius,bx,by)&&std::hypot(bx-ax,by-ay)>4){double sx=bx-ax,sy=by-ay;delta=((x-move.x)*sx+(y-move.y)*sy)/(sx*sx+sy*sy)*180./K_PI;}else delta=(x-move.x)*.35;
-        }
-        // Unwrap against the observed delta before clamping, including intervals crossing 180.
-        while(delta-move.pointerAngle>180)delta-=360;while(delta-move.pointerAngle<-180)delta+=360;move.pointerAngle=delta;
-    }
+    }else delta=rotationDragDelta(x,y);
     delta=boundedComponentDelta(move.joint,delta);
-    if(delta==move.delta){g_dragged=std::abs(x-move.x)+std::abs(y-move.y)>2;return;}
-    AssemblyManipulationPreview preview;std::string error;if(!(move.path?move.path->preview(delta,preview,error):previewAssemblyManipulation(move.program,move.driver,move.joint.mate,move.joint.mode,delta,preview,error)))throw std::runtime_error(error);
-    std::map<std::pair<u64,int>,const Mat4*> poses;for(const auto& placement:preview.placements)poses.emplace(std::make_pair(placement.node,placement.copy),&placement.world);
-    std::vector<Mat4> worlds=move.baseline;for(size_t i=0;i<g_instanceIds.size();++i){auto found=poses.find({g_instanceIds[i],g_instanceCopies[i]});if(found==poses.end())throw std::runtime_error("Joint preview did not return the selected assembly placement");worlds[i]=*found->second;}
-    std::set<u64> movedNodes;
-    for(const auto& base:move.program.baseline){
-        const auto pose=poses.find({base.node,base.copy});
-        if(pose!=poses.end()&&!std::equal(std::begin(base.world.m),std::end(base.world.m),pose->second->m))
-            movedNodes.insert(base.node);
+    if(delta!=move.pendingDelta){
+        discardPosePreparation088();move.preparationAttempted=false;move.lastPoseInput=std::chrono::steady_clock::now();
     }
-    // Publish the rigid pose and all its native cable sweeps together.
-    const auto cables=previewMovedCables(g_doc,preview.placements,movedNodes);
-    if(!cables.empty()||g_componentCablePreview)displayComponentCables(cables);
-    g_componentCablePreview=!cables.empty();
-    g_instanceWorld=std::move(worlds);move.delta=delta;g_dragged=std::abs(x-move.x)+std::abs(y-move.y)>2;rebuildDisplayBounds();refreshSelectionLines();char text[240];
-    bool absolute=move.joint.type=="prismatic"||move.joint.type=="revolute";
-    std::snprintf(text,sizeof text,"Joint %llu / %s %.2f %s / %zu attached components / release saves / Esc cancels",(unsigned long long)move.joint.mate,absolute?"position":"displacement",absolute?move.joint.position+move.joint.coordinateSign*delta:delta,move.joint.mode=="translate"?"mm":"deg",move.joint.movingNodes.size());g_status=text;g_error=false;
+    move.pendingDelta=delta;
+    g_dragged=std::abs(x-move.x)+std::abs(y-move.y)>2;
+    ++move.inputSamples;
+    if(g_collectingJointInput){
+        move.pendingDelta=delta;move.pending=true;
+    }else{
+        move.pending=false;
+        if(move.workerToken && delta!=move.delta){
+            if(move.requestedDelta!=delta)submitJointWork088(move,delta);
+            auto result=g_jointWorker088->wait(move.workerToken,move.requestSequence);
+            if(!result.error.empty())throw std::runtime_error(result.error);
+            publishComponentDelta(delta,&result.pose);move.displaySequence=result.sequence;
+        }else publishComponentDelta(delta);
+    }
 }
 static void appendDrivenCableBakes(const ComponentMove& move,arkjson::Value& commands){
     using V=arkjson::Value;
@@ -4773,22 +4989,90 @@ static void appendDrivenCableBakes(const ComponentMove& move,arkjson::Value& com
         commands.arr.push_back(std::move(refresh));
     }
 }
-static void applyComponentMove(){
-    if(!g_componentMove.active)return;auto move=std::move(g_componentMove);g_componentMove={};g_componentMove.armed=move.armed;
-    const bool movedCables=g_componentCablePreview;
-    if(movedCables){restoreMotionCables054B();g_componentCablePreview=false;}
-    if(move.revision!=g_session.revision||move.epoch!=g_documentEpoch){rebuildScene();throw std::runtime_error("The drawing changed during movement; no placement was saved");}
-    if(std::abs(move.delta)<1e-8){g_instanceWorld=move.baseline;rebuildDisplayBounds();refreshSelectionLines();g_status="Move component: drag a part / Esc exits";return;}
-    using V=arkjson::Value;V command=V::makeObj(),commands=V::makeArr(),args=V::makeObj();command.set("op",V::makeStr("assembly.drive"));command.set("driver",V::makeNum((double)move.driver));command.set("mate",V::makeNum((double)move.joint.mate));command.set("mode",V::makeStr(move.joint.mode));command.set("delta",V::makeNum(move.delta));commands.arr.push_back(command);
-    if(movedCables)appendDrivenCableBakes(move,commands);
-    args.set("commands",commands);args.set("expected_revision",V::makeNum((double)move.revision));args.set("detail",V::makeStr("changes"));runTool("doc_apply",args);
-    if(g_error&&commands.arr.size()>1&&move.revision==g_session.revision&&move.epoch==g_documentEpoch){
-        // The combined transaction was rejected. A graph that cannot be rebaked
-        // from this pose must not prevent an independently valid manual drive.
-        const auto refreshError=g_status;
-        commands.arr.resize(1);args.set("commands",commands);runTool("doc_apply",args);
-        if(!g_error){g_status="Component movement saved / motion needs Bake: "+refreshError;return;}
+static arkjson::Value componentCommitArguments(const ComponentMove& move,bool refreshBakes){
+    using V=arkjson::Value;
+    V command=V::makeObj(),commands=V::makeArr(),args=V::makeObj();
+    if(!move.parameter.empty()){
+        command.set("op",V::makeStr("param.set"));command.set("name",V::makeStr(move.parameter));
+        command.set("expr",V::makeNum(move.joint.position+move.delta));
+    }else{
+        command.set("op",V::makeStr("assembly.drive"));command.set("driver",V::makeNum(static_cast<double>(move.driver)));
+        command.set("mate",V::makeNum(static_cast<double>(move.joint.mate)));command.set("mode",V::makeStr(move.joint.mode));
+        command.set("delta",V::makeNum(move.delta));
     }
+    commands.arr.push_back(std::move(command));if(refreshBakes)appendDrivenCableBakes(move,commands);
+    args.set("commands",std::move(commands));args.set("expected_revision",V::makeNum(static_cast<double>(move.revision)));args.set("detail",V::makeStr("changes"));
+    V actor=V::makeObj();actor.set("kind",V::makeStr("human"));actor.set("id",V::makeStr("studio"));args.set("actor",std::move(actor));
+    return args;
+}
+
+// During a stationary hold, prepare the same exact, revision-bound transaction
+// release would request. Pointer movement cancels it; only release can publish.
+static struct PosePreparation088 {
+    bool active=false;u64 revision=0,epoch=0,usage=0,activity=0;
+    arkjson::Value arguments;
+} g_posePreparation088;
+static bool g_reusedPosePreparation088=false,g_releasingPose088=false;
+static void discardPosePreparation088(){
+    if(!g_posePreparation088.active)return;
+    g_posePreparation088={};
+    if(g_authoringWorker){g_authoringWorker->cancel();(void)g_authoringWorker->take();}
+}
+static void ensureStudioAuthoringWorker088(){
+    if(!g_authoringWorker)g_authoringWorker=std::make_unique<AsyncAuthoringWorker>([](const std::atomic_bool& cancelled){
+        for(unsigned wait=0;wait<g_authoringTestDelayMs&&!cancelled.load();wait+=5)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    });
+}
+static void prepareSettledPose088(){
+    auto& move=g_componentMove;
+    if(g_posePreparation088.active||move.preparationAttempted||!move.dragging||!move.active||!g_componentCablePreview||!move.hasCables||g_busy||g_preparingEdit||g_closing)return;
+    if(move.pending||(move.workerToken&&move.displaySequence!=move.requestSequence)||std::abs(move.delta)<1e-8 ||
+       std::chrono::steady_clock::now()-move.lastPoseInput<std::chrono::milliseconds(350))return;
+    if(move.revision!=g_session.revision||move.epoch!=g_documentEpoch)return;
+    move.preparationAttempted=true;
+    try{
+        auto args=componentCommitArguments(move,true);
+        ensureStudioAuthoringWorker088();
+        g_authoringWorker->start(g_doc,g_session.revision,g_objectDocumentEpoch,args);
+        g_posePreparation088={true,g_session.revision,g_objectDocumentEpoch,g_doc.usage.serial,agentActivitySerial(g_doc),std::move(args)};
+    }catch(const std::exception&){ // Release uses normal preparation if a speculative start was unavailable.
+        g_posePreparation088={};
+    }
+}
+#include "deferred_joint_commit_088a.inl"
+static void applyComponentMove(bool interactiveRelease){
+    if(!g_componentMove.active)return;cancelJointWork088(g_componentMove.workerToken);auto move=std::move(g_componentMove);g_componentMove={};g_componentMove.armed=move.armed;
+    const bool movedCables=g_componentCablePreview;
+    // The last coherent preview stays on screen while the validated commit
+    // prepares. A successful scene rebuild restores its native representation.
+    auto finishCables=[&](){if(g_componentCablePreview||move.canSkinCables){restoreMotionCables054B();g_componentCablePreview=false;}};
+    if(move.revision!=g_session.revision||move.epoch!=g_documentEpoch){finishCables();rebuildScene();throw std::runtime_error("The drawing changed during movement; no placement was saved");}
+    if(std::abs(move.delta)<1e-8){discardPosePreparation088();finishCables();g_instanceWorld=move.baseline;rebuildDisplayBounds();refreshSelectionLines();g_status="Move component: drag a part / Esc exits";return;}
+    using V=arkjson::Value;
+    struct ReleaseScope {
+        ReleaseScope(){g_releasingPose088=true;}
+        ~ReleaseScope(){g_releasingPose088=false;}
+    } releaseScope;
+    try{
+        auto args=componentCommitArguments(move,movedCables);
+        if(interactiveRelease && (!g_headless||g_testDeferredCommit088) && (movedCables||move.joint.constrained)){
+            beginDeferredJointCommit088(move,std::move(args));return;
+        }
+        auto commands=*args.find("commands");
+        runTool("doc_apply",args);
+        if(g_error&&commands.arr.size()>1&&move.revision==g_session.revision&&move.epoch==g_documentEpoch){
+            // The combined transaction was rejected. A graph that cannot be rebaked
+            // from this pose must not prevent an independently valid manual drive.
+            const auto refreshError=g_status;
+            commands.arr.resize(1);args.set("commands",commands);runTool("doc_apply",args);
+            if(!g_error){finishCables();g_status="Component movement saved / motion needs Bake: "+refreshError;return;}
+        }
+    }catch(...){
+        discardPosePreparation088();finishCables();
+        if(g_session.revision==move.revision&&g_documentEpoch==move.epoch){g_instanceWorld=move.baseline;rebuildDisplayBounds();refreshSelectionLines();}
+        throw;
+    }
+    finishCables();
     if(g_error){g_instanceWorld=move.baseline;rebuildDisplayBounds();refreshSelectionLines();}
     if(!g_error)g_status="Component movement saved / attached components follow / Undo restores the previous placement";
 }
@@ -4822,8 +5106,8 @@ static void drawDraftSketches(){
 static void drawProjectionPreview(){
     if(!g_projectionPreview.active||g_projectionPreview.lines.empty())return;if(!g_projectionVao){glGenVertexArrays(1,&g_projectionVao);glGenBuffers(1,&g_projectionVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();GLfloat transform[16];for(int i=0;i<16;++i)transform[i]=(GLfloat)matrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,transform);glUniform4f(glGetUniformLocation(pSketch,"tint"),.20f,.96f,.86f,.94f);glBindVertexArray(g_projectionVao);glBindBuffer(GL_ARRAY_BUFFER,g_projectionVbo);if(g_projectionGpuDirty){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_projectionPreview.lines.size()*sizeof(float)),g_projectionPreview.lines.data(),GL_DYNAMIC_DRAW);g_projectionGpuDirty=false;}glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(3.f);glDrawArrays(GL_LINES,0,(GLsizei)g_projectionPreview.lines.size()/3);glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
-static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard;
-static GLint guView,guProj,guModel,guHard,auProj,auFocal,auOrtho,auRadius,auBias,cuOrigin,euVp,euModel;
+static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard,suModels,suInstanced;
+static GLint guView,guProj,guModel,guHard,guModels,guInstanced,auProj,auFocal,auOrtho,auRadius,auBias,cuOrigin,euVp,euModel;
 static GLint uuVp,uuRc,uuRad,uuFill,uuBorder,uuBW,uuGlyph,uuDuo;
 static GLuint quadVao,gridVao,gridVbo,textVao,textVbo,gFbo=0,gGeomTex=0,gAoTex=0,gDepthTex=0,gCubeVao=0,gCubeVbo=0,gCompassVao=0,gCompassVbo=0;
 static void drawAssistantAttachmentThumbnail(const AssistantImageAttachment& attachment,float x,float y,float w,float h){
@@ -4864,42 +5148,62 @@ static void updateAdaptiveGrid(){
     gridCount=(int)lines.size()/4;glBindVertexArray(gridVao);glBindBuffer(GL_ARRAY_BUFFER,gridVbo);glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(lines.size()*sizeof(float)),lines.data(),GL_DYNAMIC_DRAW);
 }
 static double sketchDrawingGridSpacing(){return g_adaptiveGrid.spacing;}
-static GLuint canvasTexture(const std::string& path);
-static GLuint materialTexture(const std::string& path){
-    if(path.empty())return 0;
+static GLuint canvasTexture(const std::string& path, bool interfaceResource=false);
+static std::string materialTexturePath(const std::string& path){
     std::filesystem::path file=std::filesystem::u8path(path);
     if(file.is_relative()&&!g_path.empty())file=std::filesystem::u8path(g_path).parent_path()/file;
-    auto utf8=file.u8string();GLuint tex=canvasTexture(std::string(utf8.begin(),utf8.end()));
+    auto utf8=file.u8string();return std::string(utf8.begin(),utf8.end());
+}
+static GLuint materialTexture(const std::string& path){
+    if(path.empty())return 0;
+    GLuint tex=canvasTexture(materialTexturePath(path));
     return tex==g_canvasMissing?0:tex;
 }
 #include "media_044b.inl"
 #include "stamps_render.inl"
+#include "document_textures.inl"
 #include "shadow_map_state_064a.inl"
-static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye,bool transparentOnly=false,bool selectionOverlay=false){
-    GLint modelLoc=geometry?guModel:suModel,hardLoc=geometry?guHard:suHard;
-    if(geometry){GLfloat vm[16],pm[16];for(int i=0;i<16;++i){vm[i]=(GLfloat)view.m[i];pm[i]=(GLfloat)proj.m[i];}glUseProgram(pGeom);glUniformMatrix4fv(guView,1,GL_FALSE,vm);glUniformMatrix4fv(guProj,1,GL_FALSE,pm);glUniform1f(glGetUniformLocation(pGeom,"depthFar"),(float)g_projectionFar);glUniform1f(glGetUniformLocation(pGeom,"cameraOrtho"),g_cameraOrtho?1.f:0.f);}
+#include "surface_frame.inl"
+#include "screen_detail_088a.inl"
+#include "selection_glow_render.inl"
+static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye,bool transparentOnly=false,bool selectionOverlay=false,const ShadowDepthProgram088* shadow=nullptr){
+    const GLint modelLoc=shadow?shadow->model:geometry?guModel:suModel;
+    const GLint hardLoc=shadow?-1:geometry?guHard:suHard;
+    auto setHard=[&](float value){if(hardLoc>=0)glUniform1f(hardLoc,value);};
+    if(shadow)glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+    if(geometry){
+        GLfloat vm[16],pm[16];for(int i=0;i<16;++i){vm[i]=static_cast<GLfloat>(view.m[i]);pm[i]=static_cast<GLfloat>(proj.m[i]);}
+        glUseProgram(shadow?shadow->id:pGeom);
+        glUniformMatrix4fv(shadow?shadow->view:guView,1,GL_FALSE,vm);
+        glUniformMatrix4fv(shadow?shadow->proj:guProj,1,GL_FALSE,pm);
+        if(!shadow){glUniform1f(glGetUniformLocation(pGeom,"depthFar"),(float)g_projectionFar);glUniform1f(glGetUniformLocation(pGeom,"cameraOrtho"),g_cameraOrtho?1.f:0.f);}
+    }
     else{glUseProgram(pSolid);glUniform1f(glGetUniformLocation(pSolid,"emissionOnly"),g_emissionPass?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"cameraOrtho"),g_cameraOrtho?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"selectionOverlay"),selectionOverlay?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"satin"),g_satin?1.f:0.f);glUniformMatrix4fv(suVp,1,GL_FALSE,vpT);glUniform3f(suEye,(float)eye.x,(float)eye.y,(float)eye.z);glUniform1i(glGetUniformLocation(pSolid,"surfaceTexture"),2);
         auto basis=cameraFrame(yaw,pitch,cameraRoll);auto setBasis=[&](const char* name,Vec3 v){glUniform3f(glGetUniformLocation(pSolid,name),(float)v.x,(float)v.y,(float)v.z);};
         setBasis("studioRight",basis.right);setBasis("studioUp",basis.up);setBasis("studioBack",basis.outward);bindKeyShadow064();}
     if(!wireframe){glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,1.f);}else glDisable(GL_POLYGON_OFFSET_FILL);
     auto setModel=[&](const Mat4& world){GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)world.m[k];glUniformMatrix4fv(modelLoc,1,GL_FALSE,m);};
-    std::vector<size_t> order;
-    for(size_t i=0;i<g_bodyIds.size();++i){if(!displayInstance(i))continue;
-        const Feature* feature=g_doc.find(g_bodyIds[i]);
-        bool transparent=feature&&resolvedAppearance(g_doc,*feature).opacity<.999;
+    const auto& order=transparentOnly ? frame.transparent : frame.opaque;
+    bool defaultMaterialBound=false;
+    for(size_t position=0;position<order.size();++position){
+        const size_t i=order[position];
+        const auto& partMaterial=frame.parts[g_instancePart[i]];
+        const Feature* feature=partMaterial.feature;
+        const GPUMesh& drawing=partMaterial.detail?*partMaterial.detail:g_meshes[g_instancePart[i]];
         if(selectionOverlay&&(int)i!=selBody&&(int)i!=hoverBody&&std::none_of(g_picked.begin(),g_picked.end(),[&](const auto& pick){return pick.kind=="face"&&pick.feature==g_bodyIds[i]&&(!pick.instance||(pick.instance==g_instanceIds[i]&&pick.copy==g_instanceCopies[i]));}))continue;
-        if((transparentOnly&&transparent)||(!transparentOnly&&!transparent))order.push_back(i);
-    }
-    if(transparentOnly)std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
-        auto center=[&](size_t i){return g_reports[g_instancePart[i]].bounds.transformed(g_instanceWorld[i]).center();};
-        return (center(a)-eye).lensq()>(center(b)-eye).lensq();
-    });
-    for(size_t i:order){
+        if(geometry){
+            const auto count=drawSurfaceInstances(order,position,feature,drawing,true,shadow);
+            if(count){position+=count-1;continue;}
+        }
         g_mediaEmissionFeature=g_bodyIds[i];
-        if(!geometry){
+        // Isolated highlights change sel/outline. Stamps, per-face looks and
+        // special presentations can also change the material uniforms.
+        const bool plain=!geometry && feature && ordinarySurfaceMesh(feature) && !sectionActive062() &&
+            feature->faceAppearances.empty() && g_doc.stamps.empty() && g_picked.empty();
+        const bool defaultMaterial=plain && feature->material.empty() && feature->appearance.isNull();
+        if(!geometry && !(defaultMaterial && defaultMaterialBound)){
             glUniform1f(glGetUniformLocation(pSolid,"stampMode"),0);
-            const Feature* feature=g_doc.find(g_bodyIds[i]);
-            Appearance a=feature?resolvedAppearance(g_doc,*feature):Appearance{};setEmission030(a);
+            const auto& a=partMaterial.appearance;setEmission030(a);
             glUniform3f(suColor,(float)a.baseColor.x,(float)a.baseColor.y,(float)a.baseColor.z);
             glUniform1f(glGetUniformLocation(pSolid,"metallic"),(float)a.metallic);
             glUniform1f(glGetUniformLocation(pSolid,"roughness"),(float)a.roughness);
@@ -4909,33 +5213,39 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
             glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),tex?1.f:0.f);
             glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,tex);glActiveTexture(GL_TEXTURE0);
         }
+        defaultMaterialBound=defaultMaterial;
+        if(!geometry && plain && !wireframe && !selectionOverlay && !transparentOnly && !g_emissionPass &&
+           partMaterial.appearance.textureAsset.empty() && !partMaterial.appearance.emissionIntensity){
+            const auto count=drawSurfaceInstances(order,position,feature,drawing,false);
+            if(count){position+=count-1;continue;}
+        }
         if(sectionActive062()){
             auto found=g_section062.parts.find(i);if(found==g_section062.parts.end())continue;auto& p=found->second;
-            setModel(Mat4::identity());glUniform1f(hardLoc,0.f);glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
+            setModel(Mat4::identity());setHard(0.f);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             if(!geometry){glUniform1f(suOutline,0);glUniform1f(suSel,0);}
             if(p.gpu.count){glBindVertexArray(p.gpu.vao);glDrawElements(GL_TRIANGLES,p.gpu.count*3,GL_UNSIGNED_INT,nullptr);}
             if(!geometry&&p.cap.count&&!g_emissionPass){glUniform3f(suColor,.97f,.62f,.26f);glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"metallic"),0);glUniform1f(glGetUniformLocation(pSolid,"roughness"),.8f);glUniform1f(glGetUniformLocation(pSolid,"sectionCap"),1);glPolygonOffset(-2,-2);glBindVertexArray(p.cap.vao);glDrawElements(GL_TRIANGLES,p.cap.count*3,GL_UNSIGNED_INT,nullptr);glUniform1f(glGetUniformLocation(pSolid,"sectionCap"),0);glPolygonOffset(1,1);}
             continue;
         }
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::SourceTube){
+        if(auto* f=feature;f&&f->type==FeatureType::SourceTube){
             auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);double progress=(int)i==selBody?g_foldProgress:0.;updateSourceHinges(cache,progress);
-            glUniform1f(hardLoc,0.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
+            setHard(0.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             auto drawPart=[&](const GPUMesh& mesh,const Mat4& world){if(!mesh.count)return;setModel(world);glBindVertexArray(mesh.vao);glDrawElements(GL_TRIANGLES,mesh.count*3,GL_UNSIGNED_INT,nullptr);};
             for(size_t k=0;k<cache.preview.rigid.size();++k)drawPart(cache.rigidGpu[k],g_instanceWorld[i]*matrices[k]);
             for(size_t k=0;k<cache.preview.bends.size();++k)drawPart(progress>0?cache.hingeGpu[k]:cache.flatHingeGpu[k],g_instanceWorld[i]*matrices[k]);
             continue;
         }
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::NotchedTube){
+        if(auto* f=feature;f&&f->type==FeatureType::NotchedTube){
             auto& cache=g_notchViews.at(f->id);auto transforms=displayedNotchTransforms(i);
-            glUniform1f(hardLoc,wireframe?0.f:1.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
+            setHard(wireframe?0.f:1.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             for(size_t segment=0;segment<transforms.size();++segment){setModel(g_instanceWorld[i]*transforms[segment]);glBindVertexArray(cache.gpu[segment].vao);glDrawElements(GL_TRIANGLES,cache.gpu[segment].count*3,GL_UNSIGNED_INT,nullptr);}
             continue;
         }
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::Suspension){
+        if(auto* f=feature;f&&f->type==FeatureType::Suspension){
             auto found=g_suspViews.find(f->id);if(found==g_suspViews.end())continue;
-            glUniform1f(hardLoc,0.f);glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
+            setHard(0.f);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             if(!geometry){glUniform1f(suSel,i==(size_t)selBody?1.f:i==(size_t)hoverBody?.3f:0.f);glUniform1f(suOutline,0.f);
-                glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0.f);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)resolvedAppearance(g_doc,*f).opacity);}
+                glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0.f);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)partMaterial.appearance.opacity);}
             auto& cache=found->second;
             for(size_t part=0;part<cache.preview.parts.size()&&part<cache.gpu.size();++part){
                 const auto& item=cache.preview.parts[part];if(!geometry){glUniform3f(suColor,(float)item.color.x,(float)item.color.y,(float)item.color.z);
@@ -4945,12 +5255,12 @@ static void drawSurfaces(bool geometry,const Mat4& view,const Mat4& proj,const G
             }
             continue;
         }
-        auto* materialFeature=g_doc.find(g_bodyIds[i]);glUniform1f(hardLoc,materialFeature&&(materialFeature->type==FeatureType::Extrude||materialFeature->type==FeatureType::SketchCut)&&!wireframe?1.f:0.f);
-        auto& gm=g_meshes[g_instancePart[i]];if(!gm.count)continue;setModel(g_instanceWorld[i]);
+        auto* materialFeature=feature;setHard(materialFeature&&(materialFeature->type==FeatureType::Extrude||materialFeature->type==FeatureType::SketchCut)&&!wireframe?1.f:0.f);
+        const auto& gm=drawing;if(!gm.count)continue;setModel(g_instanceWorld[i]);
         if(!geometry){float sel=bodySelected062(i)?1.f:i==(size_t)hoverBody?.3f:0.f;glUniform1f(suSel,sel);glUniform1f(suOutline,0.f);}
-        glBindVertexArray(gm.vao);glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);if(geometry||wireframe||selectionOverlay||!drawFaceAppearances024(i,materialFeature))glDrawElements(GL_TRIANGLES,gm.count*3,GL_UNSIGNED_INT,nullptr);
+        glBindVertexArray(gm.vao);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);if(geometry||wireframe||selectionOverlay||!drawFaceAppearances024(i,materialFeature))glDrawElements(GL_TRIANGLES,gm.count*3,GL_UNSIGNED_INT,nullptr);
         if(!geometry&&!wireframe&&!selectionOverlay&&!g_emissionPass)drawBodyStamps024(i,materialFeature);
-        if(!geometry&&!wireframe&&!g_emissionPass&&g_instancePart[i]<g_partPicks.size()){glUniform3f(suColor,.93f,.58f,.26f);glUniform1f(suSel,1.f);glPolygonOffset(-1.f,-1.f);
+        if(!geometry&&!wireframe&&!g_emissionPass&&!g_picked.empty()&&g_instancePart[i]<g_partPicks.size()){glUniform3f(suColor,.93f,.58f,.26f);glUniform1f(suSel,1.f);glPolygonOffset(-1.f,-1.f);
             auto& pick=g_partPicks[g_instancePart[i]];
             for(const auto& item:g_picked)if(item.kind=="face"&&item.feature==g_bodyIds[i]&&(!item.instance||(item.instance==g_instanceIds[i]&&item.copy==g_instanceCopies[i])))for(size_t face=0;face<pick.faceNames.size()&&face<pick.faces.size();++face)if(faceReferenceMatches(pick,face,item.name)&&pick.faces[face].second>0)glDrawElements(GL_TRIANGLES,pick.faces[face].second*3,GL_UNSIGNED_INT,(void*)((size_t)pick.faces[face].first*3*sizeof(unsigned)));
             glPolygonOffset(1.f,1.f);
@@ -4976,11 +5286,11 @@ static bool ensureOcclusionTargets(int w,int h){
     if(!gOccReady)while(glGetError()!=GL_NO_ERROR){}
     return gOccReady;
 }
-static void applyOcclusion(const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
+static void applyOcclusion(const SurfaceFrame& frame,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
     if((g_occlusionMode==0&&!g_showEdges)||wireframe||viewW<2||viewH<2||!ensureOcclusionTargets(viewW,viewH))return;
     glBindFramebuffer(GL_FRAMEBUFFER,gFbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gGeomTex,0);
     glViewport(0,0,viewW,viewH);glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glClearColor(0.f,0.f,1.f,1.f);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-    drawSurfaces(true,view,proj,vpT,eye);
+    drawSurfaces(frame,true,view,proj,vpT,eye);
     if(g_occlusionMode==0||g_trace.active){bindViewportOutput059();glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);return;}
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gAoTex,0);glDisable(GL_DEPTH_TEST);glUseProgram(pAo);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);glUniform1i(glGetUniformLocation(pAo,"gbuf"),0);glUniform2f(glGetUniformLocation(pAo,"res"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pAo,"depthFar"),(float)g_projectionFar);
@@ -4999,14 +5309,14 @@ static void applyOcclusion(const Mat4& view,const Mat4& proj,const GLfloat vpT[1
 #include "viewport_quality_056c.inl"
 #include "emission_render.inl"
 #include "agent_presence_render.inl"
-static void drawFeatureEdges(const GLfloat vpT[16]){
+static void drawFeatureEdges(const SurfaceFrame& frame,const GLfloat vpT[16]){
     glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(GL_FALSE);
     if(gOccReady&&gOccW==viewW&&gOccH==viewH){glDisable(GL_DEPTH_TEST);glUseProgram(pContour);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);
         glUniform1i(glGetUniformLocation(pContour,"gbuf"),0);glUniform2f(glGetUniformLocation(pContour,"res"),(float)viewW,(float)viewH);glUniform2f(glGetUniformLocation(pContour,"origin"),(float)viewX,(float)(winH-viewY-viewH));glUniform1f(glGetUniformLocation(pContour,"depthFar"),(float)g_projectionFar);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);}
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glUseProgram(pFeatureEdge);glUniformMatrix4fv(glGetUniformLocation(pFeatureEdge,"vp"),1,GL_FALSE,vpT);
-    glUniform2f(glGetUniformLocation(pFeatureEdge,"viewport"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pFeatureEdge,"width"),1.22f);
-    for(size_t i=0;i<g_bodyIds.size();++i){if(!displayInstance(i)||sectionActive062())continue;
-        if(auto* feature=g_doc.find(g_bodyIds[i]);feature&&(resolvedAppearance(g_doc,*feature).opacity<.999||feature->type==FeatureType::NotchedTube||feature->type==FeatureType::SourceTube))continue;
+    glUniform2f(glGetUniformLocation(pFeatureEdge,"viewport"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pFeatureEdge,"width"),1.22f*editorDpi()/96.f);
+    for(size_t i:frame.opaque){if(sectionActive062())break;
+        if(auto* feature=frame.parts[g_instancePart[i]].feature;feature&&(feature->type==FeatureType::NotchedTube||feature->type==FeatureType::SourceTube))continue;
         size_t part=g_instancePart[i];if(part>=g_edgeLines.size()||g_edgeLines[part].verts<6)continue;GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)g_instanceWorld[i].m[k];glUniformMatrix4fv(glGetUniformLocation(pFeatureEdge,"model"),1,GL_FALSE,m);glBindVertexArray(g_edgeLines[part].vao);glDrawArrays(GL_TRIANGLES,0,g_edgeLines[part].verts);}
     glDepthMask(GL_TRUE);
 }
@@ -5179,13 +5489,14 @@ static HBITMAP candidateReviewBitmap(const std::string& path){
     constexpr int previewW=784,previewH=300;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=previewW;info.bmiHeader.biHeight=-previewH;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;void* pixels=nullptr;HBITMAP bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);if(!bitmap)return nullptr;auto* output=(unsigned char*)pixels;for(size_t i=0;i<(size_t)previewW*previewH;++i){output[i*4]=36;output[i*4+1]=31;output[i*4+2]=29;output[i*4+3]=255;}
     double scale=std::min((double)previewW/width,(double)previewH/height);int imageW=std::max(1,(int)std::floor(width*scale)),imageH=std::max(1,(int)std::floor(height*scale)),offsetX=(previewW-imageW)/2,offsetY=(previewH-imageH)/2;for(int y=0;y<imageH;++y)for(int x=0;x<imageW;++x){size_t source=((size_t)(height-1-std::min(height-1,(unsigned)(y/scale)))*width+std::min(width-1,(unsigned)(x/scale)))*4,destination=((size_t)(y+offsetY)*previewW+x+offsetX)*4;output[destination]=rgba[source+2];output[destination+1]=rgba[source+1];output[destination+2]=rgba[source];output[destination+3]=255;}return bitmap;
 }
-static GLuint canvasTexture(const std::string& path){
+static GLuint canvasTexture(const std::string& path, bool interfaceResource){
+    auto& textures = interfaceResource ? g_interfaceTextures : g_canvasTextures;
     std::wstring wide=widePath(path);auto packed=wide.find(L".arklib");
     if(packed!=std::wstring::npos&&(packed+7>=wide.size()||(wide[packed+7]!=L'/'&&wide[packed+7]!=L'\\')))packed=std::wstring::npos;
     unsigned long long stamp=wide.empty()?0:fileStamp(packed==std::wstring::npos?wide:wide.substr(0,packed+7));
     CanvasTexture* cached=nullptr;
-    for(auto& item:g_canvasTextures)if(item.path==path)cached=&item;
-    if(!cached){g_canvasTextures.push_back({path,0,true,0});cached=&g_canvasTextures.back();}
+    for(auto& item:textures)if(item.path==path){cached=&item;break;}
+    if(!cached){textures.push_back({path,0,true,0});cached=&textures.back();}
     if(cached->stamp==stamp&&(cached->tex||cached->missing))return cached->missing?g_canvasMissing:cached->tex;
     std::vector<unsigned char> rgba;unsigned w=0,h=0;
     cached->stamp=stamp;cached->missing=true;
@@ -5198,6 +5509,8 @@ static GLuint canvasTexture(const std::string& path){
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,(GLsizei)w,(GLsizei)h,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
         cached->missing=false;
+    }else if(cached->tex){
+        glDeleteTextures(1,&cached->tex);cached->tex=0;
     }
     return cached->missing?g_canvasMissing:cached->tex;
 }
@@ -5223,6 +5536,7 @@ static void drawCanvases(const GLfloat* vpT){
     glBindTexture(GL_TEXTURE_2D,0);glDisable(GL_POLYGON_OFFSET_FILL);
 }
 #include "viewport_dock.inl"
+#include "live_cable_stream_088a.inl"
 #include "motion_cables_054b.inl"
 #include "baked_motions_panel.inl"
 #include "media_playback_tool.inl"
@@ -5257,7 +5571,9 @@ static Mat4 drawViewportScene059(bool interactive){
     Mat4 view=cameraView(),proj=cameraProjection(),vp=proj*view;
     GLfloat vpT[16];for(int i=0;i<16;++i)vpT[i]=(GLfloat)vp.m[i];
 
-    renderKeyShadow064();
+    SurfaceFrame frame(eye);
+    updateScreenDetail088(frame,eye);
+    renderKeyShadow064(frame);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 
@@ -5269,9 +5585,10 @@ static Mat4 drawViewportScene059(bool interactive){
     // visible world grid (Y=0); per-part minimum-Y planes produced floating
     // shadow streaks when an assembly was viewed from the side.
     for(size_t i=0;i<g_bodyIds.size()&&g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode;++i){if(!displayInstance(i))continue;
+        const auto* feature=frame.parts[g_instancePart[i]].feature;
         AABB b=g_reports[g_instancePart[i]].bounds.transformed(g_instanceWorld[i]);
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::NotchedTube){b=AABB{};auto& cache=g_notchViews.at(f->id);auto matrices=displayedNotchTransforms(i);for(size_t k=0;k<matrices.size();++k)b.grow(cache.bounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
-        if(auto* f=g_doc.find(g_bodyIds[i]);f&&f->type==FeatureType::SourceTube){b=AABB{};auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);for(size_t k=0;k<cache.preview.rigid.size();++k)b.grow(cache.rigidBounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
+        if(auto* f=feature;f&&f->type==FeatureType::NotchedTube){b=AABB{};auto& cache=g_notchViews.at(f->id);auto matrices=displayedNotchTransforms(i);for(size_t k=0;k<matrices.size();++k)b.grow(cache.bounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
+        if(auto* f=feature;f&&f->type==FeatureType::SourceTube){b=AABB{};auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);for(size_t k=0;k<cache.preview.rigid.size();++k)b.grow(cache.rigidBounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
         if(!b.valid()||b.mn.y<-.1)continue;
         Vec3 e=b.extent(),c=b.center();
         glUniform1f(glGetUniformLocation(pShadow,"strength"),(g_lightBackground?.18f:.36f)*(float)std::exp(-b.mn.y/std::max(1.,b.diagonal()*.2)));
@@ -5290,15 +5607,15 @@ static Mat4 drawViewportScene059(bool interactive){
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     drawCanvases(vpT);
-    drawSurfaces(false,view,proj,vpT,eye);
+    drawSurfaces(frame,false,view,proj,vpT,eye);
     if(sectionActive062())g_trace.active=false;else drawPathTracing(proj,eye);
-    if(g_trace.active){glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);drawSurfaces(false,view,proj,vpT,eye,false,true);glDepthMask(GL_TRUE);}
-    applyOcclusion(view,proj,vpT,eye);
-    if(g_showEdges&&!wireframe)drawFeatureEdges(vpT);
+    if(g_trace.active){glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,false,true);glDepthMask(GL_TRUE);}
+    applyOcclusion(frame,view,proj,vpT,eye);
+    if(g_showEdges&&!wireframe)drawFeatureEdges(frame,vpT);
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-    drawSurfaces(false,view,proj,vpT,eye,true);
+    drawSurfaces(frame,false,view,proj,vpT,eye,true);
     drawPlaneStamps024(vpT);
-    drawEmission030(view,proj,vpT,eye);drawRubberPreview059(vpT,eye);drawManufacturingPreview060();applyViewportAntialiasing056();if(interactive)captureVisualizeScene();
+    drawEmission030(frame,view,proj,vpT,eye);drawRubberPreview059(vpT,eye);drawManufacturingPreview060();applyViewportAntialiasing056();if(interactive)captureVisualizeScene();
     glDepthMask(GL_TRUE);
 
     if((g_showSketches&&!g_sketchLines.empty())||(g_showDatumPlanes&&!g_datumLines.empty())||!g_selectionLines.empty()||!g_selectionFaceFill.empty()){
@@ -5316,19 +5633,27 @@ static Mat4 drawViewportScene059(bool interactive){
         if(g_showDatumPlanes){glUniform4f(glGetUniformLocation(pSketch,"tint"),.55,.77,.68,.48);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size())/3,(GLsizei)g_datumLines.size()/3);}
         if(!g_selectionLines.empty()){glLineWidth(2.5f);glUniform4f(glGetUniformLocation(pSketch,"tint"),.97,.62,.28,1.);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size()+g_datumLines.size())/3,(GLsizei)g_selectionLines.size()/3);glLineWidth(1.f);}
     }
-    if(!sectionActive062()){if(interactive){if(g_measure.mode==4)smartHover062(g_pointerX,g_pointerY);else updateSelectionHover(g_pointerX,g_pointerY);}drawMeshPointerEdges();drawSelectedFaceGlow();drawSelectedReferenceEdges();drawSelectionHover();}drawDraftSketches();drawProjectionPreview();drawManualSketchPreview();drawSketchEditPreview();drawDirectAuthoringPreview();drawCableGuide035();drawSurfaceEdit059();drawSurfaceQuality068B();drawSurfaceOffset068B();drawDesignReview067();
+    if(!sectionActive062()){if(interactive){if(g_measure.mode==4)smartHover062(g_pointerX,g_pointerY);else updateSelectionHover(g_pointerX,g_pointerY);}drawMeshPointerEdges();drawSelectedFaceGlow(frame);drawSelectedReferenceEdges();drawSelectionHover();}drawDraftSketches();drawProjectionPreview();drawManualSketchPreview();drawSketchEditPreview();drawDirectAuthoringPreview();drawCableGuide035();drawSurfaceEdit059();drawSurfaceQuality068B();drawSurfaceOffset068B();drawDesignReview067();
     return vp;
 }
 static double g_frameProfile064[3]{};
+using StudioClock=std::chrono::steady_clock;
+static StudioClock::time_point g_previousStudioTick;
+static void advanceStudioDisplay(){
+    if(!g_preparingEdit){processDirectAuthoringPreview();processCableGuide035();processSurfaceEdit059();}
+    const auto now=StudioClock::now();
+    const double elapsed=g_previousStudioTick==StudioClock::time_point{}?0.:std::min(.10,std::chrono::duration<double>(now-g_previousStudioTick).count());
+    g_previousStudioTick=now;
+    if(!g_preparingEdit){advanceFold(elapsed);advanceSheet(elapsed);advanceSuspension(elapsed);advanceMotion(elapsed);advanceBakedMotion(elapsed);advanceExplodedView(elapsed);advanceInertial056(elapsed);advanceRubber059(elapsed);advanceManufacturing060(elapsed);advanceTransmission061();}
+    double cameraEase=1-std::exp(-13.4*elapsed),distanceEase=1-std::exp(-11.9*elapsed);
+    yaw+=(tYaw-yaw)*cameraEase;pitch+=(tPitch-pitch)*cameraEase;dist+=(tDist-dist)*distanceEase;target=target+(tTarget-target)*cameraEase;
+}
 static void drawFrame(HDC hdc){
     if(!g_displayMeshAllocationError078.empty()){g_error=true;g_status=g_displayMeshAllocationError078;}
     if(g_displayMeshIdleBytes056)trimDisplayMeshCache056();
-    const auto profileStart064=std::chrono::steady_clock::now();
-    if(!g_preparingEdit){processDirectAuthoringPreview();processCableGuide035();processSurfaceEdit059();}
-    static auto previous=std::chrono::steady_clock::now();auto now=std::chrono::steady_clock::now();
-    double elapsed=std::min(.10,std::chrono::duration<double>(now-previous).count());if(!g_preparingEdit){advanceFold(elapsed);advanceSheet(elapsed);advanceSuspension(elapsed);advanceMotion(elapsed);advanceBakedMotion(elapsed);advanceExplodedView(elapsed);advanceInertial056(elapsed);advanceRubber059(elapsed);advanceManufacturing060(elapsed);advanceTransmission061();}previous=now;
-    double cameraEase=1-std::exp(-13.4*elapsed),distanceEase=1-std::exp(-11.9*elapsed);
-    yaw+=(tYaw-yaw)*cameraEase;pitch+=(tPitch-pitch)*cameraEase;dist+=(tDist-dist)*distanceEase;target=target+(tTarget-target)*cameraEase;
+    const auto profileStart064=StudioClock::now();
+    advanceStudioDisplay();
+    g_studioClockVisual=false;
     layout();assistant_chat::sync();sampleStudioResources();updateCostDisplay();
     // Reserve the existing contextual playback row without measuring or
     // allocating its geometry in each toolbar/cube layout query.
@@ -5385,7 +5710,7 @@ static void drawFrame(HDC hdc){
         }
         auto badge=[&]{bool edit=id==127||id==122||id==125||id==395||id==398;bool remove=id==123||id==126||id==396||id==399;if(!edit&&!remove)return;float bs=size*.47f,bx=x+size-bs,by=y+size-bs;tone(bx-1,by-1,bs+2,bs+2,3,th::field);glUniform1i(uuGlyph,remove?487:486);glUniform4f(uuRc,bx,by,bs,bs);glUniform4f(uuFill,remove?.96f:.91f,remove?.39f:.79f,remove?.34f:.46f,1);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUniform1i(uuGlyph,0);};
         int icon=atlasIcon(id);static GLuint atlases[4]{};
-        if(icon>=0){auto& atlas=atlases[icon/16];int cell=icon%16;if(!atlas){auto path=toolAtlasPath(icon/16);if(!path.empty()){auto encoded=path.u8string();atlas=canvasTexture(std::string(encoded.begin(),encoded.end()));if(atlas==g_canvasMissing)atlas=0;}}
+        if(icon>=0){auto& atlas=atlases[icon/16];int cell=icon%16;if(!atlas){auto path=toolAtlasPath(icon/16);if(!path.empty()){auto encoded=path.u8string();atlas=canvasTexture(std::string(encoded.begin(),encoded.end()),true);if(atlas==g_canvasMissing)atlas=0;}}
             if(atlas){glUseProgram(pIcons);glUniform2f(glGetUniformLocation(pIcons,"vp"),W,H);const float* bounds=g_atlasContent[icon];const float bw=bounds[2]-bounds[0],bh=bounds[3]-bounds[1],scale=size*iconFill/std::max({bw,bh,.05f});glUniform4f(glGetUniformLocation(pIcons,"rc"),x+(size-bw*scale)*.5f,y+(size-bh*scale)*.5f,bw*scale,bh*scale);glUniform4f(glGetUniformLocation(pIcons,"box"),bounds[0],bounds[1],bounds[2],bounds[3]);glUniform2f(glGetUniformLocation(pIcons,"tile"),(float)(cell%4),(float)(cell/4));glUniform1f(glGetUniformLocation(pIcons,"opacity"),std::clamp(c+.15f,0.f,1.f));glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,atlas);glUniform1i(glGetUniformLocation(pIcons,"atlas"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);badge();return;}}
         glUniform1i(uuGlyph,id==579?22:id);glUniform4f(uuRc,x,y,size,size);
         glUniform4f(uuFill,c,c+.01f,c+.025f,1);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);
@@ -5414,7 +5739,7 @@ static void drawFrame(HDC hdc){
         }
     }
     panel(0,0,W,52);panel(0,(float)viewY,(float)viewX,H-viewY-32);
-    static GLuint wordmark=0;if(!wordmark){auto atlas=toolAtlasPath();if(!atlas.empty()){auto file=atlas.parent_path()/"ark-wordmark.png";auto path=file.u8string();wordmark=canvasTexture(std::string(path.begin(),path.end()));}}
+    static GLuint wordmark=0;if(!wordmark){auto atlas=toolAtlasPath();if(!atlas.empty()){auto file=atlas.parent_path()/"ark-wordmark.png";auto path=file.u8string();wordmark=canvasTexture(std::string(path.begin(),path.end()),true);}}
     if(wordmark&&wordmark!=g_canvasMissing){glUseProgram(pImage);glUniform1i(glGetUniformLocation(pImage,"topDown"),0);glUniform2f(glGetUniformLocation(pImage,"vp"),W,H);glUniform4f(glGetUniformLocation(pImage,"rc"),16,6,120,40);glUniform1i(glGetUniformLocation(pImage,"image"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,wordmark);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);}else textOut("ARK",22,12,1.55f,.779f,.811f,.838f);
     overlay(146,12,1,28,0,.12f);
     std::string filename=g_path.substr(g_path.find_last_of("/\\")+1);bool dirty=g_session.revision!=g_savedRevision||g_doc.usage.serial!=g_savedUsageSerial||agentActivitySerial(g_doc)!=g_savedActivitySerial;
@@ -5491,7 +5816,7 @@ static void drawFrame(HDC hdc){
             glEnable(GL_SCISSOR_TEST);glScissor(0,winH-bottom,viewX,stripH);glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
             glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
             if(g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode){glUseProgram(pGrid);Mat4 gridMatrix=vp*Mat4::translation({g_adaptiveGrid.centerX,0,g_adaptiveGrid.centerZ});GLfloat gridTransform[16];for(int i=0;i<16;++i)gridTransform[i]=(GLfloat)gridMatrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pGrid,"vp"),1,GL_FALSE,gridTransform);glBindVertexArray(gridVao);glDrawArrays(GL_LINES,0,gridCount);}
-            glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);drawSurfaces(false,view,proj,vpT,eye);glDepthMask(GL_FALSE);drawSurfaces(false,view,proj,vpT,eye,true);glDepthMask(GL_TRUE);glDisable(GL_DEPTH_TEST);
+            glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);const SurfaceFrame frame(eye);drawSurfaces(frame,false,view,proj,vpT,eye);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,true);glDepthMask(GL_TRUE);glDisable(GL_DEPTH_TEST);
             glActiveTexture(GL_TEXTURE0);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         }
         glViewport(0,0,winW,winH);glUseProgram(pUI);glBindVertexArray(quadVao);
@@ -5604,7 +5929,7 @@ static void drawFrame(HDC hdc){
     }
     float captionY=(float)viewY+18,captionX=(float)viewX+(g_showViewCube?g_cubeS+30:20);
     const float styleX=(float)(viewX+viewW)-18;
-    if(g_pathTracing){std::string caption=g_trace.active?"GPU path tracing / "+std::to_string(g_trace.samples)+" spp / OpenGL BVH":"Path tracing requested / raster: "+g_trace.reason;caption=fitText(caption,.62f,std::max(0.f,styleX-captionX-14));textOut(caption,captionX,captionY+27,.62f,g_lightBackground?.24f:.76f,g_lightBackground?.30f:.83f,g_lightBackground?.37f:.89f);}
+    if(g_pathTracing){std::string caption=g_trace.active?"GPU path tracing / "+std::to_string(g_trace.samples)+" spp / OpenGL BVH":(g_componentMove.active||g_bakedMotions.playing||g_bakedMotions.scrubbing||g_preparingEdit||g_busy)?"Progressive lighting resumes when movement settles":"Path tracing requested / raster: "+g_trace.reason;caption=fitText(caption,.62f,std::max(0.f,styleX-captionX-14));textOut(caption,captionX,captionY+27,.62f,g_lightBackground?.24f:.76f,g_lightBackground?.30f:.83f,g_lightBackground?.37f:.89f);}
     if(g_allSheetsFlat)textOut("Nominal flat reference / display only",captionX,captionY,.70f,.713f,.742f,.767f);
     else if(g_stockMode)textOut("Nominal straight stock / display only",captionX,captionY,.70f,.713f,.742f,.767f);
     else if(g_allSheetsPlaying)textOut("Bend sequence / display only",captionX,captionY,.70f,.713f,.742f,.767f);
@@ -6281,8 +6606,6 @@ static arkjson::Value captureViewportSnapshot(const arkjson::Value& args){
         std::string path;if(auto* output=args.find("path");output&&output->t==V::Str)path=output->str;return snapshotImageResult(shot,evidence,path);
     }catch(const std::exception& error){V result=V::makeObj(),content=V::makeArr(),text=V::makeObj(),structured=V::makeObj();text.set("type",V::makeStr("text"));text.set("text",V::makeStr(error.what()));content.arr.push_back(text);structured.set("error",V::makeStr(error.what()));result.set("content",content);result.set("structuredContent",structured);result.set("isError",V::makeBool(true));return result;}
 }
-struct BusyFeatureProgress {u64 id=0;std::string name;size_t index=0,total=0;bool completed=false,reused=false;};
-static std::mutex g_busyProgressMutex;static BusyFeatureProgress g_busyFeatureProgress;
 // Live MCP progress text: the feature the busy document executor is evaluating.
 // Empty while queued or between features; the bridge then sends elapsed time only.
 static std::string liveCallProgress(){
@@ -6290,6 +6613,7 @@ static std::string liveCallProgress(){
     return "Feature "+std::to_string(progress.index+1)+"/"+std::to_string(progress.total)+" #"+std::to_string(progress.id)+(progress.name.empty()?std::string():" "+progress.name)+" "+(progress.completed?"ready":progress.reused?"cached":"evaluating");
 }
 static void drawBusyFrame(HDC hdc){
+    if(IsIconic(g_window)||(!g_headless&&!IsWindowVisible(g_window)))return;
     // Live-session work uses only its captured frame. Private authoring work
     // leaves the committed document on the UI thread, so it can render live.
     if(g_preparingEdit){const bool swap=g_swap;g_swap=false;drawFrame(hdc);g_swap=swap;}
@@ -6550,7 +6874,10 @@ static void showContextMenu(int mx,int my){
 }
 
 // ---------------------------------------------------------------------------
+#include "idle_redraw.inl"
 static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
+    if(studioInputMessage(m)||m==WM_PAINT||m==WM_SIZE||m==WM_SHOWWINDOW||m==WM_DPICHANGED||m==WM_SETFOCUS||m==WM_KILLFOCUS||(m>=WM_APP&&m!=WM_APP+47))
+        g_studioFrameRequested=true;
     if(g_preparingEdit&&preparingAuthoringInput(hw,m,wp,lp))return 0;
     if(g_busy){
         if(m==WM_CLOSE){g_busyClosePending=true;return 0;}
@@ -6712,7 +7039,7 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
             if(g_cableGuide035.dragging){finishCableGuideDrag035();g_pressWasButton=false;ReleaseCapture();return 0;}
             if(g_directAuthoring.dragging){g_directAuthoring.dragging=false;try{if(g_directAuthoring.moved)applyDirectAuthoring();}catch(const std::exception& error){g_error=true;g_status=error.what();}g_pressWasButton=false;ReleaseCapture();return 0;}
             if(g_sketchEditing.dragging){try{finishSketchEditDrag();}catch(const std::exception& error){cancelSketchEditDrag();g_error=true;g_status=error.what();}g_pressWasButton=false;ReleaseCapture();return 0;}
-            if(g_componentMove.dragging){g_componentMove.dragging=false;try{applyComponentMove();}catch(const std::exception& error){cancelComponentMove();g_error=true;g_status=error.what();}g_pressWasButton=false;ReleaseCapture();return 0;}
+            if(g_componentMove.dragging){try{moveComponentDrag(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));g_componentMove.dragging=false;applyComponentMove(true);}catch(const std::exception& error){cancelComponentMove();g_error=true;g_status=error.what();}g_pressWasButton=false;ReleaseCapture();return 0;}
             g_cameraDrag.active=false;ReleaseCapture();
             POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};g_pointerX=p.x;g_pointerY=p.y;
             if(g_cubePress){if(!g_dragged)orientViewCube(p.x,p.y);}
@@ -6799,6 +7126,13 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "body_authoring_074b_selftest.inl"
 #include "studio_render_selftest.inl"
 #include "interaction_performance.inl"
+#include "idle_redraw_selftest.inl"
+#define ARK_STUDIO_MOTION_088A 1
+#include "robot_motion_profile_088a.inl"
+#include "deferred_joint_commit_selftest_088a.inl"
+#include "session_resources_selftest.inl"
+#include "repeated_viewport_selftest.inl"
+#include "spatial_detail_selftest_088a.inl"
 #include "viewport_quality_selftest_056c.inl"
 #include "viewport_profile_064a.inl"
 #include "viewport_capture_selftest_059c.inl"
@@ -6808,6 +7142,9 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "surface_workflow_selftest_059c.inl"
 
 int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
+    struct DrainScreenDetail {~DrainScreenDetail(){stopScreenDetailWorker088();}} drainScreenDetail;
+    bool idleRedrawUiTest=false; bool sessionResourcesTest=false, repeatedViewportTest=false;
+    bool spatialPickingTest=false, zoomDetailTest=false,robotMotionTest=false,deferredCommitTest=false;std::string jointMotionProfile;
     bool rebuildDiagnosticsUiTest074=false,bodyAuthoringUiTest074=false;
     std::string viewportProfile064;
     bool manufacturingUiTest=false,transmissionUiTest=false;
@@ -6844,6 +7181,14 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         if(a=="--self-test-surface-operations-ui"){surfaceOperationsUiTest068=true;g_headless=true;continue;}
         if(a=="--self-test-surface-offset-ui"){surfaceOffsetUiTest068=true;g_headless=true;continue;}
         if(a=="--self-test-extrusion-workflow-ui"){extrusionWorkflowUiTest073=true;g_headless=true;continue;}
+        if(a=="--self-test-deferred-joint-commit"){deferredCommitTest=true;g_headless=true;continue;}
+        if(a=="--self-test-robot-motion"){robotMotionTest=true;g_headless=true;continue;}
+        if(a=="--profile-joint-motion"&&i+1<argc){robotMotionTest=true;jointMotionProfile=utf8(argv[++i]);g_headless=true;continue;}
+        if(a=="--self-test-spatial-picking"){spatialPickingTest=true;g_headless=true;continue;}
+        if(a=="--self-test-zoom-detail"){zoomDetailTest=true;g_headless=true;continue;}
+        if(a=="--self-test-repeated-viewport"){repeatedViewportTest=true;g_headless=true;continue;}
+        if(a=="--self-test-session-resources"){sessionResourcesTest=true;g_headless=true;continue;}
+        if(a=="--self-test-idle-redraw-ui"){idleRedrawUiTest=true;g_headless=true;continue;}
         if(a=="--shot"&&i+1<argc){g_headless=true;shotPath=utf8(argv[++i]);}
         else if(a=="--icon-sheet"&&i+1<argc){g_iconSheetPage=std::max(0,std::atoi(utf8(argv[++i]).c_str()));}
         else if(a=="--self-test-cable-guide-ui"){cableGuideUiTest=true;g_headless=true;}
@@ -7045,6 +7390,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     pCanvas=mkProg(
         "#version 330 core\nlayout(location=0) in vec3 P;layout(location=1) in vec2 T;uniform mat4 vp,model;out vec2 vuv;void main(){vuv=T;gl_Position=vp*model*vec4(P,1.);}",
         "#version 330 core\nin vec2 vuv;uniform sampler2D img;uniform float opacity,live;out vec4 o;void main(){float check=mod(floor(vuv.x*8.)+floor(vuv.y*8.),2.);vec3 paper=mix(vec3(.62,.58,.52),vec3(.78,.74,.68),check);vec4 tex=texture(img,vuv);o=vec4(mix(paper,tex.rgb,live),opacity*mix(.55,tex.a,live));}");
+    initializeShadowDepth088();
     pGeom=mkProg(VS_GEOM,FS_GEOM);pAo=mkProg(VS_BG,FS_AO);pCompose=mkProg(VS_BG,FS_COMPOSE);pEdge=mkProg(VS_EDGE,FS_EDGE);
     pFeatureEdge=mkProg(VS_FEATURE_EDGE,FS_FEATURE_EDGE);pContour=mkProg(VS_BG,FS_CONTOUR);
     for(GLuint program:{pBg,pBusy,pSolid,pCube,pGrid,pShadow,pUI,pText,pIcons,pImage,pSketch,pCanvas,pGeom,pAo,pCompose,pEdge,pFeatureEdge,pContour}){
@@ -7056,6 +7402,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         }
     }
     guView=glGetUniformLocation(pGeom,"view");guProj=glGetUniformLocation(pGeom,"proj");guModel=glGetUniformLocation(pGeom,"model");guHard=glGetUniformLocation(pGeom,"hardSurface");
+    guModels=glGetUniformLocation(pGeom,"modelBatch[0]");guInstanced=glGetUniformLocation(pGeom,"instanced");
     auProj=glGetUniformLocation(pAo,"proj");auFocal=glGetUniformLocation(pAo,"focal");auOrtho=glGetUniformLocation(pAo,"ortho");auRadius=glGetUniformLocation(pAo,"radius");auBias=glGetUniformLocation(pAo,"bias");
     cuOrigin=glGetUniformLocation(pCompose,"origin");euVp=glGetUniformLocation(pEdge,"vp");euModel=glGetUniformLocation(pEdge,"model");
     glGenVertexArrays(1,&sketchVao);glGenBuffers(1,&sketchVbo);glBindVertexArray(sketchVao);glBindBuffer(GL_ARRAY_BUFFER,sketchVbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
@@ -7069,6 +7416,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,missingPx);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     suVp=glGetUniformLocation(pSolid,"vp");      suModel=glGetUniformLocation(pSolid,"model");
+    suModels=glGetUniformLocation(pSolid,"modelBatch[0]");suInstanced=glGetUniformLocation(pSolid,"instanced");
     suHard=glGetUniformLocation(pSolid,"hardSurface");
     suOutline=glGetUniformLocation(pSolid,"outline"); suColor=glGetUniformLocation(pSolid,"color");
     suEye=glGetUniformLocation(pSolid,"eye");    suSel=glGetUniformLocation(pSolid,"sel");
@@ -8206,6 +8554,13 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         if(!hit)return 35;
     }
 
+    if(deferredCommitTest)return deferredJointCommitTest088(hwnd,hdc,shotPath);
+    if(robotMotionTest)return profileJointMotion088(hwnd,hdc,jointMotionProfile,shotPath);
+    if(spatialPickingTest)return spatialPickingTest088(shotPath);
+    if(zoomDetailTest)return zoomDetailTest088(shotPath);
+    if(repeatedViewportTest)return studioRepeatedViewportTest(shotPath);
+    if(sessionResourcesTest)return studioSessionResourcesTest(hdc,shotPath);
+    if(idleRedrawUiTest){int result=studioIdleRedrawTest(hwnd,hdc);if(result)return result;}
     if(g_headless){
         g_swap=false;
         for(int sample=0;sample<(g_pathTracing?requestedPathSamples:1);++sample)drawFrame(hdc);
@@ -8241,6 +8596,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         else if(g_authStatus.connected&&!g_authStatus.activeClientId.empty())startAuthJob(AuthJob::SignIn,g_authStatus.activeClientId,true);
         else startAuthJob(AuthJob::SignIn,g_authStatus.pendingClientId.empty()?g_authStatus.activeClientId:g_authStatus.pendingClientId);}
     auto lifeStart=std::chrono::steady_clock::now();
+    StudioFrameLoop frameLoop;
     MSG msg{};
     auto fpsT=std::chrono::steady_clock::now();
     int frames=0;
@@ -8248,23 +8604,25 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         const auto inputStart064=std::chrono::steady_clock::now();
         while(PeekMessageA(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT)return (int)msg.wParam;
+            if(studioInputMessage(msg.message))g_studioFrameRequested=true;
             if(dispatchTeamDiagnostics030(msg))continue;
             if(msg.hwnd==g_chatInput&&msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN&&(GetKeyState(VK_CONTROL)&0x8000)){interactiveAction(74);continue;}
+            g_collectingJointInput=msg.hwnd==hwnd && msg.message==WM_MOUSEMOVE;
             TranslateMessage(&msg); DispatchMessageA(&msg);
+            g_collectingJointInput=false;
             // Continuous mouse traffic must not starve presentation. Remaining
             // messages keep their order and are consumed on the next frame.
             if(std::chrono::steady_clock::now()-inputStart064>std::chrono::milliseconds(4))break;
         }
+        pollDeferredJointCommit088();flushComponentInput();prepareSettledPose088();
+        if(g_bakedMotions.pendingScrub>=0)scrubBakedMotion(g_bakedMotions.pendingScrub);
         drainUiTools();drainExactJobs046();pollTeam();claudeReconnect071::poll();openPendingRoleSettings();checkDocumentRecovery();captureDocumentRecovery();
         programHudPoll(); // Program controls re-read bindings after a revision change, before drawing.
         if(exitAfterMs&&std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-lifeStart).count()>=exitAfterMs){stopIntegrations();DestroyWindow(hwnd);return 0;}
-        drawFrame(hdc);
-        ++frames;
+        if(frameLoop.update(hwnd,hdc))++frames;
         auto now=std::chrono::steady_clock::now();
         f64 el=std::chrono::duration<f64,std::milli>(now-fpsT).count();
         if(el>500){ g_fps=frames*1000.0/el; frames=0; fpsT=now; }
-        // Visible rendering is already paced by swap interval 1. An extra
-        // timer sleep can miss the next refresh on Windows' coarse timer tick.
-        if(IsIconic(hwnd)||!IsWindowVisible(hwnd))Sleep(16);
+        frameLoop.wait(hwnd);
     }
 }

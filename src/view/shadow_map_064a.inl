@@ -1,4 +1,4 @@
-static void renderKeyShadow064(){
+static void renderKeyShadow064(const SurfaceFrame& frame){
     g_keyShadowReady064=false;
     if(g_contactShadowStrength<=0||wireframe||!g_sceneBounds.valid())return;
     if(!g_keyShadowFbo064){
@@ -24,7 +24,8 @@ static void renderKeyShadow064(){
     // Reuse the opaque display geometry pass, including deformed tubes and
     // section meshes. Transparent objects receive shadows but do not cast an
     // opaque silhouette. No mesh upload or CPU ray scene is needed here.
-    drawSurfaces(true,view,proj,matrix,lightEye);
+    const auto* depth=g_keyShadowDepthOnly088 && g_shadowDepth088.id ? &g_shadowDepth088 : nullptr;
+    drawSurfaces(frame,true,view,proj,matrix,lightEye,false,false,depth);
     g_keyShadowReady064=true;
     bindViewportOutput059();glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);
 }

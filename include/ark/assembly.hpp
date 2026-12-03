@@ -60,6 +60,8 @@ struct AssemblyDiagnostics {
 };
 struct AssemblyPlacement {u64 node=0,feature=0;std::string name;Mat4 world;bool visible=true;int copy=0;};
 class Document;
+// An existing literal angle read exclusively by one direct assembly node rotation.
+bool isExclusiveAssemblyRotationParameter(const Document&, const std::string& name);
 // 050B driven followers (drag chain links): pose re-derives their copy-0 world frames from the
 // solved frames of the other occurrences and throws a typed error when they cannot follow.
 struct AssemblyFollowers {std::unordered_set<u64> nodes;std::function<void(std::unordered_map<u64,Mat4>&)> pose;};
@@ -128,6 +130,7 @@ struct AssemblyManipulationProgram {
     std::vector<AssemblyManipulationJoint> joints;
     std::vector<AssemblyMotionRelation> constraints;
     std::unordered_map<u64,Mat4> parentFrames,authoredWorld;
+    std::unordered_map<u64,Mat4> groupWorld; // Authored frames of groups at the observed revision.
     std::unordered_map<u64,Mat4> patternLocalFrames; // Original node.p remains editable and unchanged.
     std::unordered_map<u64,arkjson::Value> patternRecipes;
     std::unordered_map<u64,u64> rigidCluster;
@@ -158,5 +161,7 @@ class AssemblyManipulationPath {
 public:
     AssemblyManipulationPath(const AssemblyManipulationProgram&,u64 driver,u64 mate,std::string mode);
     bool preview(double delta,AssemblyManipulationPreview&,std::string& error);
+    // Same solved placements and rejection gates, without authoring pose commands.
+    bool previewPose(double delta,AssemblyManipulationPreview&,std::string& error);
 };
 }
