@@ -2,7 +2,7 @@
 // Faces carry exact analytic surfaces + UV trim loops; loops normalized
 // CCW-outer / CW-inner. Swept faces align their cylindrical/conical UV frames
 // with the sketch plane so trim angles map 1:1 onto profile angles.
-#include "ark/brep.hpp"
+#include "ark/display_tessellation.hpp"
 
 namespace ark {
 
@@ -50,7 +50,12 @@ static void addFace(Body& b, std::shared_ptr<Surface> s, std::vector<TrimLoop> l
 // fixes global winding (valid because the meshes are provably closed).
 static constexpr int K_ARC_SEGS = 48;      // per full circle / arc resolution
 
-Mesh Body::buildWatertight() const {
+static Mesh buildWatertightSegments(const Body& body,int segments) {
+    const auto& kind=body.kind;
+    const auto& pd1=body.pd1;
+    const auto& pd2=body.pd2;
+    const auto& profile=body.profile;
+    const double sweepDeg=body.sweepDeg;
     Mesh m;
     auto quad=[&](u32 a,u32 b,u32 c,u32 d){
         if(a!=b&&b!=c&&a!=c) m.addTri3(a,b,c);
@@ -74,7 +79,7 @@ Mesh Body::buildWatertight() const {
         f64 r0,r1,H;
         if(kind=="cylinder"){ r0=pd1.x; r1=pd1.x; H=pd1.y; }
         else                { r0=pd1.x; r1=pd2.x; H=pd2.y; }
-        int N=K_ARC_SEGS;
+        int N=segments;
         for(int i=0;i<N;++i){
             f64 t=K_2PI*i/N,c=std::cos(t),s=std::sin(t);
             m.addVertex({c*r0,0,s*r0});              // ring bottom (axis = +Y)
@@ -97,7 +102,7 @@ Mesh Body::buildWatertight() const {
     }
     else if(kind=="sphere"){
         f64 R=pd1.x;
-        int N=K_ARC_SEGS,M=N/2;
+        int N=segments,M=N/2;
         u32 pt=(u32)m.vertCount(); m.addVertex({0,R,0});      // north pole
         for(int j=1;j<M;++j){
             f64 ph=K_PI*j/M, sp=std::sin(ph), cpz=std::cos(ph);
@@ -129,7 +134,7 @@ Mesh Body::buildWatertight() const {
     }
     else if(kind=="torus"){
         f64 R=pd1.x,r=pd1.y;
-        int N=K_ARC_SEGS,M=K_ARC_SEGS/2;
+        int N=segments,M=segments/2;
         for(int j=0;j<=M;++j){
             f64 tv=K_2PI*j/M;
             for(int i=0;i<N;++i){
@@ -148,7 +153,7 @@ Mesh Body::buildWatertight() const {
             }
     }
     else if(kind=="extrude"){
-        auto poly=profile.flattenPts(K_ARC_SEGS);
+        auto poly=profile.flattenPts(segments);
         size_t n=poly.size();
         Mat4 F=profile.frame;
         std::vector<Vec3> lo(n),hi(n);
@@ -172,10 +177,10 @@ Mesh Body::buildWatertight() const {
         }
     }
     else if(kind=="revolve"){
-        auto poly=profile.flattenPts(K_ARC_SEGS);
+        auto poly=profile.flattenPts(segments);
         int n=(int)poly.size();
         bool full=std::fabs(sweepDeg-360)<1e-9;
-        int ns=full?K_ARC_SEGS:tmax(8,(int)std::ceil(std::fabs(deg2rad(sweepDeg))/0.06));
+        int ns=full?segments:tmax(8,(int)std::ceil(std::fabs(deg2rad(sweepDeg))/(0.06/(segments/K_ARC_SEGS))));
         Mat4 F=profile.frame;
         // rings: ns rings of n verts (rings are rotated copies of profile poly)
         for(int k=0;k<ns;++k){
@@ -229,6 +234,29 @@ Mesh Body::buildWatertight() const {
     meshOrientOutward(m);
     m.computeNormals();
     return m;
+}
+
+
+Mesh Body::buildWatertight() const {return buildWatertightSegments(*this,K_ARC_SEGS);}
+
+bool curvedDisplayRecipe(const Body& body){
+    return !body.baked && (body.kind=="cylinder" || body.kind=="cone" || body.kind=="sphere" ||
+                           body.kind=="torus" || body.kind=="revolve");
+}
+
+Mesh refinedAnalyticDisplayMesh(const Body& body,unsigned level){
+    if(!curvedDisplayRecipe(body) || (level!=2 && level!=4))throw std::invalid_argument("Unsupported analytic screen detail");
+    if(body.kind=="revolve"){
+        const size_t segments=K_ARC_SEGS*level;
+        // Bound both the profile arcs and their swept rings before allocation.
+        const auto rings=std::max<size_t>(segments,static_cast<size_t>(std::ceil(std::abs(deg2rad(body.sweepDeg))*level/.06))+1);
+        size_t points=0;
+        for(const auto& edge:body.profile.segs){
+            points+=edge.type==ProfileSeg::Line?2:segments;
+            if(points>80000/rings)throw std::length_error("Revolved screen detail exceeds its display allowance");
+        }
+    }
+    return buildWatertightSegments(body,K_ARC_SEGS*static_cast<int>(level));
 }
 
 // ---------------------------------------------------------------------------

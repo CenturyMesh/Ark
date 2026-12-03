@@ -1334,13 +1334,30 @@ arkjson::Value sketchEntityNativeProfile(Document& document,const std::string& n
     NamedSketch selected=*source;selected.sk.ents={*found};selected.sk.ents.front().construction=false;return profileFromSketch(document,name,&selected);
 }
 
+namespace {
+Body electronicsBody(const Feature& feature,const ExprEnv& env,const V* bindingReport){
+    V request=V::makeObj();
+    request.set("operation",V::makeStr("model_electronics"));
+    request.set("request",electronicsRequest(feature,env));
+    V result=nativeWorkerRequest(request);
+    if(bindingReport){
+        V report=required(result,"report");report.set("occurrence_binding_report",*bindingReport);result.set("report",std::move(report));
+        if(const auto* electronics=result.find("electronics")){
+            V routed=*electronics;routed.set("occurrence_binding_report",*bindingReport);result.set("electronics",std::move(routed));
+        }
+    }
+    Body body;body.nativeData=std::move(result);body.baked=std::make_unique<Mesh>(nativeResultMesh(body.nativeData));return body;
+}
+}
+Body evaluateResolvedCableFeature(const Feature& resolved,const ExprEnv& env){
+    return electronicsBody(resolved,env,&required(resolved.nativeSpec,"occurrence_binding_report"));
+}
+
 Body evaluateNativeFeature(const Feature& feature, const ExprEnv& env,
-                           Document& document, std::vector<Body>& preceding) {
+                           Document& document, std::vector<Body>& preceding,bool deferDisplay) {
     V result;
     if(feature.type==FeatureType::ConstructionFrame)return evaluateFrameFeature(feature,env,document,preceding);
     if(feature.type==FeatureType::PCB||feature.type==FeatureType::CableRoute){
-        V request=V::makeObj();request.set("operation",V::makeStr("model_electronics"));
-        V occurrenceBindingReport;
         auto occurrenceBound=[&](){
             for(const char* key:{"start","end"})if(const auto* endpoint=feature.nativeSpec.find(key);endpoint&&endpoint->t==V::Obj&&endpoint->find("node"))return true;
             for(const char* key:{"waypoints","obstacles"})if(const auto* entries=feature.nativeSpec.find(key);entries&&entries->t==V::Arr)for(const auto& entry:entries->arr)if(entry.t==V::Obj&&entry.find("node"))return true;
@@ -1356,12 +1373,9 @@ Body evaluateNativeFeature(const Feature& feature, const ExprEnv& env,
                 document.evaluatingBodies=&preceding;
                 bound.nativeSpec=resolveCableBindings031B(feature,env,document);
             }
-            if(const auto* binding=bound.nativeSpec.find("occurrence_binding_report"))occurrenceBindingReport=*binding;
-            request.set("request",electronicsRequest(bound,env));
-        }else request.set("request",electronicsRequest(feature,env));
-        result=nativeWorkerRequest(request);
-        if(occurrenceBindingReport.t==V::Obj){V report=required(result,"report");report.set("occurrence_binding_report",occurrenceBindingReport);result.set("report",report);if(const auto* electronics=result.find("electronics")){V routed=*electronics;routed.set("occurrence_binding_report",occurrenceBindingReport);result.set("electronics",routed);}}
-        Body body;body.nativeData=std::move(result);body.baked=std::make_unique<Mesh>(nativeResultMesh(body.nativeData));return body;
+            return evaluateResolvedCableFeature(bound,env);
+        }
+        return electronicsBody(feature,env,nullptr);
     }
     if (feature.type == FeatureType::SourceSheet) {
         const V& format = required(feature.sourceData, "format");
@@ -1391,7 +1405,8 @@ Body evaluateNativeFeature(const Feature& feature, const ExprEnv& env,
     std::string memoKey;try{memoKey=nativeBodyMemoKey074B(verified,result,feature,document);}catch(...){/* Continue with ordinary materialization. */}
     if(NativeBodyMemo074B::lookup(memoKey,body))return body;
     body.nativeData = std::move(result);
-    body.baked = std::make_unique<Mesh>(nativeResultMesh(body.nativeData));
+    if(deferDisplay)body.baked=MeshSnapshot::fromNative(body.nativeData);
+    else body.baked=std::make_unique<Mesh>(nativeResultMesh(body.nativeData));
     NativeBodyMemo074B::store(memoKey,body);
     return body;
 }

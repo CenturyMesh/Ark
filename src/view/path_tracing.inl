@@ -165,12 +165,13 @@ static std::uint64_t traceSceneKey(){
  for(size_t i=0;i<g_bodyIds.size();++i){bool shown=displayInstance(i);traceHashValue(key,shown);if(shown){traceHashValue(key,g_bodyIds[i]);traceHash(key,g_instanceWorld[i].m,sizeof g_instanceWorld[i].m);}}
  return key;
 }
+static constexpr int kTraceSampleLimit=4096;
 static bool drawPathTracing(const Mat4& projection,const Vec3& eye){
  g_trace.active=false;if(!g_pathTracing)return false;if(wireframe){g_trace.reason="Wireframe uses raster display";g_trace.sceneKey=0;g_trace.samples=0;return false;}
  // The raster scene already retains per-part meshes and applies instance
  // matrices. Do not flatten every triangle and rebuild the ray BVH at pointer
  // frequency. Resume progressive lighting once the rigid pose is committed.
- if(g_componentMove.active||g_busy||g_preparingEdit){g_trace.samples=0;return false;}
+ if(g_componentMove.active||g_bakedMotions.playing||g_bakedMotions.scrubbing||g_busy||g_preparingEdit){g_trace.samples=0;return false;}
  if(g_trace.reason=="Wireframe uses raster display")g_trace.reason.clear();if(!initializePathTracer())return false;
  const auto sceneKey=traceSceneKey();if(sceneKey!=g_trace.sceneKey){if(!rebuildTraceScene(sceneKey))return false;}else if(!g_trace.reason.empty())return false;
  int width=std::max(1,viewW),height=std::max(1,viewH);double scale=std::min({1.,1600./width,std::sqrt(1200000./((double)width*height))});width=std::max(1,(int)std::lround(width*scale));height=std::max(1,(int)std::lround(height*scale));
@@ -178,7 +179,7 @@ static bool drawPathTracing(const Mat4& projection,const Vec3& eye){
  CameraFrame frame=cameraFrame(yaw,pitch,cameraRoll);Vec3 relativeEye=eye-g_trace.origin;
  std::uint64_t cameraKey=1469598103934665603ull;for(double v:{relativeEye.x,relativeEye.y,relativeEye.z,yaw,pitch,cameraRoll}){float stable=(float)v;traceHashValue(cameraKey,stable);}for(double v:projection.m){float stable=(float)v;traceHashValue(cameraKey,stable);}traceHashValue(cameraKey,g_cameraOrtho);
  if(cameraKey!=g_trace.cameraKey){g_trace.cameraKey=cameraKey;g_trace.samples=0;}
- if(g_trace.samples<4096){auto start=std::chrono::steady_clock::now();int output=g_trace.samples&1,input=output^1;
+ if(g_trace.samples<kTraceSampleLimit){auto start=std::chrono::steady_clock::now();int output=g_trace.samples&1,input=output^1;
   glBindFramebuffer(GL_FRAMEBUFFER,g_trace.fbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,g_trace.accum[output],0);
   if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){bindViewportOutput059();g_trace.reason="Floating-point accumulation framebuffer unavailable";return false;}
   glViewport(0,0,width,height);glDisable(GL_DEPTH_TEST);glDisable(GL_BLEND);glUseProgram(g_trace.program);studioBasis(g_trace.program,frame);

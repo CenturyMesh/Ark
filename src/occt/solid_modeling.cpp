@@ -211,7 +211,9 @@ template<class Operation>std::vector<Ref> propagated(const std::vector<Ref>& ref
     }return out;
 }
 void add(std::vector<Ref>& refs,const std::string& name,const std::string& kind,const TopoDS_Shape& s){if(s.IsNull())return;for(const auto& existing:refs)if(existing.name==name){if(existing.kind==kind&&existing.shape.IsSame(s))return;throw std::runtime_error("Ambiguous producer reference: "+name);}refs.push_back({name,kind,"bound",s});}
-V finish(const TopoDS_Shape& shape,const std::vector<Ref>& refs){return generatedShapeResult(shape,true,[&](const std::string& encoded){return topologyOf(shape,encoded,refs);},true);}
+V finish(const TopoDS_Shape& shape,const std::vector<Ref>& refs,ark::native_mesh_wire::Channels* channels=nullptr){
+    return generatedShapeResult(shape,true,[&](const std::string& encoded){return topologyOf(shape,encoded,refs);},true,channels);
+}
 void boxEdges(const TopoDS_Shape& solid,double x,double y,double z,std::vector<Ref>& refs){
     for(auto& item:shapes(solid,TopAbs_EDGE)){TopoDS_Vertex a,b;TopExp::Vertices(TopoDS::Edge(item),a,b);if(a.IsNull()||b.IsNull())continue;
         gp_Pnt p=BRep_Tool::Pnt(a),q=BRep_Tool::Pnt(b);double delta[3]{std::abs(p.X()-q.X()),std::abs(p.Y()-q.Y()),std::abs(p.Z()-q.Z())};
@@ -768,7 +770,8 @@ V inspectProfileRegionsNative073(const V& profile){
     catch(const std::exception& error){const std::string reason=error.what();try{V plain=profile;plain.obj.erase(std::remove_if(plain.obj.begin(),plain.obj.end(),[](const auto& item){return item.first=="regions";}),plain.obj.end());const auto curve=profileCurveNative(plain);const auto wire=readBrep(word(curve,"brep_base64"));if(wire.ShapeType()==TopAbs_WIRE&&!BRep_Tool::IsClosed(wire)){out.set("status",V::makeStr("open"));out.set("open_chains_ignored",V::makeArr());return out;}}catch(...){}out.set("status",V::makeStr("invalid"));out.set("error",V::makeStr(reason));return out;}
 }
 
-V modelSolidNative(const V& request){
+V modelSolidNative(const V& request){return modelSolidWorkerResult(request,nullptr);}
+V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* channels){
     const std::string op=word(request,"op");std::vector<Ref> refs;TopoDS_Shape result;bool many=request.find("result_mode")&&word(request,"result_mode")=="bodies",pattern044b=false;V patternReceipt;V extrusionReceipt=V::makeObj(),vertexReceipt=V::makeObj(),splitReceipt=V::makeObj();
     try{
     if(op=="reference_anchor"||op=="body_select")return withNativeVertexInventory(authoringSelection074(request));
@@ -896,7 +899,7 @@ V modelSolidNative(const V& request){
             result=rigidlyPlaced(input,request,refs);
         }else throw std::runtime_error("Unknown native solid operation");
     }
-    V output=pattern044b?finishCurvePattern044b(result,refs,patternReceipt):many?finishBodies(result,refs):finish(result,refs);if(request.find("result_mode"))output=bodyInventory074(std::move(output),result);if(op=="extrude"){V report=need(output,"report");report.set("extrusion",extrusionReceipt);output.set("report",report);}if(op=="vertex_pull"){V report=need(output,"report");report.set("vertex_pull",vertexReceipt);report.set("self_intersections_checked",V::makeBool(true));output.set("report",report);}if(op=="split_line"){V report=need(output,"report");report.set("split_line",splitReceipt);report.set("area_mm2",need(splitReceipt,"result_area_mm2"));output.set("report",report);}if(op=="split_plane"||op=="split_surface"||op=="split_tool"||op=="fillet"||op=="chamfer"){V report=need(output,"report");report.set(op=="fillet"||op=="chamfer"?"edge_finish":"split",splitReceipt);output.set("report",report);}return output;
+    V output=pattern044b?finishCurvePattern044b(result,refs,patternReceipt):many?finishBodies(result,refs):finish(result,refs,channels);if(request.find("result_mode"))output=bodyInventory074(std::move(output),result);if(op=="extrude"){V report=need(output,"report");report.set("extrusion",extrusionReceipt);output.set("report",report);}if(op=="vertex_pull"){V report=need(output,"report");report.set("vertex_pull",vertexReceipt);report.set("self_intersections_checked",V::makeBool(true));output.set("report",report);}if(op=="split_line"){V report=need(output,"report");report.set("split_line",splitReceipt);report.set("area_mm2",need(splitReceipt,"result_area_mm2"));output.set("report",report);}if(op=="split_plane"||op=="split_surface"||op=="split_tool"||op=="fillet"||op=="chamfer"){V report=need(output,"report");report.set(op=="fillet"||op=="chamfer"?"edge_finish":"split",splitReceipt);output.set("report",report);}return output;
     }
     catch(const std::exception& error){
         std::string context="Native "+op;

@@ -16,6 +16,7 @@ static void drawAgentPresence030(bool resolve=true){
     const auto camera=cameraProjection()*cameraView();unsigned slot=0,unlocated=0;std::vector<std::array<float,4>> labels;
     glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     for(auto& item:g_agentPresence){auto& presence=item.second;const auto age=GetTickCount64()-presence.updated;if(age>15000)continue;
+        g_studioClockVisual=true;
         Vec3 point{},toolDirection=presence.direction;bool located=false;std::string target;
         for(size_t i=0;resolve&&!located&&i<g_bodyIds.size();++i)if(displayInstance(i)){
             const auto* feature=g_doc.find(g_bodyIds[i]);if(!feature)continue;

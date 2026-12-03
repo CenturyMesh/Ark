@@ -108,7 +108,7 @@ void booleanSequenceRequest(const V& resolved,const V& request){
         }
     }
 }
-V restore(const V& resolved,const V& saved){
+V restore(const V& resolved,const V& saved,ark::native_mesh_wire::Channels* channels){
     NativeProfileScope profile("snapshot.restore");objectUnique(resolved);objectUnique(saved);const auto operation=require(resolved,"operation",V::Str).str;const auto& request=require(resolved,"request",V::Obj);const auto op=require(request,"op",V::Str).str;
     static const std::set<std::string> solidOps{"box","sphere","cylinder","cone","torus","extrude","union","cut","common","hole","holes_orchestrator","fillet","chamfer","transform","linear_pattern","circular_pattern","mirror","shell","draft","split_plane","curve_pattern","hole_pattern","rib","gusset","mount_pad","boss","screw_support","nut_seat","lid_lip","lid_groove","split_surface","split_tool"};
     static const std::set<std::string> surfaceOps{"surface_nurbs","extrude_surface","revolve_surface","sweep","loft","thicken","offset_surface","surface_extract_face","surface_trim_wire","surface_untrim","surface_extend"};
@@ -123,7 +123,7 @@ V restore(const V& resolved,const V& saved){
     if(op=="offset_surface"||op=="thicken"){BRepAlgoAPI_Check offsetCheck(shape,false,true);if(!offsetCheck.IsValid())reject("saved offset/thickness failed current native self-interference check");report.set(op=="offset_surface"?"offset_intersection_checked":"self_interference_checked",V::makeBool(true));}
     for(const auto& field:savedReport.obj)if(!genericReportField(field.first))diagnostics.set(field.first,field.second);
     V provenance=V::makeObj();provenance.set("provenance",V::makeStr("saved_previous_evaluation"));provenance.set("derivation_replayed",V::makeBool(false));provenance.set("diagnostics",std::move(diagnostics));report.set("saved_previous_evaluation",std::move(provenance));report.set("derivation_replayed",V::makeBool(false));report.set("snapshot_validation",V::makeStr("current_exact_brep_measurements_and_references"));
-    V validatedTopology=topology(savedTopology,shape,identity),result=V::makeObj();result.set("brep_base64",V::makeStr(encoded));result.set("report",std::move(report));result.set("mesh",displayMeshData(shape));result.set("topology",validatedTopology);
+    V validatedTopology=topology(savedTopology,shape,identity),result=V::makeObj();result.set("brep_base64",V::makeStr(encoded));result.set("report",std::move(report));result.set("mesh",displayMeshData(shape,channels));result.set("topology",validatedTopology);
     // Same local shape already passed readBrep/BRepCheck, exact measurement,
     // census/sign checks and every saved binding guard. Reuse it privately;
     // arbitrary serialized callers still use the validating public completion.

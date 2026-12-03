@@ -17,16 +17,105 @@ struct AssemblySolveCache074B {
     static void store(const std::string& key,Entry entry)noexcept{try{auto& cache=get();std::lock_guard lock(cache.mutex);const auto limit=target();entry.bytes=sizeof(Entry)+key.capacity()+entry.structural.capacity()+(entry.x.capacity()+entry.jacobian.capacity())*sizeof(double)+128;cache.trim(limit);if(!limit||entry.bytes>limit)return;if(const auto old=cache.entries.find(key);old!=cache.entries.end()){cache.bytes-=old->second.bytes;cache.entries.erase(old);}entry.used=++cache.clock;const auto bytes=entry.bytes;cache.entries.emplace(key,std::move(entry));cache.bytes+=bytes;cache.trim(limit);}catch(...){}}
 };
 using AssemblyEvaluate074B=std::function<std::vector<double>(const std::vector<double>&)>;
-std::vector<double> componentJacobian074B(const std::vector<double>& x,const std::vector<int>& columns,int rows,const AssemblyEvaluate074B& evaluate,AssemblySolveWork074B& work){
-    std::vector<double> j(size_t(rows)*columns.size());for(size_t c=0;c<columns.size();++c){++work.jacobianColumns;const int global=columns[c];const double h=global%6<3?1e-4:1e-6;auto plus=x,minus=x;plus[global]+=h;minus[global]-=h;const auto rp=evaluate(plus),rm=evaluate(minus);for(int r=0;r<rows;++r)j[size_t(r)*columns.size()+c]=(rp[r]-rm[r])/(2*h);}return j;
+// A mate residual reads only its two endpoint transforms. In independent
+// rigid components, two movers without a common mate can therefore share
+// one central-difference evaluation for each axis.
+struct AssemblyDifferenceStencil {
+    std::vector<std::vector<int>> colors;
+    std::vector<std::vector<std::pair<int,int>>> rowBlocks;
+};
+
+struct ResidualEndpoints {
+    int a, b, rows;
+};
+
+AssemblyDifferenceStencil differenceStencil(int count,const std::vector<ResidualEndpoints>& blocks){
+    AssemblyDifferenceStencil stencil;
+    stencil.rowBlocks.resize(count);
+    std::vector<std::vector<int>> adjacent(count);
+    int row=0;
+    for(const auto& block:blocks){
+        const int a=block.a,b=block.b,end=row+block.rows;
+        if(a>=0)stencil.rowBlocks[a].emplace_back(row,end);
+        if(b>=0&&b!=a)stencil.rowBlocks[b].emplace_back(row,end);
+        if(a>=0&&b>=0&&a!=b){
+            adjacent[a].push_back(b);
+            adjacent[b].push_back(a);
+        }
+        row=end;
+    }
+    std::vector<int> assigned(count,-1);
+    for(int i=0;i<count;++i){
+        std::vector<bool> used(stencil.colors.size(),false);
+        for(int neighbor:adjacent[i])if(assigned[neighbor]>=0)used[assigned[neighbor]]=true;
+        const auto free=std::find(used.begin(),used.end(),false);
+        const auto color=static_cast<size_t>(free-used.begin());
+        if(color==stencil.colors.size())stencil.colors.emplace_back();
+        stencil.colors[color].push_back(i);
+        assigned[i]=static_cast<int>(color);
+    }
+    return stencil;
 }
-bool solveComponent074B(std::vector<double>& x,const std::vector<int>& columns,const AssemblyEvaluate074B& evaluate,AssemblySolveWork074B& work,std::string& error){
+
+template<class MoverOf>
+AssemblyDifferenceStencil staticDifferenceStencil(const std::vector<PreparedMate>& mates,
+        const std::vector<int>& groupMates,const std::vector<int>& movers,
+        const MoverOf& moverOf,const std::unordered_map<u64,Mat4>& authored){
+    std::map<int,int> local;
+    for(size_t i=0;i<movers.size();++i)local.emplace(movers[i],static_cast<int>(i));
+    auto index=[&](u64 id){auto it=local.find(moverOf(id));return it==local.end()?-1:it->second;};
+    std::vector<ResidualEndpoints> blocks;blocks.reserve(groupMates.size());
+    for(int row:groupMates){
+        const auto& constraint=mates[row];
+        std::vector<double> sample;
+        residual(constraint,authored,sample);
+        blocks.push_back({index(constraint.mate->a),index(constraint.mate->b),static_cast<int>(sample.size())});
+    }
+    return differenceStencil(static_cast<int>(movers.size()),blocks);
+}
+
+template<class MakeEvaluator>
+std::vector<double> coloredJacobian(const std::vector<double>& x,const std::vector<int>& columns,
+        int rows,const AssemblyDifferenceStencil& stencil,bool parallel,MakeEvaluator makeEvaluator){
+    OpenPhase084A timing("assembly.jacobian");
+    std::vector<double> j(size_t(rows)*columns.size(),0.);
+    const i64 tasks=static_cast<i64>(stencil.colors.size()*6);
+    auto run=[&](i64 first,i64 last){
+        auto evaluate=makeEvaluator();
+        for(i64 task=first;task<last;++task){
+            const auto& independent=stencil.colors[size_t(task/6)];const int axis=static_cast<int>(task%6);
+            const double h=axis<3?1e-4:1e-6;
+            auto plus=x,minus=x;
+            for(int mover:independent){
+                const int c=columns[size_t(mover)*6+axis];
+                plus[c]+=h;minus[c]-=h;
+            }
+            const auto [rp,rm]=evaluate(plus,minus,independent);
+            for(int mover:independent){
+                const auto c=size_t(mover)*6+axis;
+                for(const auto& block:stencil.rowBlocks[mover])for(int row=block.first;row<block.second;++row)
+                    j[size_t(row)*columns.size()+c]=(rp[row]-rm[row])/(2*h);
+            }
+        }
+    };
+    if(parallel)parallel_for(0,tasks,std::max<i64>(1,(tasks+5)/6),run);
+    else run(0,tasks);
+    return j;
+}
+
+std::vector<double> componentJacobian074B(const std::vector<double>& x,const std::vector<int>& columns,
+        int rows,const AssemblyDifferenceStencil& stencil,const AssemblyEvaluate074B& evaluate,AssemblySolveWork074B& work){
+    work.jacobianColumns+=columns.size();
+    return coloredJacobian(x,columns,rows,stencil,false,[&]{
+        return [&](const auto& plus,const auto& minus,const auto&){return std::pair{evaluate(plus),evaluate(minus)};};
+    });
+}
+bool solveComponent074B(std::vector<double>& x,const std::vector<int>& columns,const AssemblyDifferenceStencil& stencil,const AssemblyEvaluate074B& evaluate,AssemblySolveWork074B& work,std::string& error){
     const int count=int(columns.size());for(int phase=0;phase<2;++phase){const bool lockRotation=phase==0;double damping=1e-3;
         for(int iteration=0;iteration<100;++iteration){++work.iterations;const auto r=evaluate(x);const double cost=squared(r);if(!std::isfinite(cost)){error="Non-finite assembly mate residual";return false;}if(cost<1e-16)break;
-            const int rows=int(r.size());const auto j=componentJacobian074B(x,columns,rows,evaluate,work);std::vector<double> h(size_t(count)*count),g(count);
-            for(int row=0;row<rows;++row)for(int c=0;c<count;++c){const auto value=j[size_t(row)*count+c];g[c]+=value*r[row];for(int q=0;q<=c;++q)h[size_t(c)*count+q]+=value*j[size_t(row)*count+q];}
-            for(int c=0;c<count;++c)for(int q=0;q<c;++q)h[size_t(q)*count+c]=h[size_t(c)*count+q];bool improved=false;
-            for(int trial=0;trial<12;++trial){auto regularized=h;for(int c=0;c<count;++c)regularized[size_t(c)*count+c]+=damping*(1+h[size_t(c)*count+c]);std::vector<double> step,rhs=g;for(auto& v:rhs)v=-v;if(!solveLinear(regularized,rhs,step,count)){error="Assembly mate linear solve failed";return false;}
+            const int rows=int(r.size());const auto j=componentJacobian074B(x,columns,rows,stencil,evaluate,work);std::vector<double> h(size_t(count)*count),g(count);
+            normalEquations(j,r,count,h,g);bool improved=false;
+            for(int trial=0;trial<12;++trial){auto regularized=h;for(int c=0;c<count;++c)regularized[size_t(c)*count+c]+=damping*(1+h[size_t(c)*count+c]);std::vector<double> step,rhs=g;for(auto& v:rhs)v=-v;if(!solveLinear(std::move(regularized),std::move(rhs),step,count)){error="Assembly mate linear solve failed";return false;}
                 if(lockRotation)for(int c=0;c<count;++c)if(columns[c]%6>=3)step[c]=0;auto candidate=x;for(int c=0;c<count;++c)candidate[columns[c]]+=step[c];const auto nextCost=squared(evaluate(candidate));if(std::isfinite(nextCost)&&nextCost<cost){x=std::move(candidate);damping=std::max(1e-12,damping*.25);improved=true;break;}damping=std::min(1e12,damping*10);}
             if(!improved)break;
         }
@@ -66,8 +155,9 @@ bool solveGroups074B(const std::vector<PreparedMate>& mates,const Movers& moving
             if(exact&&accepted(seed)){const auto values=evaluate(seed);if(cached->rows==int(values.size())&&cached->jacobian.size()==values.size()*group.columns.size()){x=std::move(seed);group.rows=cached->rows;group.jacobian=cached->jacobian;reused=true;++work.reused;}}
             else if(!exact&&affineWarm&&cached->x.size()==6&&cached->x[3]==0&&cached->x[4]==0&&cached->x[5]==0&&squared(evaluate(seed))<squared(evaluate(x))){x=std::move(seed);warmed=true;++work.warm;}
         }
-        if(!reused){++work.solved;bool solved=solveComponent074B(x,group.columns,evaluate,work,error);if(warmed&&(!solved||!accepted(x))){++work.coldFallbacks;for(int column:group.columns)x[column]=original[column];error.clear();solved=solveComponent074B(x,group.columns,evaluate,work,error);}if(!solved)return false;
-            const auto values=evaluate(x);group.rows=int(values.size());group.jacobian=componentJacobian074B(x,group.columns,group.rows,evaluate,work);
+        if(!reused){const auto stencil=staticDifferenceStencil(mates,group.mates,group.movers,moverOf,authored);
+            ++work.solved;bool solved=solveComponent074B(x,group.columns,stencil,evaluate,work,error);if(warmed&&(!solved||!accepted(x))){++work.coldFallbacks;for(int column:group.columns)x[column]=original[column];error.clear();solved=solveComponent074B(x,group.columns,stencil,evaluate,work,error);}if(!solved)return false;
+            const auto values=evaluate(x);group.rows=int(values.size());group.jacobian=componentJacobian074B(x,group.columns,group.rows,stencil,evaluate,work);
             if(accepted(x)){AssemblySolveCache074B::Entry stored;stored.structural=structural;stored.rows=group.rows;stored.jacobian=group.jacobian;for(int column:group.columns)stored.x.push_back(x[column]);AssemblySolveCache074B::store(key,std::move(stored));}
         }
         for(size_t column=0;column<group.columns.size();++column){double norm=0;for(int row=0;row<group.rows;++row){const double value=group.jacobian[size_t(row)*group.columns.size()+column];norm+=value*value;}largestColumn=std::max(largestColumn,std::sqrt(norm));}

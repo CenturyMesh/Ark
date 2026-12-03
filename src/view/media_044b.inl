@@ -24,17 +24,19 @@ static void reportMedia044B(MediaPlayer044B& player,const std::string& asset,con
 // Current frame of an animated asset for one playback (a stamp) or the material default.
 static GLuint mediaTexture044B(const ImageAsset& asset,const ProjectedStamp* playback){
     tickMedia044B();
-    // Players of removed assets (or a replaced document) release their decoder thread and texture.
-    for(auto it=g_mediaPlayers044B.begin();it!=g_mediaPlayers044B.end();)if(std::none_of(g_doc.imageAssets.begin(),g_doc.imageAssets.end(),[&](const ImageAsset& a){return a.sha256==it->second.sha;})){if(it->second.texture)glDeleteTextures(1,&it->second.texture);it=g_mediaPlayers044B.erase(it);}else ++it;
     const std::string key=asset.name+"|"+(playback?playback->name:std::string("material"));auto& player=g_mediaPlayers044B[key];
     if(player.sha!=asset.sha256){if(player.texture)glDeleteTextures(1,&player.texture);player=MediaPlayer044B{};player.sha=asset.sha256;}
     if(!player.status.empty()&&player.status!="ok"&&player.status!="decoding"&&player.status!="playing")return player.texture;
     const auto bound=boundMediaTime(asset);const double elapsed=bound?*bound:g_mediaClockOverride044B>=0?g_mediaClockOverride044B:g_mediaClock044B;
+    const bool playing=!bound&&g_mediaClockOverride044B<0&&(!playback||playback->autoplay);
     try{
         if(asset.mimeType=="image/gif"){
             if(!player.gif){if(!player.pending.valid()){const auto bytes=mediaAssetBytes044B(asset);player.pending=std::async(std::launch::async,[bytes]{return decodeGif044B(bytes);});player.status="decoding";}
-                if(player.pending.wait_for(std::chrono::seconds(g_mediaClockOverride044B>=0?5:0))!=std::future_status::ready)return player.texture;player.gif=std::make_shared<const MediaFrames044B>(player.pending.get());player.status="ok";}
-            const size_t frame=mediaFrameAt044B(player.gif->delaysS,mediaPlaybackPosition044B(playback,elapsed,player.gif->durationS),playback?playback->loop:true);
+                if(player.pending.wait_for(std::chrono::seconds(g_mediaClockOverride044B>=0?5:0))!=std::future_status::ready){g_studioClockVisual=true;return player.texture;}
+                player.gif=std::make_shared<const MediaFrames044B>(player.pending.get());player.status="ok";}
+            const double position=mediaPlaybackPosition044B(playback,elapsed,player.gif->durationS);
+            if(playing&&player.gif->frames.size()>1&&(!playback||playback->loop||position<player.gif->durationS))g_studioClockVisual=true;
+            const size_t frame=mediaFrameAt044B(player.gif->delaysS,position,playback?playback->loop:true);
             if(frame!=player.shownFrame&&frame<player.gif->frames.size()){uploadMediaFrame044B(player,player.gif->width,player.gif->height,player.gif->frames[frame]);player.shownFrame=frame;}
             return player.texture;
         }
@@ -45,6 +47,7 @@ static GLuint mediaTexture044B(const ImageAsset& asset,const ProjectedStamp* pla
         if(!player.video){player.video=std::make_unique<VideoStream044B>(player.videoPath,playback?playback->startS:0,playback?playback->loop:true,1024,4);player.status="playing";}
         const double unwrapped=(playback?playback->startS:0)+((playback?playback->autoplay:true)?elapsed*(playback?playback->speed:1):0);
         MediaImage044B image;if(player.video->frameFor(unwrapped,image))uploadMediaFrame044B(player,image.width,image.height,image.rgba);
+        if(!player.texture||(playing&&(!playback||playback->loop||unwrapped<asset.durationS)))g_studioClockVisual=true;
         const auto status=player.video->status();if(status!="playing"&&status!="opening"&&status!="ended")reportMedia044B(player,asset.name,status);
         return player.texture;
     }catch(const std::exception& error){reportMedia044B(player,asset.name,error.what());return player.texture;}

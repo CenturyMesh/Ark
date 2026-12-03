@@ -106,6 +106,9 @@
          draw();press(45100+rowIndex("Window down and up"));press(45001);advanceBakedMotion(1);check(posed()&&g_bakedMotions.framesSource.verified,"Migrated motion did not play from cached frames");press(45002);
          clearBakedMotionCache();g_bakedMotions.revision=~u64(0);refreshBakedMotions();check(g_bakedMotions.framesValid&&g_bakedMotions.framesSource.source=="rebake"&&g_bakedMotions.framesSource.verified,"Uncached receipt did not re-bake to its frames_sha256: "+g_bakedMotions.framesSource.mismatch);
          press(45001);advanceBakedMotion(1.2);check(posed(),"Re-baked frames did not play");press(45001);capture(".baked-motions-rebaked.png");press(45002);std::filesystem::remove_all(folder,ec);}
+#ifdef ARK_STUDIO_MOTION_088A
+#include "live_cable_lifecycle_selftest_088a.inl"
+#endif
         std::fprintf(stderr,"Baked motions UI passed: docked list, vector graph, play/pause/stop, scrub, frame step, loop, speed, rename, stale badge, bake, delete/undo, clearance check, markers, worst-frame scrub, stale clearance rejection, 049A journal migration, cached and re-baked playback\n");
     }catch(const std::exception& error){g_dialogSmoke=0;std::fprintf(stderr,"Baked motions UI failed: %s\n",error.what());return 4401;}
 }

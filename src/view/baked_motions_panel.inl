@@ -19,9 +19,9 @@ static std::string bakedMotionClearanceSummary(const arkjson::Value& r){
     std::snprintf(text,sizeof text,"Clearance: min %.3f mm %s at %.2f s / %s / %.0f uncertified, %.0f between-frame contacts",minimum&&minimum->t==arkjson::Value::Num?minimum->num:0.,pair.c_str(),worst?worst->find("time_s")->num:0.,certified?"continuous certified":"not certified",r.find("uncertified_interval_count")->num,r.find("between_frame_contact_count")->num);return text;
 }
 static void bakedMotionsRestorePose(){restoreMotionCables054B();if(g_formedInstanceWorld.size()==g_instanceWorld.size())g_instanceWorld=g_formedInstanceWorld;rebuildDisplayBounds();refreshSelectionLines();}
-static void stopBakedMotion(bool restore){cancelMotionCables054B();auto& p=g_bakedMotions;const bool shown=p.active;p.playing=p.active=p.scrubbing=false;p.time=0;p.shownFrame=~size_t(0);if(shown&&restore)bakedMotionsRestorePose();}
+static void stopBakedMotion(bool restore){cancelMotionCables054B();auto& p=g_bakedMotions;const bool shown=p.active;p.playing=p.active=p.scrubbing=false;p.pendingScrub=-1;p.time=0;p.shownFrame=~size_t(0);if(shown&&restore)bakedMotionsRestorePose();}
 static void loadBakedMotionSelection(){
-    auto& p=g_bakedMotions;p.cacheName=p.selected;p.framesValid=p.graphValid=false;p.curves.clear();p.handles.clear();p.seams.clear();p.lo.clear();p.hi.clear();p.rangeLo.clear();p.rangeHi.clear();p.display.clear();p.displayRevision=~u64(0);p.shownFrame=~size_t(0);p.graphError.clear();p.diagnostics={};
+    auto& p=g_bakedMotions;p.cacheName=p.selected;p.intervalFrame=~size_t(0);p.shownTime=-1;p.intervals.clear();p.valueJumps.clear();p.shownBetweenKeys=false;p.framesValid=p.graphValid=false;p.curves.clear();p.handles.clear();p.seams.clear();p.lo.clear();p.hi.clear();p.rangeLo.clear();p.rangeHi.clear();p.display.clear();p.displayRevision=~u64(0);p.shownFrame=~size_t(0);p.graphError.clear();p.diagnostics={};
     const auto* motion=findMotion(g_doc,p.selected);if(!motion)return;std::string error;
     // 049A: frames are derived; a cache miss re-bakes here and is labelled when it does not match the receipt.
     p.framesSource={};p.framesValid=resolveBakedMotion(g_doc,*motion,p.frames,error,&p.framesSource);if(!p.framesValid&&motion->find("bake"))p.framesSource.mismatch=error;
@@ -29,6 +29,14 @@ static void loadBakedMotionSelection(){
     if(const auto* bake=motion->find("bake"))if(const auto* channels=bake->find("channels"))for(const auto& c:channels->arr)if(const auto* start=c.find("graph_start"))starts[c.find("name")->str]=start->num;
     p.graphValid=compileMotionGraph(*motion->find("graph"),g_doc.buildEnv(),starts,p.graph,error);if(!p.graphValid){p.graphError=error;return;}
     try{p.diagnostics=motionDiagnostics(p.graph);}catch(const std::exception& e){p.graphError=e.what();}
+    if(p.graph.allowJumps)try{
+        for(size_t c=0;c<p.graph.channels.size();++c)for(double seam:motionSeams(p.graph,c)){
+            const auto left=evaluateMotion(p.graph,seam,nullptr,-1),right=evaluateMotion(p.graph,seam,nullptr,1);
+            if(std::abs(left[c]-right[c])>1e-7*std::max(1.,std::abs(left[c])))p.valueJumps.push_back(seam);
+        }
+        std::sort(p.valueJumps.begin(),p.valueJumps.end());
+        p.valueJumps.erase(std::unique(p.valueJumps.begin(),p.valueJumps.end()),p.valueJumps.end());
+    }catch(const std::exception& e){p.graphError=e.what();}
     const size_t samples=180,channels=p.graph.channels.size();p.curves.assign(channels,{});p.lo.assign(channels,1e30f);p.hi.assign(channels,-1e30f);
     try{for(size_t i=0;i<samples;++i){const auto values=evaluateMotion(p.graph,p.graph.duration*(double)i/(samples-1));for(size_t c=0;c<channels;++c){p.curves[c].push_back((float)values[c]);p.lo[c]=std::min(p.lo[c],(float)values[c]);p.hi[c]=std::max(p.hi[c],(float)values[c]);}}}
     catch(const std::exception& e){p.graphError=e.what();p.curves.clear();return;}
@@ -60,12 +68,48 @@ static void refreshBakedMotions(){
 static size_t bakedMotionFrame(){const auto& p=g_bakedMotions;if(!p.framesValid||!p.frames.frameCount)return 0;return std::min(p.frames.frameCount-1,(size_t)std::floor(p.time*p.frames.fps+1e-6));}
 static void applyBakedMotionFrame(){
     auto& p=g_bakedMotions;if(!p.active||!p.framesValid||!p.frames.frameCount||g_formedInstanceWorld.size()!=g_instanceWorld.size())return;
-    if(p.displayRevision!=g_session.revision||p.displayCount!=g_instanceIds.size()){p.display.assign(p.frames.nodes.size(),-1);for(size_t i=0;i<p.frames.nodes.size();++i)for(size_t j=0;j<g_instanceIds.size();++j)if(g_instanceIds[j]==p.frames.nodes[i]&&g_instanceCopies[j]==p.frames.copies[i]){p.display[i]=(int)j;break;}p.displayRevision=g_session.revision;p.displayCount=g_instanceIds.size();p.shownFrame=~size_t(0);}
-    const size_t k=bakedMotionFrame();if(k==p.shownFrame)return;p.shownFrame=k;g_instanceWorld=g_formedInstanceWorld;
-    for(size_t i=0;i<p.frames.nodes.size();++i)if(p.display[i]>=0)g_instanceWorld[(size_t)p.display[i]]=p.frames.poses[k*p.frames.nodes.size()+i];
-    explodedBakedFrame(k); // 048B explode_view channels
-    applyMotionCableFrame054B(k);
-    rebuildDisplayBounds();refreshSelectionLines();
+    if(p.displayRevision!=g_session.revision||p.displayCount!=g_instanceIds.size()){p.display.assign(p.frames.nodes.size(),-1);for(size_t i=0;i<p.frames.nodes.size();++i)for(size_t j=0;j<g_instanceIds.size();++j)if(g_instanceIds[j]==p.frames.nodes[i]&&g_instanceCopies[j]==p.frames.copies[i]){p.display[i]=(int)j;break;}p.displayRevision=g_session.revision;p.displayCount=g_instanceIds.size();p.shownFrame=~size_t(0);p.intervalFrame=~size_t(0);}
+    size_t k=bakedMotionFrame();
+    if(p.time>=p.frames.duration)k=p.frames.frameCount-1;
+    if(k==p.shownFrame&&p.time==p.shownTime)return;
+    const bool newKey=k!=p.shownFrame;
+    p.shownFrame=k;p.shownTime=p.time;
+    const size_t width=p.frames.nodes.size(),next=std::min(k+1,p.frames.frameCount-1);
+    const double start=double(k)/p.frames.fps,end=std::min(p.frames.duration,double(next)/p.frames.fps);
+    const double phase=end>start?std::clamp((p.time-start)/(end-start),0.,1.):0.;
+    double fraction=phase;
+    const auto jump=std::upper_bound(p.valueJumps.begin(),p.valueJumps.end(),start);
+    bool smooth=phase>1e-7 && next!=k && p.graphValid && p.graphError.empty() && canInterpolateMotionCables088() &&
+        (jump==p.valueJumps.end()||*jump>end);
+    if(smooth&&p.graph.channels.size()==1)try{
+        // A single driven coordinate can honour the authored easing/holds.
+        const double a=evaluateMotion(p.graph,start)[0],b=evaluateMotion(p.graph,end)[0];
+        const double value=evaluateMotion(p.graph,p.time)[0];
+        if(std::abs(b-a)>1e-10){
+            fraction=(value-a)/(b-a);
+            if(fraction<0.||fraction>1.)smooth=false;
+        }else smooth=false;
+    }catch(const std::exception& e){p.graphError=e.what();smooth=false;}
+    for(size_t c=0;smooth&&c<p.frames.channels.size();++c)if(c<p.frames.units.size()&&p.frames.units[c]=="deg"){
+        const auto count=p.frames.channels.size();
+        if(std::abs(p.frames.coordinates[next*count+c]-p.frames.coordinates[k*count+c])>=180.)smooth=false;
+    }
+    if(smooth && (p.intervalFrame!=k || p.intervals.size()!=width)){
+        p.intervals.clear();p.intervals.reserve(width);
+        for(size_t i=0;i<width;++i)p.intervals.emplace_back(p.frames.poses[k*width+i],p.frames.poses[next*width+i]);
+        p.intervalFrame=k;
+    }
+    if(!newKey&&!smooth&&phase>1e-7&&!p.shownBetweenKeys)return;
+    p.shownBetweenKeys=smooth;
+    g_instanceWorld=g_formedInstanceWorld;
+    for(size_t i=0;i<width;++i)if(p.display[i]>=0){
+        const auto& base=p.frames.poses[k*width+i];
+        g_instanceWorld[static_cast<size_t>(p.display[i])]=smooth?p.intervals[i].sample(base,fraction):base;
+    }
+    explodedBakedFrame(k,next,smooth?fraction:0.);
+    if(!applySmoothMotionCables088(p.frames,k,smooth?fraction:0.))applyMotionCableFrame054B(k);
+    rebuildDisplayBounds();
+    if(!g_picked.empty()||!g_selectedDatumName.empty())refreshSelectionLines();
 }
 static bool bakedMotionPlaybackAvailable(std::string& reason){
     if(g_allSheetsFlat||g_stockMode){reason="Return to the formed assembly before playing a baked motion";return false;}
@@ -81,7 +125,9 @@ static void advanceBakedMotion(double seconds){
     applyBakedMotionFrame();
 }
 static void startBakedMotionDisplay(){auto& p=g_bakedMotions;if(g_motionActive){g_motionActive=g_motionPlaying=false;g_instanceWorld=g_formedInstanceWorld;}p.active=true;p.shownFrame=~size_t(0);applyBakedMotionFrame();}
-static void scrubBakedMotion(double fraction){auto& p=g_bakedMotions;std::string reason;if(!bakedMotionPlaybackAvailable(reason)){g_status=reason;return;}p.playing=false;p.time=std::clamp(fraction,0.,1.)*p.frames.duration;startBakedMotionDisplay();}
+static void scrubBakedMotion(double fraction){auto& p=g_bakedMotions;
+    if(g_collectingJointInput && p.scrubbing){p.pendingScrub=std::clamp(fraction,0.,1.);return;}
+    p.pendingScrub=-1;std::string reason;if(!bakedMotionPlaybackAvailable(reason)){g_status=reason;return;}p.playing=false;p.time=std::clamp(fraction,0.,1.)*p.frames.duration;startBakedMotionDisplay();}
 static void stepBakedMotion(int frames){auto& p=g_bakedMotions;std::string reason;if(!bakedMotionPlaybackAvailable(reason)){g_status=reason;return;}p.playing=false;const long next=std::clamp<long>((long)bakedMotionFrame()+frames,0,(long)p.frames.frameCount-1);p.time=std::min(p.frames.duration,(double)next/p.frames.fps);startBakedMotionDisplay();}
 static bool bakedMotionsWheel(POINT point,int delta){if(!g_bakedMotions.open||point.x<viewX+viewW||point.y<viewY||point.y>winH-32)return false;g_bakedMotions.scroll=std::clamp(g_bakedMotions.scroll+(delta>0?-1:1),0,std::max(0,(int)g_bakedMotions.rows.size()-1));return true;}
 static bool bakedMotionsKey(WPARAM key){

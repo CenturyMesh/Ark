@@ -1,5 +1,9 @@
 # ARK roadmap A–G
 
+088A (**A.02/A.04/B.01/B.02/B.03/B.04 — Parcial**) improves joint dragging, cable playback, native mesh transfer, dependent rebuilds, large-assembly picking and zoom detail. [Iteration and verification](iterations/088A.md)
+
+087A (**A.02/A.04/B.01/B.02 — Parcial**) manages document texture lifetimes, prepares display meshes and rebuild inputs on the C++ thread pool, and batches repeated geometry in the viewport. [Scope and measurements](iterations/087A.md)
+
 086D (**A.04/D.02 — Parcial**) retains large inspection results for bounded
 reads at the observed revision. Studio distinguishes outlines from rejected
 queries and shows the reason for a rejection. [Verification](iterations/086D.md)
@@ -465,6 +469,11 @@ MCP and native OCCT worker are locally verified in 016F; Linux desktop support
 remains unimplemented. Portable-core checks are a separate scope.
 
 ## A — Trust and foundation
+
+**A.04/B.01 — Parcial.** Studio waits for input when the viewport is idle and
+continues display-independent work while minimized. The [idle redraw measurements
+and control checks](STUDIO_IDLE_REDRAW.md) cover three synthetic assembly sizes,
+occurrence selection, orbit and restore.
 
 030D adds bounded B.01/B.02/B.03/C.01/C.03/D.02/D.04 scopes for Wood, networks,
 vents, LED appearance and spatial agent activity, plus A.01/A.03/A.04/E.01/F.03

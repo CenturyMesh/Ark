@@ -146,6 +146,11 @@ motion picking. Ordinary clicks, semantic face picks and context menus continue
 to select the transparent cover itself. Rotation uses the chosen moving body's
 hit coordinates, including when a differently placed cover is in front.
 
+In 088A, Studio can also drive an independently editable rotation parameter
+in a nested assembly group. Its preview turns the descendants around the group
+pivot. Releasing commits one `param.set` edit at the observed revision. Escape
+restores the original pose. [Interactive motion and display](iterations/088A.md)
+
 **Move component** remains available. If direct movement has multiple nearest
 joint motions, the gesture leaves the document unchanged and asks you to use
 this control to choose the motion explicitly; it never opens a modal selector

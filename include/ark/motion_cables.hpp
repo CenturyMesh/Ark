@@ -3,6 +3,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 namespace ark {
 // Derived display meshes from native cable sweeps at the recorded rigid frame
@@ -14,6 +15,20 @@ public:
     Mesh mesh() const;
     size_t bytes() const{return sizeof(*this)+bytes_.capacity()+1;}
 };
+// Derived visual skin for a round interpolating cable. Bind once to the
+// native rest mesh and its validated occurrence pose. Sampling never reads
+// the document or modifies geometry, solver state or manufacturing evidence.
+class MotionCableDeformation {
+    struct Data;
+    std::shared_ptr<const Data> data_;
+    explicit MotionCableDeformation(std::shared_ptr<const Data> data):data_(std::move(data)){}
+    friend std::optional<MotionCableDeformation> bindMotionCableDeformation(const Document&,u64,const Mesh&,
+        const std::vector<AssemblyPlacement>&,std::string&);
+    friend bool sampleMotionCableDeformation(const MotionCableDeformation&,const std::vector<AssemblyPlacement>&,Mesh&);
+};
+std::optional<MotionCableDeformation> bindMotionCableDeformation(const Document&,u64 feature,const Mesh& restMesh,
+    const std::vector<AssemblyPlacement>& restPose,std::string& reason);
+bool sampleMotionCableDeformation(const MotionCableDeformation&,const std::vector<AssemblyPlacement>& pose,Mesh& output);
 struct MotionCableDisplay {
     std::vector<u64> features;
     std::vector<std::shared_ptr<const MotionCableMesh>> meshes; // frame-major

@@ -1,5 +1,7 @@
 #include "ark/brep.hpp"
 #include "ark/native_backend.hpp"
+#include "ark/iteration_history.hpp"
+#include "../src/native_mesh_wire_088a.hpp"
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -13,8 +15,52 @@ V fixture(){
     for(int i=0;i<12000;++i){pos.arr.push_back(V::makeNum((i%3==0?0.:i%3==1?1.:0.)+i/3*1.0000000000000002));pos.arr.push_back(V::makeNum(i%3==2?1.:0.));pos.arr.push_back(V::makeNum(.12345678901234567));idx.arr.push_back(V::makeNum(i));}
     mesh.set("pos",pos);mesh.set("idx",idx);mesh.set("face_spans",spans);report.set("synthetic_metric",V::makeNum(10));report.set("retention_test_notes",V::makeStr(std::string(12000,'q')));result.set("mesh",mesh);result.set("report",report);result.set("synthetic_payload",V::makeBool(true));return result;
 }
+void wireRoundTrip(const V& source){
+    using namespace native_mesh_wire;
+    V authored=source, restored;
+    std::string bytes;
+    check(encode(authored,bytes),"Large native mesh did not negotiate binary channels");
+    check(bytes.size()<source.dump().size(),"Typed channels failed to reduce the wire size");
+    check(decode(bytes,restored)&&restored.dump()==source.dump(),"Native binary round trip changed fields, precision or order");
+    Channels direct;
+    V metadata;
+    check(decode(bytes,metadata,&direct),"Direct native mesh decoding failed");
+    check(metadata.find("mesh")->find("pos")->isNull()&&metadata.find("mesh")->find("idx")->isNull(),"Direct decode expanded a numeric JSON tree");
+    check(direct.positions.size()==36000&&direct.indices.size()==12000,"Direct channel counts mismatch");
+    std::string fromTyped;
+    check(encode(metadata,fromTyped,&direct)&&fromTyped==bytes,"Direct worker arrays changed the canonical transport");
+    V fallback=V::makeObj(), empty=V::makeObj();
+    empty.set("pos",V::makeArr());empty.set("idx",V::makeArr());fallback.set("mesh",std::move(empty));
+    const auto legacy=fallback.dump();
+    check(!encode(fallback,fromTyped)&&fallback.dump()==legacy,"Empty legacy display mesh changed");
+    check(decode(legacy,restored,&direct)&&restored.dump()==legacy&&direct.positions.empty(),"Legacy worker JSON compatibility failed");
+
+    auto resign=[](std::string& data){
+        data.resize(data.size()-64);
+        data+=iterationSha256(data);
+    };
+    auto rejects=[&](const std::string& data){
+        V out=V::makeStr("unchanged");
+        Channels current;current.positions={12.5};current.indices={0};
+        try{if(decode(data,out,&current))return false;}catch(const std::runtime_error&){}
+        return out.t==V::Str&&out.str=="unchanged"&&current.positions==std::vector<double>{12.5}&&current.indices==std::vector<std::uint32_t>{0};
+    };
+    std::string corrupted=bytes;corrupted[25]^=1;
+    check(rejects(corrupted),"Corrupt native mesh digest accepted");
+    check(rejects(bytes.substr(0,bytes.size()-1))&&rejects(bytes+"x"),"Truncated or trailing native mesh payload accepted");
+    corrupted=bytes;corrupted[8]=char(0xff);corrupted[9]=char(0xff);corrupted[10]=char(0xff);corrupted[11]=char(0xff);resign(corrupted);
+    check(rejects(corrupted),"Oversized native mesh count accepted");
+    corrupted=bytes;for(size_t i=0;i<8;++i)corrupted[20+i]=char(0xff);resign(corrupted);
+    check(rejects(corrupted),"Non-finite mesh coordinate accepted");
+    corrupted=bytes;for(size_t i=0;i<4;++i)corrupted[20+36000*8+i]=char(0xff);resign(corrupted);
+    check(rejects(corrupted),"Invalid mesh index accepted");
+    corrupted=bytes;const auto slot=corrupted.find("\"pos\":null",20+36000*8+12000*4);
+    check(slot!=std::string::npos,"Mesh metadata fixture lacks position slot");
+    corrupted.replace(slot,10,"\"pos\":true");resign(corrupted);
+    check(rejects(corrupted),"Malformed metadata slot accepted");
+}
 void run(){
-    const auto source=fixture();const auto raw=allocation(source);NativePayload payload(source);const auto packed=payload.allocatedBytes();check(payload.packedMesh()&&packed*4<raw,"Lossless typed channels substantially compact the identical JSON mesh fixture");
+    const auto source=fixture();wireRoundTrip(source);const auto raw=allocation(source);NativePayload payload(source);const auto packed=payload.allocatedBytes();check(payload.packedMesh()&&packed*4<raw,"Lossless typed channels substantially compact the identical JSON mesh fixture");
     const auto a=nativeResultMesh(source),b=nativeResultMesh(payload);check(a.pos==b.pos&&a.idx==b.idx&&a.nrm==b.nrm,"Packed native display conversion preserves the existing float32 mesh exactly");check(payload.allocatedBytes()==packed,"Typed display conversion does not materialize JSON numeric arrays");
     for(int i=0;i<3;++i){auto copy=payload.copyValue();check(copy.dump()==source.dump(),"Independent cache reads preserve every original numeric value and metadata field");copy.set("report",V{});check(payload.allocatedBytes()==packed&&payload.find("report")->find("synthetic_metric")->num==10,"Independent reads neither retain expanded arrays nor mutate cached evidence");}
     Body first;first.nativeData=payload;first.baked=std::make_unique<Mesh>(b);Body second=first;

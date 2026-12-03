@@ -19,7 +19,7 @@ static ExplodedViewsPanel g_explode;
 static bool g_whiteBackground=false; // Visualize white background; raster background shader only
 static int explodeDockWidth(){if(!g_explode.open)return 0;const int sidebar=std::clamp((int)(winW*.21),280,352);return std::clamp(std::min((int)(winW*.24),380),260,std::max(260,winW-sidebar-420));}
 static bool explodedDisplayActive(){return g_explode.applied;}
-static void explodedBakedFrame(size_t frame);
+static void explodedBakedFrame(size_t frame,size_t next,double fraction);
 static void collapseExplodedDisplay(const char* reason=nullptr);
 static void explodedViewsAfterApply(const arkjson::Value& args);
 static bool explodedViewPress(int zone,double fraction);
