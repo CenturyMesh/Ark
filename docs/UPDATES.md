@@ -181,6 +181,55 @@ observes rejection of LLVM staging, and checks local atomic helper migration,
 locked-helper failure with unchanged pointers, LLVM activation, MSVC rollback and
 rejection of helper downgrades.
 
+## Rehearse a Windows package upgrade (A.03, F.01)
+
+On a Windows desktop with OpenGL 3.3, place the public baseline's
+`ark-update.json` and Windows ZIP together. Obtain both from the same
+reviewed ARK release and check the published digest. Keep the candidate's
+manifest and ZIP in a second directory. Run from the source checkout.
+Use a short writable temporary path on Windows PowerShell 5.1. The
+shipped 082D installer hit the legacy path-length limit when copying
+a runtime notice to a 261-character destination.
+
+```powershell
+./scripts/test-update-roundtrip.ps1 -BaselineManifest ./baseline/ark-update.json -CandidateManifest ./candidate/ark-update.json
+```
+
+The check installs the baseline portable into a temporary launcher root. Its
+own MCP and native worker create and save an editable box. Its retained
+update module verifies and stages the candidate ZIP. The real launcher must
+activate the candidate and receive Studio's startup acknowledgement. A live
+read checks the saved journal head. Once Studio exits, the packaged update
+command selects the previous version and a second Studio launch reads the
+same head. Both launches check the original file's SHA-256. The result
+includes both package hashes, the restored version and the drawing identity.
+The rehearsal also passed with an accented workspace path and a Windows
+PowerShell 5.1 console configured for UTF-8 with a byte order mark.
+Studio now supports an absolute live endpoint filename containing accents.
+The rehearsal uses a relative endpoint filename to support the original 082D.
+
+To exercise discovery and download as well, run the same check from a
+baseline eligible for a published stable update.
+
+```powershell
+./scripts/test-update-roundtrip.ps1 -BaselineManifest ./baseline/ark-update.json -StableChannel
+```
+
+This mode uses the channel and download checks shipped in the baseline.
+`not-published` or any other unavailable offer ends the trial before
+activation. The `Local` and `Online` receipts identify which path ran.
+
+On 2026-12-02 an isolated Windows x64 installation completed the local
+082D → 086D → 082D trial. The [public 082D ZIP](https://github.com/CenturyMesh/Ark/releases/tag/v0.9.83)
+had SHA-256 `3e58aeb842d4e623f1e1d8a008433945b5b9326ea24db697fb4e5be24a81935f`.
+The locally packaged 086D candidate from `ae69008` had SHA-256
+`50cc777726f1cae4fdd4b6e076611f12f2f9971439cc5cebaaf4a8f0606a8d77`.
+Both Studio processes reopened the baseline's authored journal head, and the
+saved drawing's hash matched after each exit. The baseline's live stable
+channel check returned `not-published`. Qualification on a fresh Windows
+image and a successful upgrade downloaded through the stable channel remain
+open under **A.03/F.01 — Parcial**.
+
 Implementation follows the official
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 and [Windows atomic file replacement](https://learn.microsoft.com/en-us/dotnet/api/system.io.file.replace).

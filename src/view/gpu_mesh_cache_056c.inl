@@ -35,7 +35,7 @@ static size_t displayMeshBudget070(bool force=false){
     displayMeshIdleLimit056=displayIdleBudget070(g_displayMemoryDedicatedKB070,g_displayMemoryFreeKB070,requested);return displayMeshIdleLimit056;
 }
 static std::uint64_t g_displayMeshClock056=0,g_displayMeshHits056=0,g_displayMeshUploads056=0,g_displayMeshUploadedBytes056=0;
-static void deleteDisplayMesh056(const GPUMesh& mesh){if(mesh.vbo)glDeleteBuffers(1,&mesh.vbo);if(mesh.ibo)glDeleteBuffers(1,&mesh.ibo);if(mesh.vao)glDeleteVertexArrays(1,&mesh.vao);}
+static void deleteDisplayMesh056(const GPUMesh& mesh){if(mesh.vbo)glDeleteBuffers(1,&mesh.vbo);if(mesh.ibo)glDeleteBuffers(1,&mesh.ibo);if(mesh.cbo)glDeleteBuffers(1,&mesh.cbo);if(mesh.vao)glDeleteVertexArrays(1,&mesh.vao);}
 static void trimDisplayMeshCache056(size_t limit=std::numeric_limits<size_t>::max()){
     if(limit==std::numeric_limits<size_t>::max())limit=displayMeshBudget070();
     while(g_displayMeshIdleBytes056>limit){auto oldest=g_displayMeshCache056.end();for(auto it=g_displayMeshCache056.begin();it!=g_displayMeshCache056.end();++it)if(!it->second.references&&(oldest==g_displayMeshCache056.end()||it->second.used<oldest->second.used))oldest=it;
@@ -58,6 +58,10 @@ static std::vector<PackedDisplayVertex056> packDisplayMesh056(const Mesh& mesh){
 static std::string displayMeshIdentity078(const Mesh& mesh){
     const std::string prefix="ark-display-source-070a:"+std::to_string(mesh.pos.size())+":"+std::to_string(mesh.nrm.size())+":"+std::to_string(mesh.idx.size())+":";
     const auto view=[](const auto& data){return data.empty()?std::string_view{}:std::string_view(reinterpret_cast<const char*>(data.data()),data.size()*sizeof(data[0]));};
+    // 089E: a measured colour channel is part of the display identity. Uncoloured
+    // meshes keep their exact earlier key.
+    if(mesh.hasVertexColors()){std::string key;const std::string colored=prefix+"rgb:";if(!ark::platformSha256Segments078B({colored,view(mesh.pos),view(mesh.idx),view(mesh.nrm)},key)){std::string identity=colored;for(auto bytes:{view(mesh.pos),view(mesh.idx),view(mesh.nrm)})if(!bytes.empty())identity.append(bytes);key=iterationSha256(identity);}
+        std::string colors;if(!ark::platformSha256074B(view(mesh.rgb),colors))colors=iterationSha256(std::string(view(mesh.rgb)));return key+":"+colors;}
     std::string key;if(ark::platformSha256Segments078B({prefix,view(mesh.pos),view(mesh.idx),view(mesh.nrm)},key))return key;
     // Keep the exact legacy digest when platform acceleration is unavailable.
     std::string identity=prefix;for(auto bytes:{view(mesh.pos),view(mesh.idx),view(mesh.nrm)})if(!bytes.empty())identity.append(bytes);return iterationSha256(identity);
@@ -76,7 +80,8 @@ static bool uploadMesh(GPUMesh& gm,const Mesh& mesh,MeshUploadUse use=MeshUpload
     if(priorError!=GL_NO_ERROR)return failed("OpenGL error existed before mesh upload; display unchanged. Open Resources to retry rendering.");
     glGetIntegerv(0x85B5,&previousVao);glGetIntegerv(0x8894,&previousArray);bindingsKnown=true;
     try{
-    const size_t vertexBytes=mesh.vertCount()*sizeof(PackedDisplayVertex056),indexBytes=mesh.idx.size()*sizeof(u32);
+    const size_t colorBytes=mesh.hasVertexColors()?mesh.vertCount()*4:0;
+    const size_t vertexBytes=mesh.vertCount()*sizeof(PackedDisplayVertex056)+colorBytes,indexBytes=mesh.idx.size()*sizeof(u32);
     // Source normals are hashed before display quantization, exactly as before.
     const std::string key=displayMeshIdentity078(mesh);
     if(gm.vao&&gm.cacheKey==key){++g_displayMeshHits056;return true;}
@@ -104,12 +109,19 @@ static bool uploadMesh(GPUMesh& gm,const Mesh& mesh,MeshUploadUse use=MeshUpload
     ++g_displayMeshPacks070;
     glGenVertexArrays(1,&next.vao);glGenBuffers(1,&next.vbo);glGenBuffers(1,&next.ibo);
     glBindVertexArray(next.vao);glBindBuffer(GL_ARRAY_BUFFER,next.vbo);
-    glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)vertexBytes,nullptr,GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(vertexBytes-colorBytes),nullptr,GL_STATIC_DRAW);
     if(!next.vao||!next.vbo||!next.ibo||glGetError()!=GL_NO_ERROR)return failed(allocationError);
     std::vector<PackedDisplayVertex056> packed;packed.reserve(std::min(mesh.vertCount(),displayUploadVertices078));
     for(size_t first=0;first<mesh.vertCount();first+=displayUploadVertices078){const auto count=std::min(displayUploadVertices078,mesh.vertCount()-first);packDisplayMeshRange078(mesh,first,count,packed);g_displayMeshPeakStagingBytes078=std::max(g_displayMeshPeakStagingBytes078,packed.capacity()*sizeof(PackedDisplayVertex056));subData(GL_ARRAY_BUFFER,(GLsizeiptr)(first*sizeof(PackedDisplayVertex056)),(GLsizeiptr)(count*sizeof(PackedDisplayVertex056)),packed.data());++g_displayMeshUploadChunks078;if(glGetError()!=GL_NO_ERROR)return failed(allocationError);}
     glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(PackedDisplayVertex056),nullptr);
     glEnableVertexAttribArray(1);glVertexAttribPointer(1,3,GL_SHORT,GL_TRUE,sizeof(PackedDisplayVertex056),(void*)12);
+    if(colorBytes){
+        // 089E measured sRGB colour, padded to four bytes per vertex for aligned fetches.
+        glGenBuffers(1,&next.cbo);if(!next.cbo)return failed(allocationError);glBindBuffer(GL_ARRAY_BUFFER,next.cbo);glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)colorBytes,nullptr,GL_STATIC_DRAW);if(glGetError()!=GL_NO_ERROR)return failed(allocationError);
+        std::vector<std::uint8_t> rgba;rgba.reserve(std::min(mesh.vertCount(),displayUploadVertices078)*4);
+        for(size_t first=0;first<mesh.vertCount();first+=displayUploadVertices078){const auto count=std::min(displayUploadVertices078,mesh.vertCount()-first);rgba.resize(count*4);for(size_t j=0;j<count;++j){std::memcpy(&rgba[j*4],&mesh.rgb[(first+j)*3],3);rgba[j*4+3]=255;}subData(GL_ARRAY_BUFFER,(GLsizeiptr)(first*4),(GLsizeiptr)(count*4),rgba.data());++g_displayMeshUploadChunks078;if(glGetError()!=GL_NO_ERROR)return failed(allocationError);}
+        glEnableVertexAttribArray(2);glVertexAttribPointer(2,4,GL_UNSIGNED_BYTE,GL_TRUE,4,nullptr);next.colored=true;
+    }
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,next.ibo);glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)indexBytes,mesh.idx.data(),GL_STATIC_DRAW);glBindVertexArray(0);
     if(glGetError()!=GL_NO_ERROR)return failed(allocationError);
     g_displayMeshCache056.emplace(key,CachedDisplayMesh056{next,1,vertexBytes+indexBytes,++g_displayMeshClock056});pending.committed=true;

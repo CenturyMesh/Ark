@@ -1,5 +1,6 @@
 ﻿// ARK-Point :: evaluate.cpp â€” feature-history recompute pipeline.
 #include "ark/model.hpp"
+#include "ark/scan_mesh.hpp"
 #include "ark/modeling_031b.hpp"
 #include "ark/open_profile_084a.hpp"
 #include "ark/evaluation_scheduler_070a.hpp"
@@ -44,7 +45,7 @@ static f64 nowMs() {
 // publication boundary. Sketch/datum/instance consumers retain a serial barrier.
 static bool explicitDependencies(const Feature& f){
     if(f.suppressed)return false;
-    if(f.type==FeatureType::Box||f.type==FeatureType::Sphere||f.type==FeatureType::Cylinder||f.type==FeatureType::Cone||f.type==FeatureType::Torus||f.type==FeatureType::MeshBody)return f.inputs.empty();
+    if(f.type==FeatureType::Box||f.type==FeatureType::Sphere||f.type==FeatureType::Cylinder||f.type==FeatureType::Cone||f.type==FeatureType::Torus||f.type==FeatureType::MeshBody||f.type==FeatureType::ScanMesh)return f.inputs.empty();
     if(f.p.count("sketch")||f.p.count("plane"))return false;
     std::function<bool(const arkjson::Value&)> local=[](const arkjson::Value&){return true;};
     local=[&](const arkjson::Value& value){for(const auto& pair:value.obj){if(pair.first=="sketch"||pair.first=="source_sketch"||pair.first=="instances"||pair.first=="node"||pair.first=="source_instance"||pair.first=="alternate_node")return false;if(pair.first=="plane"&&(pair.second.t!=arkjson::Value::Str||(pair.second.str!="XY"&&pair.second.str!="XZ"&&pair.second.str!="YZ")))return false;if(!local(pair.second))return false;}for(const auto& item:value.arr)if(!local(item))return false;return true;};
@@ -331,6 +332,11 @@ static Body evalFeatureBody(const Feature& f, const ExprEnv& env, Document& doc,
         case FeatureType::MeshNet:
         case FeatureType::MeshFill: {
             Body body = evaluateMeshFeature(f, env, work, topt);
+            res.tris = body.baked->triCount();
+            return body;
+        }
+        case FeatureType::ScanMesh: {
+            Body body = evaluateScanMesh(f);
             res.tris = body.baked->triCount();
             return body;
         }
@@ -715,7 +721,11 @@ const std::vector<FeatureResult>& Document::recompute() {
                 if(out.size()>1)out.push_back(',');
                 arkjson::Value::quote(out,name);
                 out.push_back(':');
-                value.write(out);
+                // 089E: an immutable scan payload is keyed by its declared digest
+                // and channel sizes, which evaluation verifies against the bytes.
+                // Parameter-name scans never walk megabytes of base64 text.
+                if(name=="scan"&&features[index].type==FeatureType::ScanMesh)scanPackageSummary(value).write(out);
+                else value.write(out);
             }
             out.push_back('}');
         }

@@ -1,4 +1,5 @@
 #include "ark/document_resources_072a.hpp"
+#include "ark/scan_mesh.hpp"
 #include <limits>
 #include "ark/design_containers.hpp"
 #include "ark/parametric_components.hpp"
@@ -650,6 +651,7 @@ static Value buildDocumentValue(const Document& doc,bool includeAudit,bool inclu
             v.set("native",f.nativeSpec.t==Value::Obj?f.nativeSpec:Value::makeObj());
         if(isCurveFeature(f.type)||f.type==FeatureType::MeshEdit)v.set("native",f.nativeSpec.t==Value::Obj?f.nativeSpec:Value::makeObj());
         if(f.type==FeatureType::MeshBody)v.set("mesh",f.sourceData);
+        if(f.type==FeatureType::ScanMesh)v.set("scan",f.sourceData);
         fs.arr.push_back(std::move(v));
     }
     r.set("features",std::move(fs));
@@ -706,6 +708,8 @@ static Value buildDocumentValue(const Document& doc,bool includeAudit,bool inclu
     if(extrusionFeaturesRequire58(doc))r.set("version",Value::makeNum(58));
     if(geometryFeaturesRequire59(doc))r.set("version",Value::makeNum(59));
     if(parametricProgramsRequire60(doc))r.set("version",Value::makeNum(60));
+    // 089E: an embedded measured scan reference is the only version-61 recipe.
+    for(const auto& feature:doc.features)if(feature.type==FeatureType::ScanMesh){r.set("version",Value::makeNum(61));break;}
     if(includeAudit&&includeHistory)iterationPersist(r,doc);
     canonicalDocumentKeys(r);
     return r;
@@ -737,7 +741,7 @@ size_t documentPersistenceSize(const Document& doc){auto value=buildDocumentValu
 static bool documentFromValue(Value& v,Document& doc,std::string* err,bool trustedBindings=false){
     auto fail=[&](const std::string& m){ if(err)*err=m; return false; };
     if(v.t!=Value::Obj) return fail("root must be object");
-    if(auto ver=v.find("version"); ver && (ver->t!=Value::Num || !std::isfinite(ver->num)||ver->num!=std::floor(ver->num)||ver->num<1||ver->num>60))
+    if(auto ver=v.find("version"); ver && (ver->t!=Value::Num || !std::isfinite(ver->num)||ver->num!=std::floor(ver->num)||ver->num<1||ver->num>61))
         return fail("unsupported document version");
     Value history;std::string historyError;{OpenPhase084A phase("load.authoring.sub_iteration_expand");if(!iterationExpand(v,history,historyError))return fail(historyError);}
     if(const auto* nodes=v.find("assembly");nodes&&nodes->t==Value::Arr)for(const auto& node:nodes->arr)if(const auto* pattern=node.find("pattern");pattern&&pattern->find("carry_frame")){
@@ -912,6 +916,7 @@ static bool documentFromValue(Value& v,Document& doc,std::string* err,bool trust
             if(isCurveFeature(nf.type)){auto version=v.find("version"),spec=fv.find("native");if(!version||version->asNum()<12||!spec||spec->t!=Value::Obj)return fail("points, curve segments, or curve features require document version 12");nf.nativeSpec=*spec;}
             if(generation9Feature(nd,nf)){auto version=v.find("version");if(!version||version->asNum()<9)return fail("draft, pattern, mirror, edge selection, loft smoothing, or a point tip requires document version 9");}
             if(nf.type==FeatureType::MeshBody){auto mesh=fv.find("mesh");if(!mesh||mesh->t!=Value::Obj)return fail("mesh_body requires a mesh object");nf.sourceData=*mesh;}
+            if(nf.type==FeatureType::ScanMesh){const auto* version=v.find("version"),*scan=fv.find("scan");if(!version||version->num<61||!scan||scan->t!=Value::Obj||!nf.inputs.empty())return fail("scan_mesh requires document version 61, a scan package and no inputs");try{validateScanPackage(*scan);}catch(const std::exception& error){return fail(error.what());}nf.sourceData=*scan;}
             if(nf.type==FeatureType::MeshEdit){const auto* version=v.find("version"),*spec=fv.find("native");if(!version||version->num<35||!spec||spec->t!=Value::Obj)return fail("mesh_edit requires document version 35 and native selection recipe");nf.nativeSpec=*spec;}
             maxId=tmax(maxId,nf.id);
             nd.features.push_back(std::move(nf));

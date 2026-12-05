@@ -1,5 +1,7 @@
 # ARK roadmap A–G
 
+089E (**B.01/D.02/E.01/E.02 — Parcial**) opens measured scans natively: the versioned `ark-scan-mesh` package becomes an immutable, coloured `scan_mesh` reference, and Studio offers *Polish model with ARK* or *Open as scanned* when a raw scan opens. [Contract](SCAN_REFERENCE_089E.md) and [verification](iterations/089E.md)
+
 088A (**A.02/A.04/B.01/B.02/B.03/B.04 — Parcial**) improves joint dragging, cable playback, native mesh transfer, dependent rebuilds, large-assembly picking and zoom detail. [Iteration and verification](iterations/088A.md)
 
 087A (**A.02/A.04/B.01/B.02 — Parcial**) manages document texture lifetimes, prepares display meshes and rebuild inputs on the C++ thread pool, and batches repeated geometry in the viewport. [Scope and measurements](iterations/087A.md)
@@ -593,7 +595,7 @@ Goal: preserve design identity and evidence through explicit, versioned exchange
 | ID | Milestone | Status | Acceptance still governing the work |
 |---|---|---|---|
 | E.01 | Shared identity and contracts | Parcial | Document/part/occurrence/revision IDs, units, source hash, geometry digest, provenance and idempotency; versioned schemas and compatibility tests. Local `ark.bom.v1` exists; external reconciliation is planned. [017B scoped evidence](iterations/017B.md). [018B editable authoring and coordination](iterations/018B.md). [019B source ownership and exact-identity selection contracts](iterations/019B.md). [022B conditional source format and occurrence/drawing identity](iterations/022B.md) retain observed revisions, atomic writes and explicit stale rejection. [053B component identity](PARAMETRIC_COMPONENTS_053B.md) adds portable definitions, digest chains, identity remapping and reviewed replacement. |
-| E.02 | Geometry and analysis interchange | Planeado | Publish/consume by contract; preserve original source, body, options and producer version. Display rejection without substitute geometry. |
+| E.02 | Geometry and analysis interchange | Parcial | Publish/consume by contract; preserve original source, body, options and producer version. Display rejection without substitute geometry. [089E measured scans](SCAN_REFERENCE_089E.md) consume the versioned `ark-scan-mesh` package with its producer name, payload digest and evidence, reject invalid packages without substitutes, and verify a producer-written fixture; other producers, real captures and round-trip publication remain open. |
 | E.03 | External BOM interchange | Planeado | Explicit authorized adapter; incremental BOM quantities/configurations and stable revision mapping. Local BOM export exists; remote import needs a published contract and end-to-end verification. |
 | E.04 | Manufacturing contour interchange | Planeado | Canonical contours identified by result ID/digest; placements, stock, utilization and package returned with explicit grain/kerf/units. Stock consumption remains a separate action. |
 | E.05 | End-to-end industrial pilot | Planeado | Design → approved revision → flat → nest → package → BOM/cost/production; exercise change, revocation, retry, rejection and remnant custody without duplicate effects. |
@@ -607,7 +609,7 @@ Goal: make ARK understandable, installable, updateable and supportable.
 
 | ID | Milestone | Status | Acceptance still governing the work |
 |---|---|---|---|
-| F.01 | Trusted online self-update | Parcial | Local integrity/staging/next-launch/rollback exists. Qualify real transport, signing, stable/preview channels, rollout and rollback from a published older runtime. [Updates](UPDATES.md) |
+| F.01 | Trusted online self-update | Parcial | [Windows package rehearsal](UPDATES.md#rehearse-a-windows-package-upgrade-a03-f01) verified the public 082D baseline, local 086D staging, Studio activation and rollback with the same saved journal head. Qualify online stable delivery, signing, channels, rollout and a clean Windows image. |
 | F.02 | Licensing and distribution guidance | Parcial | Apache-2.0 and attribution are published. Keep source, dependency and package terms discoverable; complete the distribution audit under A.05. [Public guidance](COMMERCIAL_STRATEGY.md) |
 | F.03 | Onboarding and initial library | Parcial | English README/handbook, branch/PR guidance, a [first-part walkthrough](FIRST_TRY.md), structured experience reports and [launch materials](launch/README.md) are available. Clean-machine setup and five guided workflows still need observed first-valid-part time and abandonment evidence. Fabricable templates need their own qualification. |
 | F.04 | Support and operational quality | Parcial | Contribution templates and security guidance support reporting; opt-in redacted crash reports, diagnostic export, migrations, hardware matrix and support policy need operational evidence. |
