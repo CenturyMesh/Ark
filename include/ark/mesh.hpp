@@ -24,9 +24,14 @@ struct Mesh {
     std::vector<f32> pos;    // xyz per vertex
     std::vector<f32> nrm;    // xyz per vertex (smooth normals)
     std::vector<u32> idx;    // CCW triangles
+    // 089E optional measured display colour: sRGB bytes, three per vertex.
+    // Present only on scan meshes; empty everywhere else. Operations that
+    // renumber or merge vertices drop it rather than keep a mismatched channel.
+    std::vector<u8> rgb;
 
     size_t vertCount() const { return pos.size()/3; }
     size_t triCount()   const { return idx.size()/3; }
+    bool hasVertexColors() const { return !rgb.empty() && rgb.size() == pos.size(); }
 
     void addVertex(const Vec3& p){ pos.push_back((f32)p.x); pos.push_back((f32)p.y); pos.push_back((f32)p.z); }
     void addTri(u32 a, u32 b, u32 c){ idx.insert(idx.end(),{a,b,c}); }
@@ -41,7 +46,7 @@ struct Mesh {
     void weld(f64 eps=1e-7);        // spatial-hash vertex dedup
     void flip(){ for(size_t i=0;i<idx.size();i+=3) std::swap(idx[i+1],idx[i]); }
     void append(const Mesh& o, const Mat4& X = Mat4::identity());
-    void clear(){ pos.clear(); nrm.clear(); idx.clear(); }
+    void clear(){ pos.clear(); nrm.clear(); idx.clear(); rgb.clear(); }
 };
 
 // ---------------------------------------------------------------------------
