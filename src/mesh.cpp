@@ -49,6 +49,7 @@ void Mesh::weld(f64 eps) {
         remap[i]=ni;
     }
     pos.swap(newPos);
+    rgb.clear(); // vertex colours do not survive renumbering
     for (auto& ix : idx) ix = remap[ix];
     // drop fully-degenerate tris
     std::vector<u32> ni; ni.reserve(idx.size());
@@ -60,6 +61,7 @@ void Mesh::weld(f64 eps) {
 
 void Mesh::append(const Mesh& o, const Mat4& X) {
     u32 base=(u32)vertCount();
+    rgb.clear(); // merged meshes carry no per-vertex colour channel
     std::vector<f32> positions;Mat4 identity;
     if(std::equal(X.m,X.m+16,identity.m))pos.insert(pos.end(),o.pos.begin(),o.pos.end());
     else {if(!transformPacked(o.pos,positions,X))throw std::runtime_error("Invalid packed mesh positions");pos.insert(pos.end(),positions.begin(),positions.end());}

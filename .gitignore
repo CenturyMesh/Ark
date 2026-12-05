@@ -25,6 +25,8 @@ __pycache__/
 # synthetic examples remain tracked; deliberately review any new fixture.
 *.ark
 *.arkjson
+# 089E reviewed synthetic producer fixture (a 20 mm cube; no user data).
+!/tests/corpus/ark-scan-minimal-089e.ark
 *.dpapi
 .env
 .env.*

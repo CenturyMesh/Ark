@@ -68,6 +68,7 @@ typedef ptrdiff_t GLsizeiptr;
 #endif
 #include "ark/model.hpp"
 #include "ark/modeling_031b.hpp"
+#include "ark/scan_mesh.hpp"
 #include "ark/appearance_024b.hpp"
 #include "ark/media_044b.hpp"
 #include "ark/media_authoring.hpp"
@@ -287,7 +288,7 @@ static GLuint mkProg(const char* vs,const char* fs){
 }
 
 // ---------------------------------------------------------------------------
-struct GPUMesh { GLuint vao=0,vbo=0,ibo=0; int count=0;std::uint64_t serial=0;std::string cacheKey; };
+struct GPUMesh { GLuint vao=0,vbo=0,ibo=0,cbo=0; int count=0;std::uint64_t serial=0;std::string cacheKey;bool colored=false; };
 static std::uint64_t g_displayMeshSerial=1;
 struct ScenePartCache {u64 feature=0;std::weak_ptr<const Body> body;std::uint64_t gpuSerial=0;std::weak_ptr<const void> nativeOwner;bool hadNativeOwner=false;};
 static std::vector<ScenePartCache> g_scenePartCache;
@@ -830,13 +831,13 @@ void main(){
  vec3 c=lightBackground>1.5?vec3(1.):mix(dark,light,lightBackground);o=vec4(clamp(c,0.,1.),1.);
 })";
 static const char* VS_SOLID=R"(#version 330 core
-layout(location=0) in vec3 P; layout(location=1) in vec3 N;
+layout(location=0) in vec3 P; layout(location=1) in vec3 N; layout(location=2) in vec4 C;
 uniform mat4 vp,model,modelBatch[32]; uniform bool instanced; uniform float outline;
-out vec3 nrm,wpos,lpos,lnrm;
+out vec3 nrm,wpos,lpos,lnrm; out vec4 vcol;
 void main(){
  vec3 p=P; if(outline>0.)p+=N*outline;
  mat4 world=instanced?modelBatch[gl_InstanceID]:model;
- vec4 w=world*vec4(p,1.); wpos=w.xyz; nrm=transpose(inverse(mat3(world)))*N; lpos=P;lnrm=N;
+ vec4 w=world*vec4(p,1.); wpos=w.xyz; nrm=transpose(inverse(mat3(world)))*N; lpos=P;lnrm=N;vcol=C;
  gl_Position=vp*w;
 })";
 static const char* FS_BUSY=R"(#version 330 core
@@ -1834,6 +1835,7 @@ static bool editText(const char* title,std::string& value,bool multiline=false){
     if(ok)value=fields.front().value;return ok;
 }
 static void fileAction(bool save,bool mesh=false);
+static void offerScanChoice089(const std::string& testMode="");
 static bool confirmDiscard(){
     if(g_session.revision==g_savedRevision&&g_doc.usage.serial==g_savedUsageSerial&&agentActivitySerial(g_doc)==g_savedActivitySerial)return true;
     int answer=MessageBoxA(g_window,"Save changes to this ARK document?","Unsaved document",MB_YESNOCANCEL|MB_ICONQUESTION);
@@ -1848,7 +1850,7 @@ static void fileAction(bool save,bool mesh){
     if(!(save?GetSaveFileNameA(&of):GetOpenFileNameA(&of)))return;
     using V=arkjson::Value;V a=V::makeObj();a.set("path",V::makeStr(path));a.set("format",V::makeStr("stl"));
     runTool(mesh?"export_mesh":save?"doc_save":"doc_load",a);
-    if(!g_error&&!mesh&&!save)frameScene();
+    if(!g_error&&!mesh&&!save){frameScene();offerScanChoice089();}
 }
 static void exportModelDialog(){
     char path[MAX_PATH]="ark-export.stl";
@@ -3726,6 +3728,7 @@ static std::string readableJson(const arkjson::Value& value){std::string source=
 #include "specialized_pattern_authoring.inl"
 #include "advanced_sheetmetal_authoring.inl"
 #include "cad_import_authoring.inl"
+#include "scan_open_089e.inl"
 #include "holes_orchestrator_authoring.inl"
 #include "design_container_workspace.inl"
 #include "parametric_graph_053b.inl"
@@ -4068,7 +4071,7 @@ static const std::vector<StudioCommandGroup>& studioCommandGroups(){
     group("Networks and light",{{980,"Light up"},{981,"Mesh net / fabric"},{984,"Solid vent / plastic grille"},{985,"Sheet vent"},{988,"Agent presence in viewport"}});
     group("Sketch planes and sections",{{950,"Sketch to plane"},{951,"Offset plane"},{952,"Section from plane"},{953,"Section from sketch line"}});
     group("Stamps and face regions",{{940,"Stamp on selected face"},{944,"Stamp on sketch plane"},{941,"Face / region appearance"},{942,"Split line"},{943,"Remove stamp"}});
-    group("CAD exchange",{{910,"Import STEP / IGES"},{911,"Arkitfy imported reference"}});
+    group("CAD exchange",{{910,"Import STEP / IGES"},{911,"Arkitfy imported reference"},{912,"Polish scan with ARK"}});
     group("Holes Orchestrator",{{920,"Holes Orchestrator"},{921,"Edit named hole positions"}});
     group("Design containers",{{930,"Create design container"},{931,"Inspect design container"},{932,"Check out container"},{933,"Check out and open another ARK"},{934,"Merge edited container"},{935,"Inspect isolated workspace"}});
     group("Document",{{55,"New document"},{17,"Open ARK"},{16,"Save ARK"},{52,"Import source STEP"},{213,"Export STL/OBJ/FBX/STEP/IGES"},{51,"Export straight tube STEP"},{82,"Export native STEP"},{12,"Export mesh snapshot"}});
@@ -4338,6 +4341,7 @@ static void uiAction(int id){
     switch(id){
         case 910:importCadDialog();break;
         case 911:arkitfySelectedCad();break;
+        case 912:polishSelectedScan089();break;
         case 920:holesOrchestratorDialog();break;
         case 921:holesPositionsDialog();break;
         case 40:laserStockDialog(true);break;
@@ -5106,7 +5110,7 @@ static void drawDraftSketches(){
 static void drawProjectionPreview(){
     if(!g_projectionPreview.active||g_projectionPreview.lines.empty())return;if(!g_projectionVao){glGenVertexArrays(1,&g_projectionVao);glGenBuffers(1,&g_projectionVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();GLfloat transform[16];for(int i=0;i<16;++i)transform[i]=(GLfloat)matrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,transform);glUniform4f(glGetUniformLocation(pSketch,"tint"),.20f,.96f,.86f,.94f);glBindVertexArray(g_projectionVao);glBindBuffer(GL_ARRAY_BUFFER,g_projectionVbo);if(g_projectionGpuDirty){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_projectionPreview.lines.size()*sizeof(float)),g_projectionPreview.lines.data(),GL_DYNAMIC_DRAW);g_projectionGpuDirty=false;}glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(3.f);glDrawArrays(GL_LINES,0,(GLsizei)g_projectionPreview.lines.size()/3);glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
-static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard,suModels,suInstanced;
+static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard,suModels,suInstanced,suVertexColor=-1;
 static GLint guView,guProj,guModel,guHard,guModels,guInstanced,auProj,auFocal,auOrtho,auRadius,auBias,cuOrigin,euVp,euModel;
 static GLint uuVp,uuRc,uuRad,uuFill,uuBorder,uuBW,uuGlyph,uuDuo;
 static GLuint quadVao,gridVao,gridVbo,textVao,textVbo,gFbo=0,gGeomTex=0,gAoTex=0,gDepthTex=0,gCubeVao=0,gCubeVbo=0,gCompassVao=0,gCompassVbo=0;
@@ -5190,6 +5194,7 @@ static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& vie
         const auto& partMaterial=frame.parts[g_instancePart[i]];
         const Feature* feature=partMaterial.feature;
         const GPUMesh& drawing=partMaterial.detail?*partMaterial.detail:g_meshes[g_instancePart[i]];
+        if(!geometry&&suVertexColor>=0)glUniform1f(suVertexColor,drawing.colored&&!selectionOverlay?1.f:0.f);
         if(selectionOverlay&&(int)i!=selBody&&(int)i!=hoverBody&&std::none_of(g_picked.begin(),g_picked.end(),[&](const auto& pick){return pick.kind=="face"&&pick.feature==g_bodyIds[i]&&(!pick.instance||(pick.instance==g_instanceIds[i]&&pick.copy==g_instanceCopies[i]));}))continue;
         if(geometry){
             const auto count=drawSurfaceInstances(order,position,feature,drawing,true,shadow);
@@ -5221,6 +5226,7 @@ static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& vie
         }
         if(sectionActive062()){
             auto found=g_section062.parts.find(i);if(found==g_section062.parts.end())continue;auto& p=found->second;
+            if(!geometry&&suVertexColor>=0)glUniform1f(suVertexColor,0.f); // section buffers carry no colour channel
             setModel(Mat4::identity());setHard(0.f);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
             if(!geometry){glUniform1f(suOutline,0);glUniform1f(suSel,0);}
             if(p.gpu.count){glBindVertexArray(p.gpu.vao);glDrawElements(GL_TRIANGLES,p.gpu.count*3,GL_UNSIGNED_INT,nullptr);}
@@ -5267,7 +5273,7 @@ static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& vie
         }
     }
     glDisable(GL_POLYGON_OFFSET_FILL);glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-    if(!geometry){glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);}
+    if(!geometry){glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);if(suVertexColor>=0)glUniform1f(suVertexColor,0.f);}
 }
 #include "path_tracing.inl"
 #include "shadow_map_064a.inl"
@@ -7162,7 +7168,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     bool plasticsUiTest=false,electronicsWorkspaceUiTest=false,cableGuideUiTest=false;
     bool nativeProductPerformanceUiTest=false,sceneCacheUiTest=false,authoringAssistanceUiTest=false,featureEditorPickingUiTest=false;
     bool asyncAuthoringUiTest=false;bool historyCompactionUiTest=false;bool featureHistoryUiTest=false,recoveryUiTest=false,editorScrollUiTest=false,configurationWorkspaceUiTest=false,interactionPerformanceUiTest=false;bool startupUiTest=false;bool stampsUiTest=false;bool media044bUiTest=false;bool planesSectionsUiTest=false;
-    bool specializedPatternUiTest=false;bool advancedSheetmetalUiTest=false;bool nativeVertexPullUiTest=false;bool cadImportUiTest=false;bool holesOrchestratorUiTest=false;bool designContainerUiTest=false;bool parametricGraphUiTest=false;bool geometryNodesUiTest=false;bool designDisciplinesUiTest=false;
+    bool specializedPatternUiTest=false;bool advancedSheetmetalUiTest=false;bool nativeVertexPullUiTest=false;bool cadImportUiTest=false;bool scanOpenUiTest=false;bool holesOrchestratorUiTest=false;bool designContainerUiTest=false;bool parametricGraphUiTest=false;bool geometryNodesUiTest=false;bool designDisciplinesUiTest=false;
     bool directAuthoringUiTest=false,parametricAuthoringUiTest=false,skeletonEditorUiTest=false,imageAttachmentUiTest=false,assistantSteeringUiTest=false;
     bool inspectionUiTest062=false;bool localModelsUiTest=false;bool viewportDockUiTest=false;bool bakedMotionsUiTest=false;bool parametricHudUiTest=false;bool designReviewUiTest=false;bool componentLibraryUiTest067G=false;bool explodedViewsUiTest=false;bool dragChainUiTest=false;bool bomUiTest=false;bool drawingWorkspaceUiTest=false;bool drawingViewportUiTest=false;bool measurementUiTest=false;bool authoringUiTest=false;
     bool selectionPickingUiTest=false;bool interactionUiTest=false,connectorsUiTest=false,actionIconsUiTest=false,treeUiTest=false,arcUiTest=false,completionUiTest=false,sketchDrawingUiTest=false,sketchEditUiTest=false,selectionGlowUiTest=false,datumAuthoringUiTest=false,typedSketchUiTest=false;
@@ -7171,6 +7177,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     int sw=1600,sh=1000,argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
     auto utf8=[](const wchar_t* w){int n=WideCharToMultiByte(CP_UTF8,0,w,-1,nullptr,0,nullptr,nullptr);std::string s(n,'\0');WideCharToMultiByte(CP_UTF8,0,w,-1,s.data(),n,nullptr,nullptr);s.pop_back();return s;};
     for(int i=1;i<argc;++i){auto a=utf8(argv[i]);
+        if(a=="--self-test-scan-open-ui"){scanOpenUiTest=true;g_headless=true;continue;}
         if(a=="--self-test-rebuild-diagnostics-ui"){rebuildDiagnosticsUiTest074=true;g_headless=true;continue;}
         if(a=="--self-test-body-authoring-ui"){bodyAuthoringUiTest074=true;g_headless=true;continue;}
         if(a=="--self-test-surface-quality-ui"){surfaceQualityUiTest068=true;g_headless=true;continue;}
@@ -7418,7 +7425,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     suVp=glGetUniformLocation(pSolid,"vp");      suModel=glGetUniformLocation(pSolid,"model");
     suModels=glGetUniformLocation(pSolid,"modelBatch[0]");suInstanced=glGetUniformLocation(pSolid,"instanced");
     suHard=glGetUniformLocation(pSolid,"hardSurface");
-    suOutline=glGetUniformLocation(pSolid,"outline"); suColor=glGetUniformLocation(pSolid,"color");
+    suOutline=glGetUniformLocation(pSolid,"outline"); suColor=glGetUniformLocation(pSolid,"color");suVertexColor=glGetUniformLocation(pSolid,"vertexColor");
     suEye=glGetUniformLocation(pSolid,"eye");    suSel=glGetUniformLocation(pSolid,"sel");
     uuGlyph=glGetUniformLocation(pUI,"glyph");uuDuo=glGetUniformLocation(pUI,"duo");
     uuVp=glGetUniformLocation(pUI,"vp");         uuRc=glGetUniformLocation(pUI,"rc");
@@ -7448,7 +7455,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     seedDocument();g_uiReady=true;
     if(!g_headless){ShowWindow(hwnd,SW_SHOW);drawFrame(hdc);startupSplash.finish();acknowledge_update_startup();}
     refreshPricing();
-    if(!loadPath.empty()){arkjson::Value a=arkjson::Value::makeObj();a.set("path",arkjson::Value::makeStr(loadPath));runTool("doc_load",a);g_path=loadPath;if(!g_error){g_savedRevision=g_session.revision;g_foldProgress=selectedSourceTube()?1.:0.;}frameScene();}
+    if(!loadPath.empty()){arkjson::Value a=arkjson::Value::makeObj();a.set("path",arkjson::Value::makeStr(loadPath));runTool("doc_load",a);g_path=loadPath;if(!g_error){g_savedRevision=g_session.revision;g_foldProgress=selectedSourceTube()?1.:0.;g_pendingScanChoice089=rawScanFeature(g_doc)!=0;}frameScene();}
     checkDocumentRecovery();
     if(!scriptPath.empty()){
         std::ifstream input(scriptPath);std::string line;
@@ -8118,6 +8125,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
 #include "advanced_sheetmetal_selftest.inl"
 #include "native_vertex_pull_selftest.inl"
 #include "cad_import_selftest.inl"
+#include "scan_open_selftest_089e.inl"
 #include "stamps_selftest.inl"
 #include "media_044b_selftest.inl"
 #include "planes_sections_selftest.inl"
@@ -8616,7 +8624,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
         }
         pollDeferredJointCommit088();flushComponentInput();prepareSettledPose088();
         if(g_bakedMotions.pendingScrub>=0)scrubBakedMotion(g_bakedMotions.pendingScrub);
-        drainUiTools();drainExactJobs046();pollTeam();claudeReconnect071::poll();openPendingRoleSettings();checkDocumentRecovery();captureDocumentRecovery();
+        drainUiTools();drainExactJobs046();pollTeam();claudeReconnect071::poll();openPendingRoleSettings();offerPendingScanChoice089();checkDocumentRecovery();captureDocumentRecovery();
         programHudPoll(); // Program controls re-read bindings after a revision change, before drawing.
         if(exitAfterMs&&std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-lifeStart).count()>=exitAfterMs){stopIntegrations();DestroyWindow(hwnd);return 0;}
         if(frameLoop.update(hwnd,hdc))++frames;

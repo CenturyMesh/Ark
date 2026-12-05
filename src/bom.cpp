@@ -80,7 +80,7 @@ V inspectBom(const Document& d,u64 revision){
     if(!d.assembly.empty())require(resolveAssembly(d,placements,error),error);
     else{
         const auto consumed=consumedFeatureInputs(d);
-        for(const auto& body:d.evalBodies)if(const auto* f=d.find(body.id);f&&!f->suppressed&&!consumed.count(f->id)&&!isCurveFeature(f->type)&&f->type!=FeatureType::Suspension){AssemblyPlacement p;p.feature=f->id;p.name=f->name;p.world=Mat4::identity();p.visible=true;placements.push_back(p);}
+        for(const auto& body:d.evalBodies)if(const auto* f=d.find(body.id);f&&!f->suppressed&&!consumed.count(f->id)&&!isCurveFeature(f->type)&&f->type!=FeatureType::Suspension&&f->type!=FeatureType::ScanMesh){AssemblyPlacement p;p.feature=f->id;p.name=f->name;p.world=Mat4::identity();p.visible=true;placements.push_back(p);}
     }
     for(const auto& node:d.assembly)if(!node.feature){V group=V::makeObj();group.set("id",V::makeStr(identity(d,"node",node.id)));group.set("node",V::makeNum((double)node.id));group.set("parent",V::makeNum((double)node.parent));group.set("name",V::makeStr(node.name));groups.arr.push_back(group);}
     for(const auto& p:placements){const auto* feature=d.find(p.feature);require(feature&&!feature->suppressed,"BOM occurrence references a missing or suppressed feature");++quantities[p.feature];V occurrence=V::makeObj();

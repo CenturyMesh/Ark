@@ -52,7 +52,8 @@ vec3 studioTonemap(vec3 c){
 }
 )";
 static const std::string FS_STUDIO_SOLID_SOURCE=std::string("#version 330 core\n")+STUDIO_LIGHTING_GLSL+R"(
-in vec3 nrm,wpos,lpos,lnrm;out vec4 o;
+in vec3 nrm,wpos,lpos,lnrm;in vec4 vcol;out vec4 o;
+uniform float vertexColor; // 089E measured scan colour (sRGB per vertex) replaces the base colour
 uniform vec3 emissionColor;uniform float emissionIntensity,emissionBloom,emissionGlow,emissionOnly;
 uniform vec3 color,eye;uniform float sel,hardSurface,satin,metallic,roughness,opacity,hasTexture,selectionOverlay,cameraOrtho;
 uniform float sectionCap;
@@ -101,7 +102,7 @@ void main(){
  vec3 n=hardSurface>0.?normalize(cross(dFdx(wpos),dFdy(wpos))):normalize(nrm),v=cameraOrtho>.5?studioBack:normalize(eye-wpos);
  if(dot(n,v)<0.)n=-n;vec4 texel=hasTexture>.5?triplanar():vec4(1.);
  if(stampMode>.5){vec3 delta=lpos-stampOrigin;vec2 uv=vec2(dot(delta,stampU),dot(delta,stampV))/stampSize+vec2(.5);if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.)))||abs(dot(delta,stampNormal))>stampDepth||(stampFrontOnly>.5&&dot(lnrm,stampNormal)<=0.))discard;texel=texture(surfaceTexture,uv);if(texel.a<.001)discard;}
- vec3 tint=clamp(color*texel.rgb,0.,1.);float m=clamp(metallic,0.,1.),r=clamp(roughness,.055,1.);
+ vec3 tint=clamp((vertexColor>.5?vcol.rgb:color)*texel.rgb,0.,1.);float m=clamp(metallic,0.,1.),r=clamp(roughness,.055,1.);
  if(sectionCap>.5){float hatch=smoothstep(.12,.20,abs(fract((gl_FragCoord.x+gl_FragCoord.y)/12.)-.5));tint*=mix(.58,1.,hatch);}
  if(patternKind>.5&&stampMode<.5){float pf=patternTriplanar();vec3 second=patternColorSet>.5?patternColor:tint*(abs(patternKind-7.)<.5?.08:.45);tint=mix(tint,second,clamp(pf*patternContrast,0.,1.));
   if(abs(patternKind-5.)>.5)r=clamp(r+(abs(patternKind-3.)<.5?-(1.-pf)*.25:patternKind>5.5?pf*.2:(pf-.5)*.35)*patternContrast,.04,1.);n=patternBump(n,(1.-pf)*patternContrast*patternScale*.06);}

@@ -26,9 +26,14 @@ static void arkitfySelectedCad(){
     using V=arkjson::Value;const u64 id=featureIdField(selectedFeatureId());const auto* feature=g_doc.find(id);if(!feature||featureOperation(*feature)!="imported_cad")throw std::runtime_error("Select an imported STEP or IGES reference");
     V args=V::makeObj();args.set("id",V::makeNum((double)id));auto result=runTool("cad_inspect",args);if(g_error)return;V receipt=*result.find("structuredContent");receipt.set("agent_prompt",V::makeStr(cadImportArkitfyPrompt(receipt,id)));beginArkitfy(receipt);
 }
+static bool arkDocumentPath089(const std::string& path);
+static void openDocumentPath089(const std::string& path,const std::string& testMode);
 static void droppedStudioFiles(HDROP drop){
     std::vector<std::string> paths;const auto count=DragQueryFileW(drop,0xffffffff,nullptr,0);if(count>32){DragFinish(drop);throw std::runtime_error("Drop at most 32 files at once");}
     for(UINT i=0;i<count;++i){const UINT length=DragQueryFileW(drop,i,nullptr,0);std::vector<wchar_t> file((size_t)length+1);DragQueryFileW(drop,i,file.data(),length+1);paths.push_back(cadPathUtf8(file.data()));}DragFinish(drop);
+    // 089E: one dropped ARK document opens like File > Open, including the scan choice.
+    const auto documents=std::count_if(paths.begin(),paths.end(),arkDocumentPath089);
+    if(documents){if(paths.size()!=1)throw std::runtime_error("Drop one ARK document at a time, without other files.");openDocumentPath089(paths.front(),"");return;}
     const auto cadFiles=std::count_if(paths.begin(),paths.end(),cadExchangePath);
     if(!cadFiles){addPendingAssistantImages(paths);return;}
     if((size_t)cadFiles!=paths.size())throw std::runtime_error("Drop image references and CAD imports separately.");
