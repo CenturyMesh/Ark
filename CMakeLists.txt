@@ -53,7 +53,7 @@ add_library(ark STATIC
   src/derived_pack_051a.cpp
   src/curve_pattern_044b.cpp src/media_044b.cpp
   src/modeling_031b.cpp
-  src/geometry_storage_032d.cpp src/native_mesh_wire_088a.cpp
+  src/geometry_storage_032d.cpp src/native_mesh_wire_088a.cpp src/scan_mesh.cpp
   src/wood_tools.cpp
   src/authoring_024b.cpp src/media_authoring.cpp src/appearance_024b.cpp src/plane_sections_024b.cpp
   src/authoring_023b.cpp src/cad_import.cpp src/holes_orchestrator.cpp src/design_containers.cpp
@@ -645,6 +645,10 @@ add_test(NAME kernel COMMAND ark-tests)
 add_test(NAME agent COMMAND ark-agent-tests)
 add_test(NAME mesh-model COMMAND ark-mesh-model-tests)
 set_tests_properties(kernel agent mesh-model PROPERTIES TIMEOUT 60)
+add_executable(ark-scan-mesh-089e-tests tests/scan_mesh_089e_tests.cpp)
+target_link_libraries(ark-scan-mesh-089e-tests PRIVATE ark)
+add_test(NAME scan-mesh-089e COMMAND ark-scan-mesh-089e-tests "${CMAKE_SOURCE_DIR}/tests/corpus/ark-scan-minimal-089e.ark")
+set_tests_properties(scan-mesh-089e PROPERTIES TIMEOUT 120)
 
 if(ARK_WITH_OCCT)
   add_executable(ark-extrusion-bounds-tests tests/extrusion_bounds_tests.cpp)
@@ -832,6 +836,12 @@ if(ARK_WITH_OCCT)
   target_link_libraries(ark-area-integration-tests PRIVATE ark-occt ark)
   add_test(NAME native-area-integration COMMAND ark-area-integration-tests)
   set_tests_properties(native-area-integration PROPERTIES TIMEOUT 300)
+  add_executable(ark-loft-step-roundtrip-tests tests/loft_step_roundtrip_tests.cpp)
+  target_link_libraries(ark-loft-step-roundtrip-tests PRIVATE ark)
+  add_dependencies(ark-loft-step-roundtrip-tests ark-occt-worker)
+  set(ARK_LOFT_STEP_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/shelled-loft.json")
+  add_test(NAME loft-step-roundtrip COMMAND ark-loft-step-roundtrip-tests "${ARK_LOFT_STEP_FIXTURE}" $<TARGET_FILE:ark-occt-worker>)
+  set_tests_properties(loft-step-roundtrip PROPERTIES TIMEOUT 300 ENVIRONMENT "ARK_NATIVE_RESULT_CACHE=0")
   target_link_libraries(ark-native-feature-tests PRIVATE ark)
   add_dependencies(ark-native-feature-tests ark-occt-worker)
   add_test(NAME native-features COMMAND ark-native-feature-tests)
@@ -866,6 +876,10 @@ if(WIN32)
   set(ARK_STUDIO_TEST_ARTIFACT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/ui-checks" CACHE PATH "Directory for disposable Studio UI test settings and captures")
   if(ARK_TEST_STUDIO_LIVE)
     file(MAKE_DIRECTORY "${ARK_STUDIO_TEST_ARTIFACT_ROOT}")
+    if(ARK_WITH_OCCT)
+      add_test(NAME studio-loft-step-roundtrip COMMAND ark-loft-step-roundtrip-tests "${ARK_LOFT_STEP_FIXTURE}" $<TARGET_FILE:ark-occt-worker> $<TARGET_FILE:ark-studio>)
+      set_tests_properties(studio-loft-step-roundtrip PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE ENVIRONMENT "ARK_NATIVE_RESULT_CACHE=0")
+    endif()
     add_test(NAME studio-sketch-extrude-cut-073b COMMAND ark-studio --self-test-sketch-ui --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/sketch-extrude-cut-073b.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/sketch-extrude-cut-073b.png" --size 1280 800)
     set_tests_properties(studio-sketch-extrude-cut-073b PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     foreach(check IN ITEMS surface-advanced rebuild-diagnostics body-authoring extrusion-advanced fillet-workflow)
@@ -924,7 +938,7 @@ if(WIN32)
       add_test(NAME studio-${check} COMMAND ark-studio --self-test-${check} --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.png" --size 1280 800)
       set_tests_properties(studio-${check} PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     endforeach()
-    foreach(check surface-quality-ui surface-network-ui surface-operations-ui surface-offset-ui design-variants-ui component-library-ui design-review-ui inertial-ui viewport-quality-ui connectors-ui local-models-ui viewport-dock-ui context-ui suspension-ui assistant-steering-ui assistant-chat-ui chat-dock-ui parametric-role-ui stamps-ui media-044b-ui planes-sections-ui holes-orchestrator-ui design-container-ui parametric-graph-ui geometry-nodes-ui design-disciplines-ui cad-import-ui native-vertex-pull-ui advanced-sheetmetal-ui specialized-pattern-ui drawing-viewport-ui direct-authoring-ui parametric-authoring-ui selection-glow-ui selection-picking-ui image-attachment-ui sketch-edit-ui sketch-drawing-ui typed-sketch-ui arc-ui assistant-ui render-ui action-icons-ui interaction-ui baked-motions-ui exploded-views-ui drag-chain-ui)
+    foreach(check surface-quality-ui surface-network-ui surface-operations-ui surface-offset-ui design-variants-ui component-library-ui design-review-ui inertial-ui viewport-quality-ui connectors-ui local-models-ui viewport-dock-ui context-ui suspension-ui assistant-steering-ui assistant-chat-ui chat-dock-ui parametric-role-ui stamps-ui media-044b-ui planes-sections-ui holes-orchestrator-ui design-container-ui parametric-graph-ui geometry-nodes-ui design-disciplines-ui cad-import-ui scan-open-ui native-vertex-pull-ui advanced-sheetmetal-ui specialized-pattern-ui drawing-viewport-ui direct-authoring-ui parametric-authoring-ui selection-glow-ui selection-picking-ui image-attachment-ui sketch-edit-ui sketch-drawing-ui typed-sketch-ui arc-ui assistant-ui render-ui action-icons-ui interaction-ui baked-motions-ui exploded-views-ui drag-chain-ui)
       add_test(NAME studio-${check} COMMAND ark-studio --self-test-${check} --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.png" --size 1440 900)
       set_tests_properties(studio-${check} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     endforeach()

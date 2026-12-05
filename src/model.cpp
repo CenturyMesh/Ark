@@ -44,6 +44,7 @@ ManufacturingLineage featureManufacturingLineage(const Document& document,const 
         const Feature* parent=document.find(current->inputs[0]);if(!parent||parent==current)break;
         current=parent;
     }
+    if(current->type==FeatureType::ScanMesh)return {"scan_reference",0,false};
     if(isMeshModelFeature(current->type)||current->type==FeatureType::ParametricSurface)return {"mesh",0,false};
     if(isCurveFeature(current->type))return {"curve",0,false};
     if(current->type==FeatureType::SurfaceFill||current->type==FeatureType::BSplineSurface||current->type==FeatureType::OffsetSurface||current->type==FeatureType::SurfaceEdit||
@@ -240,6 +241,7 @@ const char* featureTypeName(FeatureType t){
         case FeatureType::MeshFill: return "mesh_fill";
         case FeatureType::MeshEdit: return "mesh_edit";
         case FeatureType::MeshNet: return "mesh_net";
+        case FeatureType::ScanMesh: return "scan_mesh";
         case FeatureType::Curve: return "curve";
         case FeatureType::IntersectionCurve: return "intersection_curve";
         case FeatureType::Bridge: return "bridge";
@@ -301,6 +303,7 @@ bool featureTypeFromName(const std::string& s, FeatureType& out){
     else if(s=="mesh_fill") out=FeatureType::MeshFill;
     else if(s=="mesh_edit") out=FeatureType::MeshEdit;
     else if(s=="mesh_net") out=FeatureType::MeshNet;
+    else if(s=="scan_mesh") out=FeatureType::ScanMesh;
     else if(s=="curve") out=FeatureType::Curve;
     else if(s=="intersection_curve") out=FeatureType::IntersectionCurve;
     else if(s=="bridge") out=FeatureType::Bridge;

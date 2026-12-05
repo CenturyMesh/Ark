@@ -57,6 +57,8 @@ Mesh inputMesh(const Feature& feature, const ExprEnv& env, const std::vector<Bod
     if (feature.inputs.size() != 1) throw std::runtime_error("Mesh operation requires one input feature");
     const Body* body = findBody(preceding, feature.inputs.front());
     if (!body) throw std::runtime_error("Mesh operation input is missing");
+    if (const V* operation = body->nativeData.find("mesh_operation"); operation && operation->t == V::Str && operation->str == "scan_mesh")
+        throw std::runtime_error("A measured scan_mesh is reference evidence, not a mesh operation input; reconstruct native features beside it");
     sampled = false;
     if (body->nativeData.find("brep_base64")) {
         if (feature.num(env, "sample", 0) != 1.0)

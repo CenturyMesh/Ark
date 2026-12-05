@@ -15,6 +15,8 @@ SnapshotMaterial displayMaterial(const Appearance& a){
 static std::vector<SnapshotMaterial> baseSnapshotMaterials(const Document& document,const Body& body,const Mesh& mesh){
     const auto* feature=document.find(body.id);
     std::vector<SnapshotMaterial> out(mesh.triCount(),displayMaterial(feature?resolvedAppearance(document,*feature):Appearance{}));
+    // 089E: a measured scan's sRGB vertex colours, averaged per triangle.
+    if(mesh.hasVertexColors())for(size_t t=0;t<out.size();++t){Vec3 sum{};for(int k=0;k<3;++k){const size_t v=mesh.idx[t*3+(size_t)k];sum.x+=mesh.rgb[v*3];sum.y+=mesh.rgb[v*3+1];sum.z+=mesh.rgb[v*3+2];}out[t].color=sum/(3.*255.);}
     if(!feature||feature->faceAppearances.empty())return out;
     const auto* nativeMesh=body.nativeData.meshMetadata();
     const auto* spans=nativeMesh?nativeMesh->find("face_spans"):nullptr;
