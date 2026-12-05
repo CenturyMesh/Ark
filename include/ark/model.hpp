@@ -47,6 +47,7 @@ enum class FeatureType : i32 {
     Curve, IntersectionCurve, Bridge,
     ConstructionFrame, PCB, CableRoute, Suspension, SurfaceEdit,
     MeshEdit, MeshNet,
+    ScanMesh,
 };
 
 // Appearance describes the display surface. Density is grams per cubic

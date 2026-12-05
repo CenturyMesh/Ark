@@ -1,5 +1,7 @@
 # ARK roadmap A–G
 
+089E (**B.01/D.02/E.01/E.02 — Parcial**) opens measured scans natively: the versioned `ark-scan-mesh` package becomes an immutable, coloured `scan_mesh` reference, and Studio offers *Polish model with ARK* or *Open as scanned* when a raw scan opens. [Contract](SCAN_REFERENCE_089E.md) and [verification](iterations/089E.md)
+
 088A (**A.02/A.04/B.01/B.02/B.03/B.04 — Parcial**) improves joint dragging, cable playback, native mesh transfer, dependent rebuilds, large-assembly picking and zoom detail. [Iteration and verification](iterations/088A.md)
 
 087A (**A.02/A.04/B.01/B.02 — Parcial**) manages document texture lifetimes, prepares display meshes and rebuild inputs on the C++ thread pool, and batches repeated geometry in the viewport. [Scope and measurements](iterations/087A.md)
@@ -584,7 +586,7 @@ Goal: preserve design identity and evidence through explicit, versioned exchange
 | ID | Milestone | Status | Acceptance still governing the work |
 |---|---|---|---|
 | E.01 | Shared identity and contracts | Parcial | Document/part/occurrence/revision IDs, units, source hash, geometry digest, provenance and idempotency; versioned schemas and compatibility tests. Local `ark.bom.v1` exists; external reconciliation is planned. [017B scoped evidence](iterations/017B.md). [018B editable authoring and coordination](iterations/018B.md). [019B source ownership and exact-identity selection contracts](iterations/019B.md). [022B conditional source format and occurrence/drawing identity](iterations/022B.md) retain observed revisions, atomic writes and explicit stale rejection. [053B component identity](PARAMETRIC_COMPONENTS_053B.md) adds portable definitions, digest chains, identity remapping and reviewed replacement. |
-| E.02 | Geometry and analysis interchange | Planeado | Publish/consume by contract; preserve original source, body, options and producer version. Display rejection without substitute geometry. |
+| E.02 | Geometry and analysis interchange | Parcial | Publish/consume by contract; preserve original source, body, options and producer version. Display rejection without substitute geometry. [089E measured scans](SCAN_REFERENCE_089E.md) consume the versioned `ark-scan-mesh` package with its producer name, payload digest and evidence, reject invalid packages without substitutes, and verify a producer-written fixture; other producers, real captures and round-trip publication remain open. |
 | E.03 | External BOM interchange | Planeado | Explicit authorized adapter; incremental BOM quantities/configurations and stable revision mapping. Local BOM export exists; remote import needs a published contract and end-to-end verification. |
 | E.04 | Manufacturing contour interchange | Planeado | Canonical contours identified by result ID/digest; placements, stock, utilization and package returned with explicit grain/kerf/units. Stock consumption remains a separate action. |
 | E.05 | End-to-end industrial pilot | Planeado | Design → approved revision → flat → nest → package → BOM/cost/production; exercise change, revocation, retry, rejection and remnant custody without duplicate effects. |
