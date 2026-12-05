@@ -534,6 +534,15 @@ Goal: work for days without lost work, ambiguous identity or unverifiable regres
 
 Goal: create and revise a complete product with clear, reliable interactions.
 
+**A.02/B.02 — Parcial.** The [shelled loft regression](../tests/corpus/shelled-loft.json)
+exercises the freeform offset geometry from [PR #50](https://github.com/CenturyMesh/Ark/pull/50).
+On Windows, the native session and an isolated Studio session each reopened the
+document, resized it, saved and reopened the edited history, then exported and
+reimported STEP in millimetres. Scaling all dimensions by 1.25 checked the
+expected area and volume ratios. The transferred shape had one valid solid and
+four offset faces. Its symmetric difference from the reopened B-rep measured
+0 mm³. [Test and acceptance checks](../tests/loft_step_roundtrip_tests.cpp)
+
 | ID | Milestone | Status | Acceptance still governing the work |
 |---|---|---|---|
 | B.01 | Readable navigation and editing | Parcial | Stable cube/axes, free orbit, selection/Spotlight, shortcuts and DPI; no clipped controls at supported resolutions. Measurement and display units have [013B evidence](iterations/013B.md); BOM layout has [015B evidence](iterations/015B.md). [017B scoped evidence](iterations/017B.md). [018B editable authoring and coordination](iterations/018B.md). [019B native/mesh pointer selection, hover and visual authoring](iterations/019B.md). [020B exact extrusion gestures and source dimensions](iterations/020B.md). [021B direct handle and snapshot feedback](iterations/021B.md). [022B existing-solid resize, asynchronous previews, exact vertex tools and integrated sheets](iterations/022B.md). 029B adds accessible native fields, visible focus and dynamic DPI/work-area reflow; [sketch/accessibility evidence](SKETCH_ASSISTANCE_029B.md). [048B](iterations/048B.md) adds the Studio parametric HUD overlay with staged Rebuild/Auto. [053B native graph](PARAMETRIC_COMPONENTS_053B.md) connects authored relationships, geometry selection and local navigation. [065F](iterations/065F.md) unifies the Studio palette, ribbon grouping and one outline-icon family, with a floating sidebar on every tab. [072A storage visibility](GROWABLE_EDITING_072A.md) replaces discontinued quota percentages with actual retained counts/bytes and explicit resource errors; UI verification is pending. |
