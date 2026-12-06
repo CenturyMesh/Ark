@@ -4,7 +4,7 @@ Milestones A.05/F.03/F.05: Parcial. ARK source is Apache-2.0; dependency notices
 
 Download the complete Windows ZIP, extract it and run ARK.cmd. Install-ARK.cmd, when included, prepares the per-user launcher and desktop shortcut. A setup EXE is optional and should be used only when the release supplies it with installer-test evidence. Windows 10/11 x64 and an OpenGL 3.3 driver are required; packages retain runtime dependencies and notices. Modeling needs no AI account. Each agent connector keeps its own authentication requirements.
 
-The application uses a versioned launcher under %LOCALAPPDATA%\ARK\app. User documents and settings stay outside immutable application versions. ARK's update staging/activation/rollback handles subsequent updates without another installer. The trusted online update transport remains pending.
+The application uses a versioned launcher under `%LOCALAPPDATA%\ARK\app`. User documents and settings stay outside immutable application versions. The launcher checks the stable GitHub release, stages the reviewed Windows archive and activates it on the next launch. It retains the previous runtime for rollback. [Windows update guide](docs/UPDATES.md) · [082D to 089E verification record](https://github.com/CenturyMesh/Ark/issues/63)
 
 Build and verify a current package:
 

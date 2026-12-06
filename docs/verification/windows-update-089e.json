@@ -1,0 +1,57 @@
+{
+  "milestones": [
+    "A.03",
+    "F.01"
+  ],
+  "date": "2026-12-06",
+  "release": "https://github.com/CenturyMesh/Ark/releases/tag/v0.9.90",
+  "packaging_run": "https://github.com/CenturyMesh/Ark/actions/runs/47687554827",
+  "runtime_source_commit": "ee0e7ff351d6bbf3660268bbd9e11e1cfd1d4367",
+  "scope": "Two fresh Windows Server 2022 desktops with Mesa software OpenGL. The public 082D runtime created and saved an editable box in each trial. Studio reopened that drawing under 089E and again after rollback to 082D. Both launches preserved its saved journal head and file SHA-256.",
+  "receipts": [
+    {
+      "run_url": "https://github.com/CenturyMesh/Ark/actions/runs/47693128188",
+      "run_id": "47693128188",
+      "run_attempt": "1",
+      "rehearsal_source": "7d006e10047f94fe7891049869f10184a77905d4",
+      "candidate_run": "47687554827",
+      "image": "win22",
+      "image_version": "20261129.381.1",
+      "windows": "Microsoft Windows Server 2022 Datacenter",
+      "graphics_driver": "Mesa 26.3.1",
+      "result": {
+        "transport": "Local",
+        "baseline": "0.9.83",
+        "baseline_sha256": "3e58aeb842d4e623f1e1d8a008433945b5b9326ea24db697fb4e5be24a81935f",
+        "candidate": "0.9.90",
+        "candidate_sha256": "e4ce2b291948b3e452eb82d244bcf7489e0db7c8b92bb6f63fcda07172633c1d",
+        "restored": "0.9.83",
+        "journal_head": "iteration-8aaa50c87e81d64c97afd353b2b35f78bdc351c6cfbe031a6b2c29b8218a8376",
+        "drawing_sha256": "6a6ed4c1da473ac711f3d2dc124b9bd2ef1b38ad8baf330b7b077493ba3db843",
+        "renderer": "llvmpipe (LLVM 23.1.6, 256 bits)"
+      }
+    },
+    {
+      "run_url": "https://github.com/CenturyMesh/Ark/actions/runs/47693347872",
+      "run_id": "47693347872",
+      "run_attempt": "1",
+      "rehearsal_source": "7d006e10047f94fe7891049869f10184a77905d4",
+      "candidate_run": "",
+      "image": "win22",
+      "image_version": "20261129.381.1",
+      "windows": "Microsoft Windows Server 2022 Datacenter",
+      "graphics_driver": "Mesa 26.3.1",
+      "result": {
+        "transport": "Online",
+        "baseline": "0.9.83",
+        "baseline_sha256": "3e58aeb842d4e623f1e1d8a008433945b5b9326ea24db697fb4e5be24a81935f",
+        "candidate": "0.9.90",
+        "candidate_sha256": "e4ce2b291948b3e452eb82d244bcf7489e0db7c8b92bb6f63fcda07172633c1d",
+        "restored": "0.9.83",
+        "journal_head": "iteration-cad3d8f4aeb0fb3f1923a13c067daf274784f9052fe6c80b9eee1da9d103ed25",
+        "drawing_sha256": "3b12c7c3a3af290f2e7211af3a5142ada816c9260d9dbf4337abc89fc4fb331a",
+        "renderer": "llvmpipe (LLVM 23.1.6, 256 bits)"
+      }
+    }
+  ]
+}

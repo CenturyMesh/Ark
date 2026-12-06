@@ -6,10 +6,12 @@ recovery through an internal per-user launcher. The trusted GitHub channel is
 website transport requires its own trusted adapter and tests. There is no
 user-entered feed URL or remote installer command.
 
-The channel switch is prepared in source. Publication of a repository or release
-alone does not qualify live delivery: an older-to-newer end-to-end update trial is
-still required. A GitHub **prerelease** is available for manual evaluation; the
-stable updater excludes drafts and prereleases and does not offer them automatically.
+The updater reads GitHub's latest published stable release. It offers an update
+when the reviewed Windows manifest identifies a newer compatible runtime.
+Previews are available for manual download from GitHub Releases. The public
+082D updater downloaded the first stable version, 089E, on a fresh Windows
+desktop. The same saved drawing reopened after activation and after rollback
+to 082D. [089E verification receipts](verification/windows-update-089e.json)
 
 Older installed runtimes and their retained launchers can still contain the retired
 `CenturyMesh/Ark-Releases` placeholder. They cannot discover the new channel through
@@ -21,9 +23,8 @@ launcher module; publishing source does not rewrite installed runtimes.
 ## Using updates
 
 Open **ARK updates** from the Tools gallery and choose **Check for updates**.
-The prepared transport reports that the update channel is not configured or
-published until a compatible package is available. **Download update** verifies
-and stages an offered package. Save your document and close ARK normally, then
+**Download update** verifies and stages an offered package. Save your document
+and close ARK normally, then
 reopen ARK. The current session is never
 closed or replaced by a download.
 
@@ -79,8 +80,8 @@ Retained MSVC-only helpers require `TKernel.dll` and reject a complete LLVM-MinG
 this migration. Launching the reviewed new package's `ARK.cmd` locally imports its
 new module and prepares the LLVM runtime for the retained launcher. The refreshed
 helper still launches and rolls back to a previous MSVC runtime. A fully automatic
-transition needs a separately qualified MSVC-compatible bridge release. No such
-online bridge or older-to-newer hosted delivery trial is claimed.
+transition needs a separately qualified MSVC-compatible bridge release. The
+089E Windows stable package uses the MSVC runtime.
 
 ## Preparing release assets
 
@@ -167,10 +168,9 @@ ctest --test-dir out/native-release -C Release -R ota-launch --output-on-failure
 These checks use temporary fake runtimes and ZIP files: numeric version ordering,
 untrusted URLs, hashes, extraction paths/collisions, missing CAD binaries, unchanged
 drawings, concurrent staging, activation, startup rollback, manual rollback,
-interrupted pointer writes and corruption recovery. They do not contact GitHub or
-launch an application. The real online delivery path still requires a configured
-trusted production host and compatible package, followed by an end-to-end trial
-from an older build.
+interrupted pointer writes and corruption recovery. The separate
+[Windows package rehearsal](#rehearse-a-windows-package-upgrade-a03-f01)
+uses the updater from an older public package and launches Studio twice.
 
 `updates_launch_tests.ps1` additionally launches a temporary Windows GUI fixture:
 startup acknowledgement, real process failure and fallback, exact Unicode/quoted/
@@ -234,9 +234,14 @@ The locally packaged 086D candidate from `ae69008` had SHA-256
 `50cc777726f1cae4fdd4b6e076611f12f2f9971439cc5cebaaf4a8f0606a8d77`.
 Both Studio processes reopened the baseline's authored journal head, and the
 saved drawing's hash matched after each exit. The baseline's live stable
-channel check returned `not-published`. Qualification on a fresh Windows
-image and a successful upgrade downloaded through the stable channel remain
-open under **A.03/F.01 — Parcial**.
+channel check returned `not-published` on that date.
+
+On 2026-12-06 two fresh Windows Server 2022 desktops ran 082D → 089E → 082D
+with Mesa software OpenGL. The first staged the candidate from the packaging
+run. After public release, the second used the unmodified 082D updater to
+discover and download the same Windows ZIP from GitHub. Both Studio versions
+reopened the synthetic drawing with its original file hash and authored
+journal head in each trial. [Run receipts and hashes](verification/windows-update-089e.json) · [A.03/F.01 issue](https://github.com/CenturyMesh/Ark/issues/63)
 
 Implementation follows the official
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
