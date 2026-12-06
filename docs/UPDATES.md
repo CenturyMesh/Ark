@@ -219,6 +219,14 @@ This mode uses the channel and download checks shipped in the baseline.
 `not-published` or any other unavailable offer ends the trial before
 activation. The `Local` and `Online` receipts identify which path ran.
 
+The [Windows update rehearsal](../.github/workflows/windows-update-rehearsal.yml)
+creates a fresh GitHub-hosted Windows image with a pinned Mesa desktop driver.
+Pass a successful main packaging run ID to check its Windows archive before
+publication. Leave the input empty to exercise the stable channel shipped in
+082D. Each successful run retains the image version, actual Studio renderer,
+package hashes, drawing hash and journal head in the `windows-update-roundtrip`
+artifact. The driver is installed on the test VM, outside the ARK packages.
+
 On 2026-12-02 an isolated Windows x64 installation completed the local
 082D → 086D → 082D trial. The [public 082D ZIP](https://github.com/CenturyMesh/Ark/releases/tag/v0.9.83)
 had SHA-256 `3e58aeb842d4e623f1e1d8a008433945b5b9326ea24db697fb4e5be24a81935f`.

@@ -1,0 +1,99 @@
+name: Rehearse Windows update and rollback
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: "Successful main release-package run ID (leave empty for the public stable channel)"
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  roundtrip:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare a fresh Windows desktop with software OpenGL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = 'C:\ark-rt'
+          if (Test-Path -LiteralPath $work) { throw 'Rehearsal directory already exists on the runner.' }
+          New-Item -ItemType Directory -Path "$work\t","$work\baseline","$work\candidate" | Out-Null
+          "TEMP=$work\t" >> $env:GITHUB_ENV
+          "TMP=$work\t" >> $env:GITHUB_ENV
+          "GALLIUM_DRIVER=llvmpipe" >> $env:GITHUB_ENV
+          $archive = "$work\mesa.7z"
+          $hash = '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1'
+          Invoke-WebRequest 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ine $hash) { throw 'Graphics driver digest mismatch.' }
+          & 7z x $archive "-o$work\mesa" -y | Out-Null
+          if ($LASTEXITCODE) { throw 'Graphics driver extraction failed.' }
+          $setup = @(Get-ChildItem -LiteralPath "$work\mesa" -Filter systemwidedeploy.cmd -File -Recurse)
+          if ($setup.Count -ne 1) { throw 'Expected one Mesa deployment utility.' }
+          # Register the desktop OpenGL ICD on this disposable VM. ARK archives stay intact.
+          & $setup[0].FullName 1
+          if (!(Test-Path "$env:SystemRoot\System32\mesadrv.dll")) { throw 'Desktop OpenGL driver was not installed.' }
+
+      - name: Obtain the public Windows baseline and check candidate origin
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.candidate_run }}
+        run: |
+          gh release download v0.9.83 --repo $env:GITHUB_REPOSITORY --dir C:\ark-rt\baseline --pattern ark-update.json --pattern ark-windows-x64-0.9.83.zip
+          if ($LASTEXITCODE) { throw 'Public baseline download failed.' }
+          $digest = (Get-FileHash C:\ark-rt\baseline\ark-windows-x64-0.9.83.zip).Hash
+          if ($digest -ine '3e58aeb842d4e623f1e1d8a008433945b5b9326ea24db697fb4e5be24a81935f') { throw 'Public 082D digest mismatch.' }
+          if ($env:PACKAGE_RUN) {
+            if ($env:PACKAGE_RUN -notmatch '^[1-9][0-9]*$') { throw 'A numeric packaging run ID is required.' }
+            $raw = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PACKAGE_RUN"
+            if ($LASTEXITCODE) { throw 'Packaging run lookup failed.' }
+            $run = ($raw | Out-String | ConvertFrom-Json)
+            if ($run.path -ne '.github/workflows/release-package.yml' -or $run.event -ne 'workflow_dispatch' -or
+                $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success') {
+              throw 'Expected a successful release-package dispatch from main in this repository.'
+            }
+          }
+
+      - name: Download the tested Windows package for a pre-publication rehearsal
+        if: inputs.candidate_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ark-windows-release-assets
+          path: C:\ark-rt\candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+
+      - name: Verify activation, a live drawing read and rollback
+        shell: powershell
+        env:
+          PACKAGE_RUN: ${{ inputs.candidate_run }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arguments = @{BaselineManifest='C:\ark-rt\baseline\ark-update.json'; ProbeGraphics=$true}
+          if ($env:PACKAGE_RUN) { $arguments.CandidateManifest='C:\ark-rt\candidate\ark-update.json' }
+          else { $arguments.StableChannel=$true }
+          $result = & ./scripts/test-update-roundtrip.ps1 @arguments
+          $expected = (Get-Content release.json -Raw | ConvertFrom-Json).version
+          if ($result.candidate -cne $expected -or $result.restored -cne '0.9.83') { throw 'Unexpected activated or restored version.' }
+          $receipt = [ordered]@{
+            run_id=$env:GITHUB_RUN_ID; run_attempt=$env:GITHUB_RUN_ATTEMPT; rehearsal_source=$env:GITHUB_SHA
+            candidate_run=$env:PACKAGE_RUN; image=$env:ImageOS; image_version=$env:ImageVersion
+            windows=(Get-CimInstance Win32_OperatingSystem).Caption; graphics_driver='Mesa 26.3.1'
+            result=$result
+          }
+          $json = $receipt | ConvertTo-Json -Depth 6
+          $json
+          [IO.File]::WriteAllText('C:\ark-rt\receipt.json',$json,[Text.UTF8Encoding]::new($false))
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-roundtrip
+          path: C:\ark-rt\receipt.json
+          if-no-files-found: error

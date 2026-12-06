@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$BaselineManifest,
     [Parameter(Mandatory=$true, ParameterSetName='Local')][string]$CandidateManifest,
-    [Parameter(Mandatory=$true, ParameterSetName='Online')][switch]$StableChannel
+    [Parameter(Mandatory=$true, ParameterSetName='Online')][switch]$StableChannel,
+    [switch]$ProbeGraphics
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -107,6 +108,28 @@ function Test-LaunchedDrawing([string]$Version, [string]$Previous, [string]$Phas
     }
 }
 
+# Use the packaged Studio and the saved synthetic drawing to prove the runner's
+# actual renderer. The --shot diagnostic stays inside the disposable profile.
+function Get-RehearsalRenderer([string]$Runtime) {
+    $config = Join-Path $workspace 'graphics.json'
+    $shot = Join-Path $workspace 'graphics.png'
+    [IO.File]::WriteAllText($config,'{"fit":1,"driver":1}',[Text.UTF8Encoding]::new($false))
+    $argv = @('--load',$drawing,'--settings-file',(Join-Path $workspace 'graphics.settings.json'),
+              '--profile-viewport',$config,'--shot',$shot,'--size','800','600')
+    $command = ($argv | ForEach-Object { ConvertTo-ArkWindowsArgument $_ }) -join ' '
+    $studio = Start-Process -FilePath (Join-Path $Runtime 'ark-studio.exe') -ArgumentList $command -WorkingDirectory $workspace -WindowStyle Hidden -PassThru
+    try {
+        if (!$studio.WaitForExit(90000)) { $studio.Kill(); $studio.WaitForExit(); throw 'Studio graphics probe timed out.' }
+        if ($studio.ExitCode -ne 0) { throw "Studio graphics probe exited with code $($studio.ExitCode)." }
+        $profile = Read-ArkJson ($shot+'.profile.json') 1MB
+        if (!$profile.passed -or !$profile.source_unchanged -or !$profile.gpu -or !(Test-Path -LiteralPath $shot -PathType Leaf)) {
+            throw 'The packaged Studio did not complete its OpenGL frame readback.'
+        }
+        if ((Get-FileHash -LiteralPath $drawing).Hash -cne $drawingHash) { throw 'Graphics probe changed the saved drawing.' }
+        return $profile.gpu
+    } finally { $studio.Dispose() }
+}
+
 $baseline = Read-PackagePair $BaselineManifest
 if (-not $StableChannel) { $candidate = Read-PackagePair $CandidateManifest }
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -166,11 +189,13 @@ try {
     & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $newRuntime 'updates/ark-update.ps1') -Action Rollback -RuntimeDirectory $newRuntime -InstallRoot $install | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Packaged rollback failed.' }
     Test-LaunchedDrawing $oldVersion $newVersion 'rollback'
-    [pscustomobject]@{
+    $receipt = [ordered]@{
         transport=$PSCmdlet.ParameterSetName; baseline=$oldVersion; baseline_sha256=$baseline.manifest.package.sha256
         candidate=$newVersion; candidate_sha256=$manifest.package.sha256; restored=(Get-ArkState $install).current
         journal_head=$savedHead; drawing_sha256=$drawingHash.ToLowerInvariant()
     }
+    if ($ProbeGraphics) { $receipt['renderer'] = Get-RehearsalRenderer $newRuntime }
+    [pscustomobject]$receipt
 } finally {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process') }
     # Only Studio processes from this disposable installation can hold its files.
