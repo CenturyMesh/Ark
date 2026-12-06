@@ -9,8 +9,9 @@ user-entered feed URL or remote installer command.
 The updater reads GitHub's latest published stable release. It offers an update
 when the reviewed Windows manifest identifies a newer compatible runtime.
 Previews are available for manual download from GitHub Releases. The public
-record for the first stable version covers discovery, download, next-launch
-activation and rollback with a saved drawing. [089E verification record](https://github.com/CenturyMesh/Ark/issues/63)
+082D updater downloaded the first stable version, 089E, on a fresh Windows
+desktop. The same saved drawing reopened after activation and after rollback
+to 082D. [089E verification receipts](verification/windows-update-089e.json)
 
 Older installed runtimes and their retained launchers can still contain the retired
 `CenturyMesh/Ark-Releases` placeholder. They cannot discover the new channel through
@@ -233,9 +234,14 @@ The locally packaged 086D candidate from `ae69008` had SHA-256
 `50cc777726f1cae4fdd4b6e076611f12f2f9971439cc5cebaaf4a8f0606a8d77`.
 Both Studio processes reopened the baseline's authored journal head, and the
 saved drawing's hash matched after each exit. The baseline's live stable
-channel check returned `not-published` on that date. For the subsequent
-089E trial on a fresh Windows image, including the package identities and
-the saved drawing checks, see the [A.03/F.01 verification record](https://github.com/CenturyMesh/Ark/issues/63).
+channel check returned `not-published` on that date.
+
+On 2026-12-06 two fresh Windows Server 2022 desktops ran 082D → 089E → 082D
+with Mesa software OpenGL. The first staged the candidate from the packaging
+run. After public release, the second used the unmodified 082D updater to
+discover and download the same Windows ZIP from GitHub. Both Studio versions
+reopened the synthetic drawing with its original file hash and authored
+journal head in each trial. [Run receipts and hashes](verification/windows-update-089e.json) · [A.03/F.01 issue](https://github.com/CenturyMesh/Ark/issues/63)
 
 Implementation follows the official
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)

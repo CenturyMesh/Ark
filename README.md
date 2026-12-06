@@ -18,6 +18,12 @@ ARK is open-source parametric CAD. Build a part in Windows Studio, place it in a
 
 Windows Studio can check for updates from **Tools → ARK updates**. Save your drawing and restart Studio to activate a downloaded version. [Release notes and checksums](https://github.com/CenturyMesh/Ark/releases/tag/v0.9.90) · [Windows update and rollback guide](docs/UPDATES.md)
 
+## Inside a robotic hand
+
+[![Robotic hand and forearm in ARK Studio, with transparent covers revealing the internal mechanisms](docs/showcase/robot-hand.png)](docs/showcase/robot-hand.png)
+
+The transparent covers expose the forearm pulleys and the mechanisms that connect the palm to the jointed fingers. This assembly was captured in the 086D Studio viewport.
+
 ## New in 089E
 
 Open a measured scan in Studio and choose **Open as scanned** to see its measured shape and vertex colours. Choose **Polish model with ARK** to prepare a reconstruction brief for the Assistant. The original scan stays available as a reference while you author geometry alongside it. [Scan inputs and comparison tools](docs/SCAN_REFERENCE_089E.md) · [089E tests and limits](docs/iterations/089E.md)
