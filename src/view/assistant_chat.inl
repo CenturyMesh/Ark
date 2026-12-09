@@ -307,7 +307,8 @@ static void trimChatLog090B(){
     if(changed)++g_chatReasoningSerial;
 }
 static void sync(bool force=false){
-    if(!g_assistantDockOpen||g_toolsOpen||g_chatDockRail||!g_window){if(window)ShowWindow(window,SW_HIDE);return;}
+    // #72: before any connector and conversation, the dock shows the connector choice instead.
+    if(!g_assistantDockOpen||g_toolsOpen||g_chatDockRail||!g_window||connectorOnboardingVisible()){if(window)ShowWindow(window,SW_HIDE);return;}
     if(g_headless&&!testing)return;
     create();if(!window)return;
     // Observe the old page before resizing it, or Restore/Expand can wrongly

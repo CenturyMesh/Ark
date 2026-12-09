@@ -57,16 +57,18 @@ static const char* chatDockModeName(){return g_chatDockRail?"rail":g_chatExpande
 // Drag handle on the dock's left edge sets the normal width from the pointer.
 static void resizeChatDock(int pointerX){const int width=std::clamp(winW-pointerX,chatDockMinWidth(),chatDockMaxWidth());g_chatDockUserWidth=width*96./chatDockDpi();setChatDockMode(1);}
 static int assistantImageComposerHeight();
+static int chatReferenceRowsHeight(); // #72 object chips above the message label
 struct ChatDockGeometry {
     bool open=false,rail=false;int x=0,y=0,w=0,h=0,pad=12,inner=1;
-    int rowA=0,rowB=0,chatTop=0,chatBottom=0,imageTop=0,imageH=0,labelY=0,inputY=0,inputH=62,actionsY=0,footerY=0;
+    int rowA=0,rowB=0,chatTop=0,chatBottom=0,imageTop=0,imageH=0,refsTop=0,refsH=0,labelY=0,inputY=0,inputH=62,actionsY=0,footerY=0;
 };
 // Single source for the GL dock, native conversation, composer EDIT and tests.
 static ChatDockGeometry chatDockGeometry(){
     ChatDockGeometry g;g.open=g_assistantDockOpen;g.rail=g_chatDockRail;g.w=assistantDockWidth();g.x=winW-g.w;g.y=viewY;g.h=std::max(1,winH-32-viewY);g.inner=std::max(1,g.w-2*g.pad);
     const int bottom=g.y+g.h;g.rowA=g.y+10;g.rowB=g.rowA+38;g.chatTop=g.rowB+28;
     g.actionsY=bottom-42;g.inputY=g.actionsY-8-g.inputH;g.labelY=g.inputY-26;g.footerY=g.labelY;
-    g.imageH=assistantImageComposerHeight()>40?104:0;g.imageTop=g.labelY-(g.imageH?g.imageH+8:0);g.chatBottom=std::max(g.chatTop+1,g.imageTop-8);
+    g.refsH=chatReferenceRowsHeight();g.refsTop=g.labelY-g.refsH;
+    g.imageH=assistantImageComposerHeight()>40?104:0;g.imageTop=g.refsTop-(g.imageH?g.imageH+8:0);g.chatBottom=std::max(g.chatTop+1,g.imageTop-8);
     return g;
 }
 static bool chatDockHandleAt(POINT p){if(!g_assistantDockOpen||g_chatDockRail)return false;const int x=winW-assistantDockWidth();return p.x>=x-3&&p.x<x+5&&p.y>=viewY&&p.y<winH-32;}

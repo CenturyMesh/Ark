@@ -18,7 +18,11 @@ class AssistantAcpChannel;
 // 083D: epoch and task-ledger state of ONE conversation, carried across runs by
 // the host that owns that conversation (see AssistantConfig::projectionState).
 struct AssistantProjectionState;
-enum class AssistantImageMode { InspireDesign, ImageToCAD };
+// Discuss (#72): images pasted or dropped into the chat as conversation
+// context. Their pixels are bounded like viewport snapshots (the latest two
+// image items keep pixels at a context boundary); the authoring intents keep
+// theirs. Every user image is a reference, never geometry authority.
+enum class AssistantImageMode { InspireDesign, ImageToCAD, Discuss };
 enum class AssistantImageDecoder { Platform, Portable };
 const char* assistantImageModeName(AssistantImageMode mode) noexcept;
 // User-owned bytes only: no path or remotely fetched image enters provider history.
@@ -34,12 +38,29 @@ AssistantImageAttachment assistantImageAttachment(const std::vector<unsigned cha
     AssistantImageDecoder decoder=AssistantImageDecoder::Platform);
 AssistantImageAttachment loadAssistantImageAttachment(const std::string& path);
 inline constexpr std::size_t assistantReferenceLimit=32;
+// #72: an image pasted from the clipboard is scaled to this long side and
+// re-encoded within this many bytes before it becomes an attachment; the image
+// payload of one message stays within assistantMessageImageBytes (base64).
+inline constexpr unsigned assistantPastedImageSide=1568;
+inline constexpr std::size_t assistantPastedImageBytes=1024*1024,assistantMessageImageBytes=6*1024*1024;
 arkjson::Value assistantUserMessageWithImages(const std::string& text,std::span<const AssistantImageAttachment> images,
     AssistantImageMode mode=AssistantImageMode::InspireDesign,const AssistantImageDimensions& dimensions={});
 arkjson::Value assistantUserMessage(const std::string& text,
     const std::optional<AssistantImageAttachment>& image={},AssistantImageMode mode=AssistantImageMode::InspireDesign,
     const AssistantImageDimensions& dimensions={});
 void validateAssistantUserMessage(const arkjson::Value& message);
+// #72: objects the user added to the chat (bodies, occurrences, faces, edges,
+// curves, mesh patches), sent with the message as structured references the
+// agent reads with its own tools. Identity only: no geometry is copied here.
+struct AssistantChatReference {
+    std::string kind,name,owner,label,topology;
+    std::uint64_t feature=0,node=0,revision=0;int copy=0;
+    std::vector<std::uint32_t> meshTriangles,meshVertices;
+};
+inline constexpr std::size_t assistantChatReferenceLimit=24;
+// The text appended to the user's message: a short instruction and one JSON
+// object (schema ark.chat-references.v1). Throws when empty or over the limit.
+std::string assistantChatReferencesBlock(std::span<const AssistantChatReference> references,std::uint64_t currentRevision);
 // Configuration contains an environment-variable NAME, never an API key.
 struct AssistantConfig {
     AssistantAuthMode authMode=AssistantAuthMode::ApiKey;

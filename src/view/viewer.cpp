@@ -28,6 +28,8 @@
 #include <objbase.h>
 #include <oleacc.h>
 #include <wincodec.h>
+#include <mmsystem.h> // #72 voice prompt: microphone capture (waveIn)
+#include <sapi.h>     // #72 voice prompt: local Windows dictation
 #include <process.h>
 
 // ---- MinGW gl.h is GL 1.1: declare what we need ourselves ------------------
@@ -121,6 +123,8 @@ typedef ptrdiff_t GLsizeiptr;
 #include "ark/iteration_history.hpp"
 #include "ark/assistant.hpp"
 #include "ark/assistant_claude_auth_071d.hpp"
+#include "ark/assistant_claude_code.hpp"
+#include "ark/assistant_voice.hpp"
 #include "ark/resource_library.hpp"
 #include "ark/assistant_connectors.hpp"
 #include "ark/assistant_credentials.hpp"
@@ -2675,10 +2679,22 @@ static void readConnectorSettings(const arkjson::Value& v,AssistantConfig& confi
     // 047D: the Claude Code route sends images; settings saved before stored the then-forced false.
     if(config.protocol==AssistantProtocol::ClaudeCode)config.imageInputSupported=true;}
 static arkjson::Value g_settingsBase; // Settings as this window last loaded or wrote them.
+// #72 voice prompt preference (voice_prompt.inl). consent_host is the one host
+// the user allowed to receive recordings; no engine is chosen until the user does.
+struct VoicePromptSettings {std::string engine,model="gpt-4o-mini-transcribe",language,consentHost;};
+static VoicePromptSettings g_voiceSettings;
+static arkjson::Value voiceSettingsJson(){using V=arkjson::Value;V v=V::makeObj();v.set("engine",V::makeStr(g_voiceSettings.engine));v.set("model",V::makeStr(g_voiceSettings.model));v.set("language",V::makeStr(g_voiceSettings.language));v.set("consent_host",V::makeStr(g_voiceSettings.consentHost));return v;}
+static void readVoiceSettings(const arkjson::Value& v){
+    // A preference: an unknown engine or malformed value keeps the safe default (no engine).
+    VoicePromptSettings read;auto text=[&](const char* key,std::string& out){if(const auto* p=v.find(key);p&&p->t==arkjson::Value::Str&&p->str.size()<=256)out=p->str;};
+    text("engine",read.engine);text("model",read.model);text("language",read.language);text("consent_host",read.consentHost);
+    if(read.engine!="local"&&read.engine!="connector")read.engine.clear();if(read.model.empty())read.model="gpt-4o-mini-transcribe";
+    g_voiceSettings=std::move(read);
+}
 static arkjson::Value uiSettingsJson(){
     using V=arkjson::Value;V j=V::makeObj();j.set("endpoint",V::makeStr(g_assistantConfig.endpoint));j.set("model",V::makeStr(g_assistantConfig.model));j.set("reasoning_effort",V::makeStr(g_assistantConfig.reasoningEffort));j.set("api_key_env",V::makeStr(g_assistantConfig.apiKeyEnv));j.set("assistant_auth_mode",V::makeStr(connectorAuthName(g_assistantConfig.authMode)));j.set("grid",V::makeBool(g_grid));j.set("wireframe",V::makeBool(wireframe));j.set("light_background",V::makeBool(g_lightBackground));j.set("satin",V::makeBool(g_satin));j.set("show_datum_planes",V::makeBool(g_showDatumPlanes));j.set("occlusion_mode",V::makeNum(g_occlusionMode));j.set("occlusion_strength",V::makeNum(g_occlusionStrength));j.set("occlusion_radius",V::makeNum(g_occlusionRadius));j.set("antialiasing",V::makeNum(g_antialiasing));j.set("contact_shadow_strength",V::makeNum(g_contactShadowStrength));j.set("path_tracing",V::makeBool(g_pathTracing));j.set("show_edges",V::makeBool(g_showEdges));j.set("orthographic",V::makeBool(g_cameraOrtho));
     V team=V::makeArr();for(size_t i=0;i<teamCapacity;++i){V role=V::makeObj();role.set("model",V::makeStr(g_teamModels[i]));role.set("reasoning_effort",V::makeStr(g_teamEfforts[i]));team.arr.push_back(std::move(role));}j.set("team_roles",std::move(team));j.set("team_role_count",V::makeNum(g_teamRoleCount));j.set("team_parametric_designer",V::makeBool(g_teamParametricRole));j.set("team_focused_workflow",V::makeBool(g_teamFocusedWorkflow));j.set("team_mode",V::makeBool(g_teamMode));j.set("library_root",V::makeStr(g_libraryRoot));j.set("library_search",V::makeStr(g_libraryText));
-    j.set("agent_presence",arkjson::Value::makeBool(g_showAgentPresence));j.set("assistant_dock_open",V::makeBool(g_assistantDockOpen));j.set("assistant_dock_mode",V::makeStr(chatDockModeName()));j.set("assistant_dock_width",V::makeNum(g_chatDockUserWidth));j.set("display_units",g_displayUnits.json());j.set("connector",connectorSettings(g_assistantConfig));V connectors=V::makeArr();for(size_t i=0;i<teamCapacity;++i)connectors.arr.push_back(g_teamConnectors[i]?connectorSettings(*g_teamConnectors[i]):V{});j.set("team_connectors",connectors);
+    j.set("agent_presence",arkjson::Value::makeBool(g_showAgentPresence));j.set("voice_input",voiceSettingsJson());j.set("assistant_dock_open",V::makeBool(g_assistantDockOpen));j.set("assistant_dock_mode",V::makeStr(chatDockModeName()));j.set("assistant_dock_width",V::makeNum(g_chatDockUserWidth));j.set("display_units",g_displayUnits.json());j.set("connector",connectorSettings(g_assistantConfig));V connectors=V::makeArr();for(size_t i=0;i<teamCapacity;++i)connectors.arr.push_back(g_teamConnectors[i]?connectorSettings(*g_teamConnectors[i]):V{});j.set("team_connectors",connectors);
     return j;
 }
 // Several Studio windows (and builds) share studio.json. Write only the keys
@@ -2704,6 +2720,7 @@ static void loadUiSettingsFile(){
         if(auto* connectors=j.find("team_connectors");connectors&&connectors->t==arkjson::Value::Arr)for(size_t i=0;i<teamCapacity&&i<connectors->arr.size();++i)if(connectors->arr[i].t==arkjson::Value::Obj){AssistantConfig config;config.authMode=AssistantAuthMode::ApiKey;readConnectorSettings(connectors->arr[i],config);g_teamConnectors[i]=config;}
         if(auto* v=j.find("team_mode");v&&v->t==arkjson::Value::Bool)g_teamMode=v->b;
         if(auto* v=j.find("assistant_dock_open")){if(v->t!=arkjson::Value::Bool)throw std::runtime_error("Invalid saved chat visibility");g_assistantDockOpen=v->b;}
+        if(auto* v=j.find("voice_input");v&&v->t==arkjson::Value::Obj)readVoiceSettings(*v);
         // Dock layout is a preference: unknown values keep the defaults instead of failing the load.
         if(auto* v=j.find("assistant_dock_mode");v&&v->t==arkjson::Value::Str)setChatDockMode(v->str=="rail"?0:v->str=="expanded"?2:1);
         if(auto* v=j.find("assistant_dock_width");v&&v->t==arkjson::Value::Num&&std::isfinite(v->num))g_chatDockUserWidth=v->num>=100&&v->num<=4096?v->num:0;
@@ -3093,11 +3110,12 @@ static void imageGenerationSettingsDialog(){
     g_status=assistantApiKeyStored(imageConfig)?"Image API key saved / the provider validates model access on generation":"Image generation uses OPENAI_API_KEY when set; local composition remains available";
 }
 #include "claude_reconnect_071d.inl"
+static bool voicePromptActive(); // #72, voice_prompt.inl
 static std::string assistantAccountLabel071(){
     if(g_assistantConfig.authMode==AssistantAuthMode::CliAccount)return g_assistantConfig.provider=="claude-code"?claudeReconnect071::label():"Grok Build";
     if(g_assistantConfig.provider=="ollama")return "Local models";
     if(g_assistantConfig.authMode==AssistantAuthMode::ChatGptPlan)return g_authBusy?"Connecting...":g_authStatus.connected?"ChatGPT account":"Connect ChatGPT";
-    return "Models / API";
+    return g_assistantConfig.model.empty()?"Connect an AI":"Models / API"; // #72: say what is missing
 }
 static void showAssistantAccountMenu(){
     HMENU menu=CreatePopupMenu();if(!menu)return;
@@ -3123,6 +3141,7 @@ static void showAssistantAccountMenu(){
     AppendMenuA(menu,MF_STRING,368,"Local models / Ollama...");
     AppendMenuA(menu,MF_STRING,357,"Connectors / OpenAI, Claude, Grok, Ollama...");
     AppendMenuA(menu,MF_STRING,44080,"Image generation / OpenAI API key...");
+    AppendMenuA(menu,MF_STRING|(voicePromptActive()?MF_GRAYED:0),44452,"Voice input / local or connector...");
     if(g_assistantConfig.authMode==AssistantAuthMode::ChatGptPlan)AppendMenuA(menu,MF_STRING,358,"Switch to API key mode");
     decorateMenu(menu);
     POINT cursor;GetCursorPos(&cursor);int action=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,cursor.x,cursor.y,0,g_window,nullptr);
@@ -3353,6 +3372,10 @@ static void askAgentAboutBody(int body){
     g_error=false;g_status="Object attached. Enter a question, then Send or Queue to ask the agent.";
 }
 #include "image_attachment.inl"
+#include "chat_composer_input.inl"  // #72 paste and drops for discussion
+#include "chat_context_refs.inl"    // #72 several objects for the agent
+#include "voice_prompt.inl"         // #72 microphone into the composer
+#include "connector_onboarding.inl" // #72 first-run connector choice
 #include "steer_024b.inl"
 #include "studio_feedback_fixture.inl"
 // Agent request options, read when a run starts (see AssistantConfig). 083D
@@ -3388,7 +3411,8 @@ static void sendTeam(const std::string& explicitPrompt={},const std::array<Assis
     if(claudeReconnect071::busy()){g_status="Finish or cancel the Claude Code account operation before starting or resuming a task.";return;}
     if(g_busy&&!g_teamStarted){g_status="Wait for the current document operation before starting a new team.";return;}
     if(g_chatBusy){g_status="Wait for the single Assistant turn to finish.";return;}std::string prompt=assistantPrompt(explicitPrompt);if(prompt.find_first_not_of(" \r\n\t")==std::string::npos&&(!explicitPrompt.empty()||g_pendingAssistantImages.empty()))return;
-    const std::string visiblePrompt=explicitPrompt.empty()?assistantImageVisiblePrompt(prompt):prompt;if(!attachPendingObjectContext(prompt))return;auto userMessage=explicitPrompt.empty()?pendingAssistantImageMessage(prompt):assistantUserMessage(prompt);
+    if(explicitPrompt.empty())requireAssistantImageRoute();
+    const std::string visiblePrompt=explicitPrompt.empty()?chatReferencesVisiblePrompt(assistantImageVisiblePrompt(prompt)):prompt;if(!attachPendingObjectContext(prompt)||!attachChatContextReferences(prompt))return;auto userMessage=explicitPrompt.empty()?pendingAssistantImageMessage(prompt):assistantUserMessage(prompt);
     pollTeam(true);if(g_teamStarted&&!g_teamSnapshot.cancelled){if(!g_agentTeam.steer(userMessage,g_teamTarget)){g_status="Decision could not be queued; check team state and turn limits.";return;}g_chatLog.push_back({"You -> "+(g_teamTarget.empty()?std::string("team"):g_teamTarget),visiblePrompt});g_status="Decision queued for the next provider request.";}
     else{
         if(g_teamStarted&&g_teamSnapshot.running){g_status="Team is still stopping.";return;}
@@ -3416,7 +3440,7 @@ static void sendTeam(const std::string& explicitPrompt={},const std::array<Assis
         team.recordAction=[teamExecutor](const std::string&,const std::string& name,const arkjson::Value& args,const arkjson::Value& result,double elapsed){using V=arkjson::Value;V record=V::makeObj(),summary=V::makeObj(),answer=V::makeObj();record.set("tool",V::makeStr(name));record.set("elapsed_ms",V::makeNum(elapsed));if(const auto* commands=args.find("commands")){V rows=V::makeArr();for(const auto& command:commands->arr){V row=V::makeObj();if(const auto* op=command.find("op"))row.set("op",*op);rows.arr.push_back(row);}summary.set("commands",rows);}record.set("arguments",summary);if(const auto* error=result.find("isError"))answer.set("isError",*error);const auto* payload=result.find("structuredContent");if(!payload)payload=&result;for(const auto* key:{"isError","error","error_code"})if(const auto* value=payload->find(key))answer.set(key,*value);record.set("result",answer);auto receipt=teamExecutor("__ark_activity",record);V returned=result;const auto* data=receipt.find("structuredContent");if(!data)data=&receipt;for(const auto* key:{"activity_id","activity_project_id","activity_boundary","pending_feedback_ids","pending_feedback_count","feedback_required","activity_capture_error"})if(const auto* value=data->find(key))returned.set(key,*value);return returned;};
         claudeReconnect071::rememberTeam(team);g_agentTeam.start(team,userMessage,AgentSession::tools(),teamExecutor,[epoch,runSerial](const AgentTeamEvent& event){auto* value=new UiTeamEvent{event,epoch,runSerial};if(g_closing||!PostMessage(g_window,WM_ARK_TEAM,0,(LPARAM)value))delete value;});g_teamStarted=true;g_chatLog.push_back({"You -> team",visiblePrompt});g_status="Team started; "+std::to_string(teamActiveRoleCount())+" agents, assigned parts and coordinated assembly.";
     }
-    if(explicitPrompt.empty())clearPendingAssistantImage();g_pendingObjectTarget.reset();g_chatScroll=0;if(g_chatInput)SetWindowTextW(g_chatInput,L"");pollTeam(true);
+    if(explicitPrompt.empty())clearPendingAssistantImage();g_pendingObjectTarget.reset();g_chatContextRefs.clear();g_chatScroll=0;if(g_chatInput)SetWindowTextW(g_chatInput,L"");pollTeam(true);
 }
 static std::string assistantToolOutcome(const std::string& name,const arkjson::Value& receipt){
     using V=arkjson::Value;
@@ -3470,7 +3494,7 @@ static void sendAssistant(const std::string& explicitPrompt="",const AssistantTr
     if(g_teamStarted&&g_agentTeam.snapshot().running){g_status="Wait for the team to finish or cancel it before starting Assistant.";return;}
     std::string prompt=explicitPrompt;
     if(prompt.empty()&&g_chatInput){int n=GetWindowTextLengthW(g_chatInput);std::vector<wchar_t> buffer(n+1);GetWindowTextW(g_chatInput,buffer.data(),n+1);int size=WideCharToMultiByte(CP_UTF8,0,buffer.data(),n,nullptr,0,nullptr,nullptr);prompt.resize(size);WideCharToMultiByte(CP_UTF8,0,buffer.data(),n,prompt.data(),size,nullptr,nullptr);}
-    if(!queuedMessage&&prompt.find_first_not_of(" \r\n\t")==std::string::npos&&(!explicitPrompt.empty()||g_pendingAssistantImages.empty()))return;const std::string visiblePrompt=queuedMessage?queuedVisible:explicitPrompt.empty()?assistantImageVisiblePrompt(prompt):prompt;if(!queuedMessage&&!attachPendingObjectContext(prompt))return;using V=arkjson::Value;V user=queuedMessage?*queuedMessage:explicitPrompt.empty()?pendingAssistantImageMessage(prompt):assistantUserMessage(prompt);
+    if(!queuedMessage&&prompt.find_first_not_of(" \r\n\t")==std::string::npos&&(!explicitPrompt.empty()||g_pendingAssistantImages.empty()))return;if(!queuedMessage&&explicitPrompt.empty())requireAssistantImageRoute();const std::string visiblePrompt=queuedMessage?queuedVisible:explicitPrompt.empty()?chatReferencesVisiblePrompt(assistantImageVisiblePrompt(prompt)):prompt;if(!queuedMessage&&(!attachPendingObjectContext(prompt)||!attachChatContextReferences(prompt)))return;using V=arkjson::Value;V user=queuedMessage?*queuedMessage:explicitPrompt.empty()?pendingAssistantImageMessage(prompt):assistantUserMessage(prompt);
     // 090B: steering counts as a user prompt when the running run's inbox accepts
     // it (noted first, so the worker cannot see it uncounted); deferred steering
     // counts when its own run starts below, rejected steering not at all.
@@ -3485,7 +3509,7 @@ static void sendAssistant(const std::string& explicitPrompt="",const AssistantTr
     V input=g_conversation;if(input.t!=V::Arr)input=V::makeArr();input.arr.push_back(user);
     if(continuing){V context=V::makeObj();context.set("role",V::makeStr("developer"));context.set("content",V::makeStr("Continue the retained unfinished task at the current revision. The goal remains: "+g_singleGoal+". Resume means continue work, not summarize it. Preserve unfinished requirements and the current BOM task boundary; inspect current evidence before writing."));input.arr.push_back(context);}
     if(queuedMessage||(explicitPrompt.empty()&&!g_pendingAssistantImages.empty())){auto preflight=g_assistantConfig;if(!transport)preflight.onboardingPack=agentAuthoringOnboardingPack();assistantRequest(preflight,input,AgentSession::tools());}
-    if(!queuedMessage){if(!continuing)g_singleGoal=visiblePrompt;g_pendingObjectTarget.reset();}if(!queuedMessage)g_chatLog.push_back({"You",visiblePrompt});g_chatScroll=0;g_assistantReasoningRun.clear();g_assistantRunStarted=true;++g_chatReasoningSerial;g_chatBusy=true;g_assistantResponseFinished=g_assistantResponseError=false;g_assistantFeedbackPending=0;g_assistantStatus="Working...";g_assistantUsageRun={};g_assistantPerformanceRun={};g_assistantUsageRunCounted=false;g_assistantReceiptId=newUsageReceiptId();g_assistantReceiptModel=g_assistantConfig.model;g_currentUsageReceipt.reset();g_pendingUsageReceipt.reset();g_assistantCancel=std::make_shared<std::atomic_bool>(false);auto cancel=g_assistantCancel;auto config=g_assistantConfig;if(!transport)config.onboardingPack=agentInteractiveOnboardingPack();config.memoryPrefetch=!transport;config.deferSpecialistTools=!transport;applyAgentRequestOptions(config);config.projectionState=g_assistantProjectionState;auto schema=compactAuthoringPreviewTools(AgentSession::tools());if(g_chatInput&&!queuedMessage)SetWindowTextW(g_chatInput,L"");
+    if(!queuedMessage){if(!continuing)g_singleGoal=visiblePrompt;g_pendingObjectTarget.reset();g_chatContextRefs.clear();}if(!queuedMessage)g_chatLog.push_back({"You",visiblePrompt});g_chatScroll=0;g_assistantReasoningRun.clear();g_assistantRunStarted=true;++g_chatReasoningSerial;g_chatBusy=true;g_assistantResponseFinished=g_assistantResponseError=false;g_assistantFeedbackPending=0;g_assistantStatus="Working...";g_assistantUsageRun={};g_assistantPerformanceRun={};g_assistantUsageRunCounted=false;g_assistantReceiptId=newUsageReceiptId();g_assistantReceiptModel=g_assistantConfig.model;g_currentUsageReceipt.reset();g_pendingUsageReceipt.reset();g_assistantCancel=std::make_shared<std::atomic_bool>(false);auto cancel=g_assistantCancel;auto config=g_assistantConfig;if(!transport)config.onboardingPack=agentInteractiveOnboardingPack();config.memoryPrefetch=!transport;config.deferSpecialistTools=!transport;applyAgentRequestOptions(config);config.projectionState=g_assistantProjectionState;auto schema=compactAuthoringPreviewTools(AgentSession::tools());if(g_chatInput&&!queuedMessage)SetWindowTextW(g_chatInput,L"");
     auto epoch=g_documentEpoch;auto revision=std::make_shared<std::atomic<u64>>(g_session.revision);
     auto steering=std::make_shared<AssistantSteering>(config,schema,input);g_assistantSteering=steering;g_assistantSteeringEpoch=epoch;g_assistantSteeringTransport=transport;
     // 090B: the run's user prompt (new, resumed or deferred steering) counts once for the context cycle.
@@ -3518,6 +3542,7 @@ static void startLiveBridge(){
 static void shutdownSurfaceEdit059();static void beginSurfaceEdit059();
 static void stopIntegrations(){
     claudeReconnect071::shutdown();
+    voice_prompt::shutdown();
     shutdownSurfaceEdit059();
     g_closing=true;shutdownJointWork088();stopTransmission061();shutdownManufacturing060();shutdownMotionCables054B();if(g_authoringWorker)g_authoringWorker->shutdown();*g_pricingCancel=true;*g_teamCancel=true;g_agentTeam.cancel();*g_assistantCancel=true;*g_authCancel=true;g_liveBridge.stop();shutdownExactJobs046();
     MSG msg{};while(PeekMessage(&msg,g_window,WM_ARK_TOOL,WM_ARK_AUTH,PM_REMOVE)){if(msg.message==WM_ARK_TOOL){std::unique_ptr<UiToolRequest> request((UiToolRequest*)msg.lParam);request->complete(cancelledTool());}else if(msg.message==WM_ARK_CHAT)delete (UiChatEvent*)msg.lParam;else if(msg.message==WM_ARK_AUTH)delete (UiAuthEvent*)msg.lParam;}
@@ -4209,6 +4234,9 @@ static void uiAction(int id){
     if(bodyAuthoringAction074B(id))return;
     if(id==472&&claudeReconnect071::busy()){g_status="Finish or cancel the Claude account operation before resuming the team.";return;}
     if(id==50100){claudeReconnect071::start(true);return;}if(id==50101){claudeReconnect071::start(false);return;}if(id==50102){claudeReconnect071::cancel();return;}
+    // #72 chat input: objects for the agent, voice, discussion intent and first-run connectors.
+    if(handleChatReferenceAction(id)||voice_prompt::action(id)||connectorOnboardingAction(id))return;
+    if(id==44460){syncAssistantImageDimensions();g_assistantImageMode=AssistantImageMode::Discuss;g_error=false;g_status="Discuss: the images are context for the conversation, never geometry input.";return;}
     if(surfaceNetworkAction068B(id)||surfaceOperationsAction068B(id)||surfaceQualityAction068B(id)||surfaceOffsetAction068B(id))return;
     if(id==49920||id==49921||id==49922){openDesignVariantsWindow();return;}
     if(designReviewAction067(id)||componentLibraryAction067G(id))return;
@@ -6417,7 +6445,7 @@ static void drawFrame(HDC hdc){
         g_assistantConfig.provider=="ollama"&&!g_assistantConfig.model.empty()?"Local Ollama / "+g_assistantConfig.model:
         g_assistantConfig.authMode==AssistantAuthMode::CliAccount?(g_assistantConfig.provider=="claude-code"?"Claude Code / ":"Grok Build / ")+(g_assistantConfig.model.empty()?std::string("CLI selected model"):g_assistantConfig.model):
         g_authStatus.connected?(g_authStatus.planAuthorized?"ChatGPT signed in / choose model":"ChatGPT identity connected / plan disabled"):
-        g_assistantConfig.model.empty()?"Continue with ChatGPT or Advanced API key":"API key / "+g_assistantConfig.model;
+        g_assistantConfig.model.empty()?(connectorOnboardingVisible()?"No AI connected yet / choose one below":"No AI connected yet / choose one in Connect an AI"):"API key / "+g_assistantConfig.model;
     {float chipsRight=dx+dw-chatDock.pad;
      if(g_assistantConfig.authMode==AssistantAuthMode::ChatGptPlan){const float w=std::min(textWidth("Manage usage",.60f)+22,inner*.32f);chip("Manage usage",chipsRight-w,rowB,w,24,44013);chipsRight-=w+6;}
      const std::string effort=g_teamMode?std::string(g_teamSnapshot.paused?"Resume":"Pause"):"Effort "+(g_assistantConfig.reasoningEffort.empty()?std::string("Auto"):g_assistantConfig.reasoningEffort);
@@ -6462,21 +6490,33 @@ static void drawFrame(HDC hdc){
     }
     // Composer: optional pending image, message field, actions and receipts.
     drawAssistantImageAttachmentUI(rect,button,glyph);
+    drawChatReferenceChips(tone,ink,hovered,ribbonHint); // #72 objects for the next message
+    if(connectorOnboardingVisible())drawConnectorOnboarding(tone,ink,button,chip,hovered,ribbonHint); // #72 first run
     const float inputY=(float)chatDock.inputY,labelY=(float)chatDock.labelY,actionsY=(float)chatDock.actionsY;
     tone(px,inputY,inner,(float)chatDock.inputH,th::controlRadius,th::field,1,th::border);
-    if(g_pendingObjectTarget){
+    if(voice_prompt::drawStatus(tone,ink,chip,px,labelY,inner)){} // #72 recording / transcribing
+    else if(g_pendingObjectTarget){
         std::string target="Object: "+g_pendingObjectTarget->label;
         if(!g_pendingObjectTarget->invalidated.empty())target="Object removed or replaced / select again";
         else if(g_pendingObjectTarget->epoch!=g_objectDocumentEpoch)target="Object from previous drawing / select again";
         ink(fitText(target,.60f,inner-76),px+2,labelY+(22-fa.lineH*.60f)*.5f,.60f,th::accent);chip("Clear",px+inner-64,labelY,64,22,566);
     }else{
         // Prompt hint left; provider-reported document tokens right (run usage is in Run info / cards).
-        const auto tokens=fitText("Document: "+assistantUsageLabel(g_assistantUsageDocument),.51f,inner*.48f);const float tokensW=textWidth(tokens,.51f);
-        ink(fitText(g_teamMode?"GOAL / DECISION  /  Ctrl+Enter to queue":"MESSAGE  /  Ctrl+Enter to send",.55f,std::max(1.f,inner-tokensW-14)),px+2,labelY+(22-fa.lineH*.55f)*.5f,.55f,th::muted);
-        ink(tokens,px+inner-tokensW,labelY+(22-fa.lineH*.51f)*.5f,.51f,th::faint);}
-    tone(px,actionsY,32,32,th::controlRadius,th::raised,1,th::border);icon(730,"Attach reference images to the next message",px+1,actionsY+1,30);
-    button("Snapshot",px+36,actionsY,76,734);
-    {const float cancelW=inner<350?60.f:76.f,sendW=inner<350?58.f:72.f,cancelX=px+inner-cancelW,sendX=cancelX-6-sendW,targetX=px+118,targetW=std::min(184.f,sendX-6-targetX);
+        // #72: with a viewport selection, "+ Selection" adds it to the next message.
+        float right=px+inner;
+        if(chatSelectionAvailable()){const std::string add="+ Selection";const float w=textWidth(add,.60f)+22;chip(add,right-w,labelY,w,22,kChatRefAddSelection);if(hovered(right-w,labelY,w,22))ribbonHint="Add the selected objects to the next message / Ctrl-click selects several";right-=w+8;}
+        const std::string message=g_chatContextRefs.empty()?std::string(g_teamMode?"GOAL / DECISION  /  Ctrl+Enter to queue":"MESSAGE  /  Ctrl+Enter to send"):std::to_string(g_chatContextRefs.size())+(g_chatContextRefs.size()==1?" OBJECT":" OBJECTS")+"  /  Ctrl+Enter to send";
+        // The message hint keeps its room; the document tokens take what is left.
+        const float tokenRoom=std::min(inner*.48f,right-px-textWidth(message,.55f)-18);
+        const auto tokens=tokenRoom>40?fitText("Document: "+assistantUsageLabel(g_assistantUsageDocument),.51f,tokenRoom):std::string();const float tokensW=tokens.empty()?0.f:textWidth(tokens,.51f);
+        ink(fitText(message,.55f,std::max(1.f,right-px-tokensW-14)),px+2,labelY+(22-fa.lineH*.55f)*.5f,.55f,g_chatContextRefs.empty()?th::muted:th::accent);
+        ink(tokens,right-tokensW,labelY+(22-fa.lineH*.51f)*.5f,.51f,th::faint);}
+    tone(px,actionsY,32,32,th::controlRadius,th::raised,1,th::border);icon(730,"Attach reference images to the next message (or paste / drop them)",px+1,actionsY+1,30);
+    // #72 voice prompt: the text lands in the message box for review.
+    {const bool live=voicePromptActive();tone(px+36,actionsY,32,32,th::controlRadius,live?th::mix(th::raised,th::danger,.55f):th::raised,1,live?.9f:th::border,live?th::danger:white);
+     icon(voice_prompt::kMic,live?"Stop and put the text in the message box":"Dictate into the message box; you review before sending / Account > Voice input",px+37,actionsY+1,30);}
+    button("Snapshot",px+72,actionsY,76,734);
+    {const float cancelW=inner<350?60.f:76.f,sendW=inner<350?58.f:72.f,cancelX=px+inner-cancelW,sendX=cancelX-6-sendW,targetX=px+154,targetW=std::min(184.f,sendX-6-targetX);
      button(g_teamMode?(g_teamStarted&&!g_teamSnapshot.cancelled?"Queue":"Start"):(g_chatBusy?"Queue":"Send"),sendX,actionsY,sendW,74,true);button("Cancel",cancelX,actionsY,cancelW,75);
      if(targetW>=48){if(g_teamMode){std::string target="To: "+(g_teamTarget.empty()?std::string(g_teamFocusedWorkflow?"Engineer":"entire team"):g_teamTarget=="all"?std::string("entire team"):g_teamTarget);button(fitText(target,.76f,targetW-12).c_str(),targetX,actionsY,targetW,473);}
          else button("Live MCP",targetX,actionsY,targetW,58);}}
@@ -6883,6 +6923,7 @@ static std::vector<ContextEntry> contextEntries(ContextTarget target,int body=-1
         if(feature&&featureManufacturingLineage(g_doc,*feature).editableSheet){menu.push_back({394,"Add return hem",true,"Open round 180 degree edge return"});menu.push_back({397,"Add circular emboss",true,"Exact constant-thickness form"});}
         if(feature&&feature->type==FeatureType::Suspension)menu.push_back({384,"Spring unit controls",true,"Suspension travel, steering and wheel spin"});
         menu.push_back({0,"Agent"});menu.push_back({565,"Ask Agent about this object",feature!=nullptr,"Attach this occurrence to your next explicit message"});
+        menu.push_back({44401,"Add selection to chat",feature!=nullptr,"Ctrl-click adds parts; all selected objects join the next message"});
         menu.push_back(snapshot);
         menu.push_back({0,"Inspect"});menu.push_back({401,"Properties"});menu.push_back({188,"Mass / center of gravity"});menu.push_back({171,"Select named faces",true,"Persistent native surface names"});menu.push_back({172,"Select named edges",true,"Persistent native edge names"});
         menu.push_back({0,"View"});menu.push_back({hidden?341:340,hidden?"Show":"Hide",true,"Display only"});
@@ -7005,6 +7046,10 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
             return 0;}
         case WM_COMMAND:if(LOWORD(wp)==500){interactiveAction(74);return 0;}if(LOWORD(wp)==497&&HIWORD(wp)==EN_CHANGE){int length=GetWindowTextLengthA(g_toolSearch);std::string filter((size_t)length+1,' ');GetWindowTextA(g_toolSearch,filter.data(),length+1);filter.resize((size_t)length);g_toolFilter=std::move(filter);g_toolScroll=0;return 0;}break;
         case WM_DROPFILES:try{droppedStudioFiles((HDROP)wp);}catch(const std::exception& error){g_error=true;g_status=error.what();}return 0;
+        // #72 voice prompt: SAPI notifications, transcripts and microphone buffers.
+        case voice_prompt::WM_ARK_VOICE_SAPI:voice_prompt::sapiEvents();return 0;
+        case voice_prompt::WM_ARK_VOICE_TEXT:voice_prompt::received((voice_prompt::Result*)lp);g_studioFrameRequested=true;return 0;
+        case MM_WIM_DATA:voice_prompt::waveData((HWAVEIN)wp,(WAVEHDR*)lp);return 0;
         case WM_CTLCOLOREDIT:if((HWND)lp==g_chatInput||isAssistantImageDimensionEdit((HWND)lp)){static HBRUSH composer=CreateSolidBrush(ui_theme::rgb(ui_theme::field));SetTextColor((HDC)wp,ui_theme::rgb(ui_theme::text));SetBkColor((HDC)wp,ui_theme::rgb(ui_theme::field));return (LRESULT)composer;}
             if((HWND)lp==g_commandSearch||(HWND)lp==g_toolSearch){SetTextColor((HDC)wp,RGB(219,226,238));SetBkColor((HDC)wp,RGB(14,17,20));return (LRESULT)chatBrush;}break;
         case WM_ERASEBKGND:return 1; // OpenGL owns the parent surface; erase only the native EDIT child.
@@ -7227,7 +7272,9 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     int requestedPathSamples=1;bool studioRenderTest=false,requestedPathTracing=false,viewportQualityTest=false,viewportCaptureTest=false,inertialUiTest=false,inertialEngineUiTest=false,rubberUiTest=false,rubberEngineUiTest=false,surfaceEditUiTest=false,surfaceWorkflowUiTest=false;
     int sw=1600,sh=1000,argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
     auto utf8=[](const wchar_t* w){int n=WideCharToMultiByte(CP_UTF8,0,w,-1,nullptr,0,nullptr,nullptr);std::string s(n,'\0');WideCharToMultiByte(CP_UTF8,0,w,-1,s.data(),n,nullptr,nullptr);s.pop_back();return s;};
+    bool chatComposerUiTest=false; // #72
     for(int i=1;i<argc;++i){auto a=utf8(argv[i]);
+        if(a=="--self-test-chat-composer-ui"){chatComposerUiTest=true;g_headless=true;continue;}
         if(a=="--self-test-scan-open-ui"){scanOpenUiTest=true;g_headless=true;continue;}
         if(a=="--self-test-rebuild-diagnostics-ui"){rebuildDiagnosticsUiTest074=true;g_headless=true;continue;}
         if(a=="--self-test-body-authoring-ui"){bodyAuthoringUiTest074=true;g_headless=true;continue;}
@@ -8194,6 +8241,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
 #include "selection_glow_selftest.inl"
 #include "selection_picking_selftest.inl"
 #include "image_attachment_selftest.inl"
+#include "chat_composer_selftest.inl"
 #include "steer_024b_selftest.inl"
     if(skeletonEditorUiTest){int result=runSkeletonEditorSelfTest(shotPath);if(result)return result;}
 #include "datum_authoring_selftest.inl"
@@ -8649,6 +8697,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     if(!g_headless){g_chatInput=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN,viewX+30,winH-112,viewW-260,44,hwnd,(HMENU)499,hi,nullptr);
         HFONT chatFont=CreateFontA(-18,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,"Segoe UI");SendMessage(g_chatInput,WM_SETFONT,(WPARAM)chatFont,TRUE);SendMessage(g_chatInput,EM_SETLIMITTEXT,12000,0);
         SendMessage(g_chatInput,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(8,8));
+        installChatComposerInput(); // #72 paste of images
     }
     if(connectChatGpt){if(g_headless)return 267;
         if(g_authStatus.connected&&g_authStatus.planAuthorized)startAuthJob(AuthJob::Models);
@@ -8666,6 +8715,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
             if(studioInputMessage(msg.message))g_studioFrameRequested=true;
             if(dispatchTeamDiagnostics030(msg))continue;
             if(msg.hwnd==g_chatInput&&msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN&&(GetKeyState(VK_CONTROL)&0x8000)){interactiveAction(74);continue;}
+            if(chatComposerPasteKey(msg))continue; // #72 images from the clipboard
             g_collectingJointInput=msg.hwnd==hwnd && msg.message==WM_MOUSEMOVE;
             TranslateMessage(&msg); DispatchMessageA(&msg);
             g_collectingJointInput=false;

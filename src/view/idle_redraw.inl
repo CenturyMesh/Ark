@@ -80,7 +80,7 @@ struct StudioFrameLoop {
     }
 
     static bool continuous(){
-        return studioDisplayAdvancing()||g_studioClockVisual||chatDockRunning()||g_sketchDrawing.active
+        return studioDisplayAdvancing()||g_studioClockVisual||chatDockRunning()||voicePromptActive()||g_sketchDrawing.active
             ||!g_draftViews.empty()||(g_pathTracing&&g_trace.active&&g_trace.samples<kTraceSampleLimit);
     }
 };

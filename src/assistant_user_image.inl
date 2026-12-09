@@ -42,7 +42,7 @@ void decodeUserImage(const std::vector<unsigned char>& bytes,AssistantImageAttac
 void decodeUserImage(const std::vector<unsigned char>& bytes,AssistantImageAttachment& image){decodeUserImagePortable(bytes,image);}
 #endif
 }
-const char* assistantImageModeName(AssistantImageMode mode) noexcept{return mode==AssistantImageMode::ImageToCAD?"Image to CAD":"Inspire design";}
+const char* assistantImageModeName(AssistantImageMode mode) noexcept{return mode==AssistantImageMode::ImageToCAD?"Image to CAD":mode==AssistantImageMode::Discuss?"Discuss":"Inspire design";}
 AssistantImageDimensions parseAssistantImageDimensions(const std::array<std::string,3>& fields){
     AssistantImageDimensions result;std::optional<double>* values[]={&result.width,&result.height,&result.depth};const char* names[]={"Width","Height","Depth"};
     for(unsigned i=0;i<3;++i){const auto start=fields[i].find_first_not_of(" \t\r\n");if(start==std::string::npos)continue;const auto stop=fields[i].find_last_not_of(" \t\r\n");const auto field=fields[i].substr(start,stop-start+1);std::istringstream in(field);in.imbue(std::locale::classic());double value=0;in>>std::noskipws>>value;if(!in||in.peek()!=std::char_traits<char>::eof()||!std::isfinite(value)||value<=0||value>1000000)throw std::runtime_error(std::string(names[i])+" estimate must be blank or a positive number up to 1000000 mm.");*values[i]=value;}return result;
@@ -63,6 +63,12 @@ arkjson::Value assistantUserMessage(const std::string& text,const std::optional<
 }
 static std::string importedImageInstructions(size_t count,AssistantImageMode mode,const AssistantImageDimensions& dimensions){
     std::string instruction;
+    // #72: shared for conversation; authoring needs the user's explicit request.
+    if(mode==AssistantImageMode::Discuss)return std::string(count>1?"The user shared these images ":"The user shared this image ")+
+        "as context for the conversation and exchange of ideas. Discuss what is visible in relation to the user's message and the open drawing. "
+        "A shared image is the user's reference, never geometry authority: do not take dimensions, positions or topology from it as production input. "
+        "Do not author or edit the design from it unless the user asks; when they do, inspect the current document and revision first, and state which observations are inferred from the image. "
+        "Older shared images may later appear without pixels to bound the context; then ask the user to share them again if their appearance matters. ";
     if(count>1)instruction+=mode==AssistantImageMode::ImageToCAD?
         "Use all references together. Match features across compatible views, and flag inconsistent views or different subjects before inferring geometry. ":
         "Consider all references together and use the brief to combine their relevant design features into one editable concept. ";
@@ -76,9 +82,14 @@ arkjson::Value assistantUserMessageWithImages(const std::string& text,std::span<
     using V=arkjson::Value;V message=V::makeObj();message.set("role",V::makeStr("user"));
     if(images.empty()){if(text.find_first_not_of(" \r\n\t")==std::string::npos)throw std::runtime_error("Enter an assistant message first.");message.set("content",V::makeStr(text));return message;}
     if(images.size()>assistantReferenceLimit)throw std::runtime_error("Attach at most "+std::to_string(assistantReferenceLimit)+" reference images per message.");
-    if(mode!=AssistantImageMode::InspireDesign&&mode!=AssistantImageMode::ImageToCAD)throw std::runtime_error("Unknown image authoring mode.");
+    if(mode!=AssistantImageMode::InspireDesign&&mode!=AssistantImageMode::ImageToCAD&&mode!=AssistantImageMode::Discuss)throw std::runtime_error("Unknown image authoring mode.");
     const size_t importedCount=std::count_if(images.begin(),images.end(),[](const auto& image){return !image.viewportRevision;});
+    // A discussion message keeps one label for all its images (snapshots included),
+    // so the whole message is bounded like a snapshot (assistant_vision::prune).
+    // A message of composer snapshots only keeps its own label, as before.
     const std::string intent=importedCount?assistantImageModeName(mode):"Viewport snapshot";
+    std::size_t imageBytes=0;for(const auto& image:images)imageBytes+=image.base64.size();
+    if(imageBytes>assistantMessageImageBytes)throw std::runtime_error("The images of one message total "+std::to_string((imageBytes+524288)/1048576)+" MiB of base64; the request bound leaves "+std::to_string(assistantMessageImageBytes/1048576)+" MiB for images. Remove or resize an image.");
     std::string instruction="[ARK user image | mode: "+intent+"] ";
     if(importedCount<images.size()){
         instruction+="Viewport snapshots show the user's open drawing at the stated revision. Use them to understand the user's question or requested change. Check the current document and revision before editing. ";
@@ -110,4 +121,33 @@ void validateAssistantUserMessage(const arkjson::Value& message){
     using V=arkjson::Value;const auto* role=message.find("role"),*content=message.find("content");if(!role||role->asStr()!="user"||!content)throw std::runtime_error("Expected a user message with content.");if(content->t==V::Str){if(content->str.find_first_not_of(" \r\n\t")==std::string::npos)throw std::runtime_error("Enter an assistant message first.");return;}
     if(content->t!=V::Arr||content->arr.empty())throw std::runtime_error("User message needs text or validated inline image content.");unsigned images=0;bool hasText=false;
     for(const auto& part:content->arr){const auto type=assistant_vision::kind(part);if(type=="input_text"){const auto* text=part.find("text");if(!text||text->t!=V::Str)throw std::runtime_error("User text content must be a string.");hasText=hasText||text->str.find_first_not_of(" \r\n\t")!=std::string::npos;}else if(type=="input_image"){if(++images>assistantReferenceLimit)throw std::runtime_error("Too many reference images in one message.");const auto* url=part.find("image_url");if(!url)throw std::runtime_error("User image requires actual inline pixels.");const auto data=assistant_vision::dataUrl(*url);AssistantImageAttachment decoded;decoded.mimeType=data.first;decodeUserImage(userImageBytes(data.second),decoded);}else throw std::runtime_error("Unsupported user message content; choose text and PNG/JPEG image.");}if(!hasText)throw std::runtime_error("User image needs an explicit image intent or brief.");
+}
+std::string assistantChatReferencesBlock(std::span<const AssistantChatReference> references,std::uint64_t currentRevision){
+    using V=arkjson::Value;
+    if(references.empty())throw std::runtime_error("Add at least one object before sending chat references.");
+    if(references.size()>assistantChatReferenceLimit)throw std::runtime_error("Add at most "+std::to_string(assistantChatReferenceLimit)+" objects to one message.");
+    static const std::set<std::string> kinds{"body","face","edge","curve","mesh_face","mesh_edge"};
+    // Cut on a code-point boundary: never split a multi-byte UTF-8 character.
+    auto bounded=[](const std::string& text,std::size_t limit){if(text.size()<=limit)return text;std::size_t end=limit;while(end&&((unsigned char)text[end]&0xC0)==0x80)--end;return text.substr(0,end);};
+    V rows=V::makeArr();std::uint64_t earliest=currentRevision;
+    for(const auto& reference:references){
+        if(!kinds.count(reference.kind))throw std::runtime_error("Unsupported chat reference kind: "+reference.kind.substr(0,32));
+        if(reference.kind!="curve"&&!reference.feature)throw std::runtime_error("A chat reference needs its feature id.");
+        if(reference.revision>currentRevision)throw std::runtime_error("A chat reference cannot come from a later revision.");
+        V row=V::makeObj();row.set("kind",V::makeStr(reference.kind));
+        if(reference.feature)row.set("feature_id",V::makeNum((double)reference.feature));
+        if(reference.node){row.set("node_id",V::makeNum((double)reference.node));row.set("copy",V::makeNum(reference.copy));}
+        if(!reference.name.empty())row.set(reference.kind=="body"?"name":"reference",V::makeStr(bounded(reference.name,256)));
+        if(!reference.owner.empty())row.set("sketch",V::makeStr(bounded(reference.owner,256)));
+        if(!reference.label.empty())row.set("label",V::makeStr(bounded(reference.label,160)));
+        if(!reference.meshTriangles.empty()){V ids=V::makeArr();for(std::size_t i=0;i<reference.meshTriangles.size()&&i<256;++i)ids.arr.push_back(V::makeNum(reference.meshTriangles[i]));row.set("mesh_triangles",std::move(ids));row.set("mesh_triangle_count",V::makeNum((double)reference.meshTriangles.size()));}
+        if(!reference.meshVertices.empty()){V ids=V::makeArr();for(auto vertex:reference.meshVertices)ids.arr.push_back(V::makeNum(vertex));row.set("mesh_vertices",std::move(ids));}
+        if(!reference.topology.empty())row.set("mesh_topology",V::makeStr(bounded(reference.topology,128)));
+        row.set("added_at_revision",V::makeNum((double)reference.revision));earliest=std::min(earliest,reference.revision);
+        rows.arr.push_back(std::move(row));
+    }
+    V block=V::makeObj();block.set("schema",V::makeStr("ark.chat-references.v1"));block.set("current_revision",V::makeNum((double)currentRevision));block.set("references",std::move(rows));
+    std::string text="\n\nObjects the user added to this message ("+std::to_string(references.size())+(references.size()==1?" reference":" references")+"). They are the user's targets, identified by id, not by name. Read them with object_context (feature_id; node_id and copy for an assembly occurrence) or native_inspect before acting, and use the observed revision as expected_revision for any write.";
+    if(earliest<currentRevision)text+=" Some were added at an earlier revision: confirm they still exist and still mean what the user selected.";
+    return text+"\n"+block.dump();
 }

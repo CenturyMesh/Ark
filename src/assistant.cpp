@@ -438,7 +438,7 @@ static bool cycleGuide(const V& item){const auto* content=item.find("content");r
 static std::string cycleItemBytes(const V& item,bool guide){
     const auto* content=item.find("content");
     if(guide&&cycleGuide(item))return "{\"ark_prebaked_guide\":true}";
-    const auto pixels=[](const V& part){const auto type=assistant_vision::kind(part);const auto* text=part.find("text");return type=="input_image"||(type=="input_text"&&text&&text->t==V::Str&&text->str==assistant_vision::omittedPixelsNote);};
+    const auto pixels=[](const V& part){const auto type=assistant_vision::kind(part);const auto* text=part.find("text");return type=="input_image"||(type=="input_text"&&text&&text->t==V::Str&&assistant_vision::omissionNote(text->str));};
     if(!content||content->t!=V::Arr||std::none_of(content->arr.begin(),content->arr.end(),pixels))return item.dump();
     V parts=V::makeArr();for(const auto& part:content->arr)if(!pixels(part))parts.arr.push_back(part);
     V copy=item;copy.set("content",std::move(parts));return copy.dump();

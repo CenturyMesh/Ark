@@ -26,6 +26,10 @@ static const ActionIcon* actionVectorIcon(int action){
         box(live,.12f,.16f,.31f,.31f);box(live,.57f,.53f,.31f,.31f);
         poly(live,{{.27f,.47f},{.27f,.68f},{.57f,.68f}});poly(live,{{.43f,.32f},{.73f,.32f},{.73f,.53f}});
         poly(live,{{.48f,.25f},{.55f,.32f},{.48f,.39f}});poly(live,{{.52f,.61f},{.45f,.68f},{.52f,.75f}});
+        // #72 voice prompt: capsule microphone on a stand.
+        auto& microphone=result[44450];
+        arc(microphone,.5f,.27f,.13f,.13f,180,360);line(microphone,.37f,.27f,.37f,.50f);line(microphone,.63f,.27f,.63f,.50f);arc(microphone,.5f,.50f,.13f,.13f,0,180);
+        arc(microphone,.5f,.50f,.25f,.25f,0,180);line(microphone,.25f,.42f,.25f,.50f);line(microphone,.75f,.42f,.75f,.50f);line(microphone,.5f,.75f,.5f,.88f);line(microphone,.35f,.88f,.65f,.88f);
         auto& provider=result[357];
         box(provider,.15f,.29f,.23f,.42f);box(provider,.62f,.29f,.23f,.42f);
         line(provider,.06f,.50f,.15f,.50f);line(provider,.85f,.50f,.94f,.50f);

@@ -35,7 +35,7 @@ static void droppedStudioFiles(HDROP drop){
     const auto documents=std::count_if(paths.begin(),paths.end(),arkDocumentPath089);
     if(documents){if(paths.size()!=1)throw std::runtime_error("Drop one ARK document at a time, without other files.");openDocumentPath089(paths.front(),"");return;}
     const auto cadFiles=std::count_if(paths.begin(),paths.end(),cadExchangePath);
-    if(!cadFiles){addPendingAssistantImages(paths);return;}
+    if(!cadFiles){addDiscussionImageFiles(paths,paths.size()==1?"Image dropped":"Images dropped");return;} // #72 conversation context
     if((size_t)cadFiles!=paths.size())throw std::runtime_error("Drop image references and CAD imports separately.");
     for(const auto& path:paths){importCadDialog(path);if(g_error)break;}
 }

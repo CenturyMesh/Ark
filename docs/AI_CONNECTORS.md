@@ -11,6 +11,10 @@ its own connector or inherit the main Assistant configuration.
 
 ## Models inside ARK
 
+Before a connector is set, the Studio assistant dock offers OpenAI / ChatGPT,
+Claude and API key routes with their next step, and a local model link
+([first-run choice](ASSISTANT_CHAT_INPUT.md#4-first-run-connector-choice)).
+
 | Provider | Route | Credential configuration |
 |---|---|---|
 | ChatGPT plan | Existing account-authorized Responses connector | Sign in through the existing account control |

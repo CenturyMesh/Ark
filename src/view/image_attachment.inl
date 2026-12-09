@@ -8,6 +8,7 @@ static u64 g_pendingAssistantImageEpoch=0,g_pendingAssistantImageObjectEpoch=0;
 static std::string g_pendingAssistantImageTarget;
 static int assistantImageComposerHeight(){return g_pendingAssistantImages.empty()?40:112;}
 static void drawAssistantAttachmentThumbnail(const AssistantImageAttachment&,float,float,float,float);
+static std::string assistantImageRouteRefusal(); // #72, chat_composer_input.inl
 static std::string assistantImageTargetKey(){return g_pendingObjectTarget?std::to_string(g_pendingObjectTarget->feature)+"/"+std::to_string(g_pendingObjectTarget->node)+"/"+std::to_string(g_pendingObjectTarget->copy):std::string{};}
 static bool isAssistantImageDimensionEdit(HWND control){return control&&std::find(g_assistantImageDimensionEdits.begin(),g_assistantImageDimensionEdits.end(),control)!=g_assistantImageDimensionEdits.end();}
 static void syncAssistantImageDimensions(){
@@ -58,7 +59,10 @@ static void addPendingAssistantImages(const std::vector<std::string>& paths){
             throw std::runtime_error(std::string(name.begin(),name.end())+": "+error.what());
         }
     }
+    // Picked files start in an authoring intent; pasted/dropped ones in Discuss (#72).
+    const bool fresh=g_pendingAssistantImages.empty();
     appendAssistantImages(batch);
+    if(fresh&&g_assistantImageMode==AssistantImageMode::Discuss)g_assistantImageMode=AssistantImageMode::InspireDesign;
     g_status="References attached locally. Choose an intent, then Send or Queue.";
 }
 static arkjson::Value pendingAssistantImageMessage(const std::string& prompt){
@@ -133,7 +137,10 @@ template<class Rect,class Button,class Glyph>static void drawAssistantImageAttac
     std::string caption=multiple?std::to_string(g_assistantImageIndex+1)+"/"+std::to_string(g_pendingAssistantImages.size())+"  ":"";
     caption+=image.name+" / "+std::to_string(image.width)+" x "+std::to_string(image.height);
     const float textX=preview+20;
-    ink(fitText(caption,.56f,std::max(1.f,width-textX-(multiple?154:90))),x+textX,y+12,.56f,th::text2);
+    // #72: a connector without image input is named here, before Send refuses.
+    const auto refusal=assistantImageRouteRefusal();
+    if(!refusal.empty())ink(fitText((multiple?std::to_string(g_assistantImageIndex+1)+"/"+std::to_string(g_pendingAssistantImages.size())+"  ":std::string())+refusal+" does not take images",.56f,std::max(1.f,width-textX-(multiple?154:90))),x+textX,y+12,.56f,th::danger);
+    else ink(fitText(caption,.56f,std::max(1.f,width-textX-(multiple?154:90))),x+textX,y+12,.56f,th::text2);
     if(multiple){button("<",x+width-148,y+4,28,738,false,false);button(">",x+width-116,y+4,28,739,false,false);}
     button("Remove",x+width-84,y+4,76,733,false,false);
     if(image.viewportRevision){
@@ -141,9 +148,11 @@ template<class Rect,class Button,class Glyph>static void drawAssistantImageAttac
         ink(fitText("Describe what you want to change or ask below.",.55f,width-textX-8),x+textX,y+76,.55f,th::muted);
         return;
     }
-    const bool cad=g_assistantImageMode==AssistantImageMode::ImageToCAD;const float modeW=std::max(60.f,(width-84)*.5f);
-    button("",x+68,y+38,modeW,731,false,!cad);glyph(731,x+74,y+42,24);ink(fitText("Inspire design",.62f,modeW-40),x+102,y+46,.62f,th::text);
-    button("",x+74+modeW,y+38,modeW,732,false,cad);glyph(732,x+80+modeW,y+42,24);ink(fitText("Image to CAD",.62f,modeW-40),x+108+modeW,y+46,.62f,th::text);
+    // Three intents (#72 adds Discuss, the default for pasted or dropped images).
+    const bool cad=g_assistantImageMode==AssistantImageMode::ImageToCAD,discuss=g_assistantImageMode==AssistantImageMode::Discuss;
+    const float modeW=std::max(56.f,(width-84-12)/3.f);const bool icons=modeW>=118;
+    auto toggle=[&](int id,const char* title,float tx,bool active){button("",tx,y+38,modeW,id,false,active);float labelX=tx+8;if(icons&&id!=44460){glyph(id,tx+6,y+42,24);labelX=tx+34;}ink(fitText(title,.60f,std::max(1.f,modeW-(labelX-tx)-6)),labelX,y+46,.60f,th::text);};
+    toggle(44460,"Discuss",x+68,discuss);toggle(731,"Inspire",x+74+modeW,!cad&&!discuss);toggle(732,"Image to CAD",x+80+2*modeW,cad);
     if(cad){ink("ROUGH MM",x+10,y+80,.50f,th::faint);const char* letters[]={"W","H","D"};for(size_t i=0;i<3;++i){int fx=0,fw=0;assistantImageDimensionSlot(i,fx,fw);ink(letters[i],(float)fx-13,y+80,.52f,th::muted);}}
-    else ink(fitText("Reference stays local until Send / Queue",.54f,width-78),x+68,y+80,.54f,th::muted);
+    else ink(fitText(discuss?"For discussion: your reference, never geometry input":"Reference stays local until Send / Queue",.54f,width-78),x+68,y+80,.54f,th::muted);
 }
