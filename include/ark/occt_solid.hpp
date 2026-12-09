@@ -15,6 +15,9 @@ arkjson::Value componentCustodyNative(const arkjson::Value& package);
 arkjson::Value referenceFrameNative(const arkjson::Value& request);
 // Resolve a digest-bound semantic face without requiring an analytic frame.
 int semanticFaceIndexNative(const arkjson::Value& request);
+// 090B: request {input_brep, topology, edges:[names]} -> array of current edge
+// explorer indices; rejects unknown, repeated, non-edge or unbound names.
+arkjson::Value semanticEdgeIndicesNative090B(const arkjson::Value& request);
 // Exact separation and overlap evidence; negative legacy values are estimates.
 arkjson::Value clearanceNative(const arkjson::Value& request);
 arkjson::Value geometryQueryNative(const arkjson::Value& request);

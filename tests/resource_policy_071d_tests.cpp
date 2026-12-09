@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -84,6 +85,46 @@ void policyMatrix(){
         check(q.decodedEntryLimit>=128&&q.decodedEntryLimit<=4096&&q.ownerNativeThreads<=q.cpuThreads,"Matrix entry/owner bounds");
     }
     const auto receipt=resourcePolicyReceipt071D(large);check(field(receipt,"feature_workers").num==16&&!field(receipt,"reasons").arr.empty()&&field(field(receipt,"hardware"),"memory_known").b,"Receipt must expose selected policy, hardware and reasons");
+    // 090B: process telemetry alone never changes the policy; only an explicit soft budget does.
+    auto watched=hardware(64);watched.processCommitBytes=4*GiB+256*MiB;watched.processWorkingSetBytes=3*GiB;watched.processPeakCommitBytes=5*GiB;watched.processPeakWorkingSetBytes=4*GiB;
+    const auto unbudgeted=selectResourcePolicy071D(watched,automatic,96,GiB),reference=selectResourcePolicy071D(hardware(64),automatic,96,GiB);
+    check(unbudgeted.decodedLimitBytes==reference.decodedLimitBytes&&unbudgeted.payloadLimitBytes==reference.payloadLimitBytes&&unbudgeted.featureWorkers==reference.featureWorkers&&unbudgeted.nativeThreadsPerWorker==reference.nativeThreadsPerWorker&&unbudgeted.decodedEntryLimit==reference.decodedEntryLimit&&unbudgeted.reasons==reference.reasons&&unbudgeted.warnings==reference.warnings,"Process telemetry without a budget must leave the hardware policy unchanged");
+    check(!unbudgeted.processOverride&&!unbudgeted.processPressureLimited&&unbudgeted.processBudgetBytes==0&&unbudgeted.processOverBudgetBytes==0,"No process budget is selected by default");
+    ResourceOverrides071D budgeted;budgeted.processBudgetBytes=4*GiB;
+    p=selectResourcePolicy071D(watched,budgeted,96,GiB);
+    check(p.processOverride&&p.processPressureLimited&&p.processBudgetBytes==4*GiB&&p.processOverBudgetBytes==256*MiB,"Commit above the soft budget must report the overage");
+    check(p.decodedLimitBytes==768*MiB&&p.payloadLimitBytes==768*MiB&&p.featureWorkers==reference.featureWorkers,"Over budget the decoded tier returns the overage it retains and payload admission shrinks by it");
+    p=selectResourcePolicy071D(watched,budgeted,96);check(p.decodedLimitBytes==0&&p.payloadLimitBytes==768*MiB,"A caller retaining nothing gets no decoded allowance while over budget");
+    watched.processCommitBytes=8*GiB;p=selectResourcePolicy071D(watched,budgeted,96,GiB);check(p.decodedLimitBytes==0&&p.payloadLimitBytes==0&&p.featureWorkers==1,"Far over budget the optional tiers close and evaluation stays with the owner");
+    watched.processCommitBytes=3*GiB;p=selectResourcePolicy071D(watched,budgeted,96,GiB);check(!p.processPressureLimited&&p.processOverBudgetBytes==0&&p.decodedLimitBytes==reference.decodedLimitBytes&&p.payloadLimitBytes==reference.payloadLimitBytes&&p.reasons==reference.reasons,"Under budget the nominal policy applies");
+    watched.processCommitBytes=0;p=selectResourcePolicy071D(watched,budgeted,96,GiB);check(!p.processPressureLimited&&p.decodedLimitBytes==reference.decodedLimitBytes&&p.payloadLimitBytes==reference.payloadLimitBytes,"Unknown process commit must never apply a budget");
+    budgeted.processBudgetBytes=0;watched.processCommitBytes=8*GiB;p=selectResourcePolicy071D(watched,budgeted,96,GiB);check(p.processOverride&&!p.processPressureLimited&&p.processBudgetBytes==0&&p.decodedLimitBytes==reference.decodedLimitBytes&&p.reasons==reference.reasons,"Zero means no process budget");
+    budgeted.processBudgetBytes=65537*MiB;rejects([&]{selectResourcePolicy071D(watched,budgeted);},"Oversized process budget must reject");
+    budgeted.processBudgetBytes=4*GiB;watched.processCommitBytes=4*GiB+256*MiB;const auto processReceipt=field(resourcePolicyReceipt071D(selectResourcePolicy071D(watched,budgeted,96,GiB)),"process_memory");
+    check(field(processReceipt,"known").b&&field(processReceipt,"commit_bytes").num==double(4*GiB+256*MiB)&&field(processReceipt,"working_set_bytes").num==double(3*GiB)&&field(processReceipt,"peak_commit_bytes").num==double(5*GiB)&&field(processReceipt,"peak_working_set_bytes").num==double(4*GiB),"Receipt must expose the process probe");
+    check(field(processReceipt,"budget_bytes").num==double(4*GiB)&&field(processReceipt,"over_budget_bytes").num==double(256*MiB)&&field(processReceipt,"pressure_limited").b&&field(processReceipt,"budget_override").b,"Receipt must expose the soft budget and its overage");
+    check(field(processReceipt,"released_bytes").num==0&&field(processReceipt,"outstanding_bytes").num==double(256*MiB),"Receipt must expose what is still to be released");
+    check(field(field(receipt,"process_memory"),"budget_bytes").isNull()&&!field(field(receipt,"process_memory"),"known").b&&!field(field(receipt,"process_memory"),"pressure_limited").b,"Without telemetry or a budget the receipt says so");
+    {   // 090B hysteresis: one overage is released once. Freed heap blocks leave the commit sample
+        // unchanged (worst case), yet repeated evaluations and ticks never go below retained - over.
+        ProcessBudgetLedger090B ledger;auto sample=watched;std::uint64_t cached=GiB;const std::uint64_t keptFloor=GiB-256*MiB;
+        auto evaluate=[&]{sample.processBudgetReleasedBytes=settleProcessBudget090B(ledger,sample.processCommitBytes,4*GiB);return selectResourcePolicy071D(sample,budgeted,96,cached);};
+        // The decoded cache trims to the selected limit and credits what it gave back against the outstanding overage.
+        auto trimAndCredit=[&](const ResourcePolicy071D& q){if(cached>q.decodedLimitBytes){creditProcessBudget090B(ledger,std::min(cached-q.decodedLimitBytes,q.processOutstandingBytes));cached=q.decodedLimitBytes;}};
+        for(int round=0;round<16;++round){
+            const auto q=evaluate();
+            check(q.processPressureLimited&&q.processOverBudgetBytes==256*MiB&&q.processOutstandingBytes==(round?0:256*MiB)&&q.processReleasedBytes==(round?256*MiB:0),"An overage is outstanding once, then credited");
+            check(q.decodedLimitBytes>=keptFloor&&q.payloadLimitBytes==768*MiB,"Repeated samples of a constant overage must not shrink the limits below retained - over");
+            trimAndCredit(q);
+            check(evaluate().processOutstandingBytes==0,"A tick on the same overage must release nothing more");
+        }
+        check(cached==keptFloor&&ledger.releasedBytes==256*MiB,"Exactly the overage must be released");
+        sample.processCommitBytes+=64*MiB;auto q=evaluate();check(q.processOutstandingBytes==64*MiB&&q.decodedLimitBytes==cached-64*MiB,"Growth after a release is released once more");trimAndCredit(q);
+        q=evaluate();check(q.processOutstandingBytes==0&&cached==GiB-320*MiB&&q.decodedLimitBytes==cached,"The grown overage must not be released twice");
+        sample.processCommitBytes=4*GiB+128*MiB;q=evaluate();check(q.processOutstandingBytes==0&&ledger.releasedBytes==128*MiB&&q.decodedLimitBytes==cached,"A commit that reflects the release consumes its credit without a second release");
+        sample.processCommitBytes=3*GiB;q=evaluate();check(!q.processPressureLimited&&ledger.releasedBytes==0&&q.decodedLimitBytes==reference.decodedLimitBytes,"Back under budget the ledger clears and the nominal policy returns");
+        ledger.releasedBytes=GiB;check(settleProcessBudget090B(ledger,8*GiB,0)==0&&ledger.releasedBytes==0,"Without a budget the ledger holds nothing");
+    }
 }
 void overridesAndProbe(){
     Environment cpu("ARK_CPU_THREADS","32"),workers("ARK_FEATURE_THREADS","64"),native("ARK_NATIVE_THREADS","8"),ram("ARK_NATIVE_MEMORY_CACHE_MAX_MB","4096"),payload("ARK_FEATURE_PAYLOAD_MAX_MB","1024"),cache("ARK_NATIVE_RESULT_CACHE","1");
@@ -104,6 +145,20 @@ void overridesAndProbe(){
     check(h.physicalCores>=1&&h.physicalCores<=h.logicalThreads&&h.totalRamBytes>0&&h.availableRamBytes<=h.totalRamBytes,"Windows physical topology and live memory probe");
 #elif defined(__linux__)
     check(h.totalRamBytes>0&&h.availableRamBytes>0&&h.availableRamBytes<=h.totalRamBytes,"Linux live memory probe");
+#endif
+    // 090B: the process probe and its optional soft budget.
+    Environment process("ARK_PROCESS_MEMORY_MAX_MB","2048");o=resourceOverrides071D();check(o.processBudgetBytes&&*o.processBudgetBytes==2*GiB,"Process soft budget must parse");
+    process.set("wrong");o=resourceOverrides071D();check(!o.processBudgetBytes&&!o.warnings.empty(),"Invalid process budget must fall back with a warning");
+#if defined(_WIN32)||defined(__linux__)
+    check(h.processCommitBytes>0&&h.processWorkingSetBytes>0&&h.processPeakWorkingSetBytes>=h.processWorkingSetBytes,"Live process memory probe");
+    // A lean test process (the portable build without OCCT) can commit less than
+    // 1 MiB of private memory; 32 MiB of touched ballast guarantees an overage.
+    std::vector<char> ballast(std::size_t(32)<<20,'\1');check(ballast[ballast.size()/2]==1,"Process memory ballast is committed");
+    process.set("1");const auto pressed=currentResourcePolicy071D();check(pressed.processOverride&&pressed.processPressureLimited&&pressed.processOverBudgetBytes>0&&pressed.decodedLimitBytes==0,"A live budget below the process commit must limit the optional tiers");
+    // 090B: the process-wide ledger credits a release once; the next sample asks only for new growth.
+    creditProcessBudgetRelease090B(pressed.processOutstandingBytes);const auto settled=currentResourcePolicy071D();
+    check(settled.processPressureLimited&&settled.processReleasedBytes>0&&settled.processOutstandingBytes<pressed.processOverBudgetBytes/2,"A credited live release must not be requested again");
+    process.set("65536");const auto relaxed=currentResourcePolicy071D();check(relaxed.processBudgetBytes==64*GiB&&!relaxed.processPressureLimited&&relaxed.processOverBudgetBytes==0,"A live budget above the process commit must not limit anything");
 #endif
 }
 
@@ -147,10 +202,20 @@ void cachePolicyIntegration(){
     // and the decoded RAM tier is filled only from verified disk hits.
     check(field(usage,"entries").num==0&&field(usage,"accounted_retained_bytes").num==0,"Without persistent native reuse no decoded entries are retained");
 #endif
+    {   // 090B: an explicit release returns at least the requested accounted bytes, oldest first.
+        const double held=field(usage,"accounted_retained_bytes").num,entries=field(usage,"entries").num;const auto asked=size_t(held/2);
+        const auto released=releaseNativeDecodedCache090B(asked);const auto left=memory();
+        check(double(released)>=double(asked)&&field(left,"accounted_retained_bytes").num<=held-double(released)&&(held==0||field(left,"entries").num<entries),"Explicit decoded release must return the requested bytes");
+    }
     ram.set("1");usage=memory();check(field(usage,"accounted_retained_bytes").num<=MiB,"Lower selected ceiling must trim retained entries promptly");
     ram.set("0");usage=memory();check(field(usage,"entries").num==0&&field(usage,"accounted_retained_bytes").num==0,"Disabled cache must release retained allocations");
     ram.set("");usage=memory();check(!field(field(usage,"resource_policy"),"decoded_override").b&&field(usage,"accounted_retained_bytes").num==0,"Returning toAuto must select hardware policy without allocating");
     const auto kernel=nativeKernelInfo();check(field(kernel,"resource_policy").find("owner_native_threads")&&!field(field(kernel,"resource_policy"),"reasons").arr.empty(),"Native kernel diagnostics must explain CPU/RAM choices");
+    // 090B: the same diagnostics carry the host process' own memory.
+    check(field(kernel,"process_memory").find("commit_bytes")&&field(field(kernel,"resource_policy"),"process_memory").find("budget_bytes"),"Native kernel diagnostics must expose the host process memory block");
+#if defined(_WIN32)||defined(__linux__)
+    check(field(field(kernel,"process_memory"),"known").b&&field(field(kernel,"process_memory"),"commit_bytes").num>0,"Host process memory must be measured");
+#endif
 }
 #endif
 }

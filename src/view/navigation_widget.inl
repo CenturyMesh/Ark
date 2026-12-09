@@ -98,18 +98,18 @@ static void paintViewCube(){
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDisable(GL_BLEND);
     Vec3 eye;Mat4 view,proj;cubeCamera(eye,view,proj);Mat4 vp=proj*view;GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)vp.m[i];
     static const GLfloat identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
-    glUseProgram(pCube);glUniform3f(glGetUniformLocation(pCube,"eye"),(float)eye.x,(float)eye.y,(float)eye.z);glUniformMatrix4fv(glGetUniformLocation(pCube,"vp"),1,GL_FALSE,matrix);glUniformMatrix4fv(glGetUniformLocation(pCube,"model"),1,GL_FALSE,identity);glUniform1f(glGetUniformLocation(pCube,"outline"),0);
+    glUseProgram(pCube);glUniform3f(UNIFORM_ONCE_090B(pCube,"eye"),(float)eye.x,(float)eye.y,(float)eye.z);glUniformMatrix4fv(UNIFORM_ONCE_090B(pCube,"vp"),1,GL_FALSE,matrix);glUniformMatrix4fv(UNIFORM_ONCE_090B(pCube,"model"),1,GL_FALSE,identity);glUniform1f(UNIFORM_ONCE_090B(pCube,"outline"),0);
     glBindVertexArray(gCubeVao);Vec3 direction=eye.normalized();
     for(size_t i=0;i<g_navigationFacets.size();++i){const auto& f=g_navigationFacets[i];bool hover=g_cubeHover.hit&&g_cubeHover.facet==(int)i,selected=f.normal.dot(direction)>.997;
         Vec3 color=f.face>=0?Vec3{.88,.91,.94}:i<18?Vec3{.71,.76,.81}:Vec3{.77,.81,.85};
         if(selected)color={.67,.81,.94};if(hover)color={.46,.70,.92};
-        glUniform3f(glGetUniformLocation(pCube,"color"),(float)color.x,(float)color.y,(float)color.z);glDrawArrays(GL_TRIANGLES,f.first,f.count);}
+        glUniform3f(UNIFORM_ONCE_090B(pCube,"color"),(float)color.x,(float)color.y,(float)color.z);glDrawArrays(GL_TRIANGLES,f.first,f.count);}
     glUseProgram(pEdge);glUniformMatrix4fv(euVp,1,GL_FALSE,matrix);glUniformMatrix4fv(euModel,1,GL_FALSE,identity);glBindVertexArray(g_navigationEdgesVao);glLineWidth((float)factor*.70f);
     for(size_t i=0;i<g_navigationFacets.size();++i){const auto& f=g_navigationFacets[i];if(f.normal.dot(direction)<=0)continue;
         bool hover=g_cubeHover.hit&&g_cubeHover.facet==(int)i,selected=f.normal.dot(direction)>.997;
-        Vec3 color=hover?Vec3{.20,.43,.66}:selected?Vec3{.32,.52,.71}:Vec3{.43,.49,.56};glUniform3f(glGetUniformLocation(pEdge,"color"),(float)color.x,(float)color.y,(float)color.z);glDrawArrays(GL_LINES,f.edgeFirst,f.edgeCount);}
+        Vec3 color=hover?Vec3{.20,.43,.66}:selected?Vec3{.32,.52,.71}:Vec3{.43,.49,.56};glUniform3f(UNIFORM_ONCE_090B(pEdge,"color"),(float)color.x,(float)color.y,(float)color.z);glDrawArrays(GL_LINES,f.edgeFirst,f.edgeCount);}
     glLineWidth(1);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     paintNavigationLabels(vp,direction,factor);
-    if(supersampled){glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,winW,winH);glUseProgram(g_navigationResolve);glUniform2f(glGetUniformLocation(g_navigationResolve,"vp"),(float)winW,(float)winH);glUniform4f(glGetUniformLocation(g_navigationResolve,"rc"),(float)g_cubeX,(float)g_cubeY,(float)g_cubeS,(float)g_cubeS);glUniform2f(glGetUniformLocation(g_navigationResolve,"sourceSize"),(float)size,(float)size);glUniform1i(glGetUniformLocation(g_navigationResolve,"image"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,g_navigationColor);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);}
+    if(supersampled){glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,winW,winH);glUseProgram(g_navigationResolve);glUniform2f(UNIFORM_ONCE_090B(g_navigationResolve,"vp"),(float)winW,(float)winH);glUniform4f(UNIFORM_ONCE_090B(g_navigationResolve,"rc"),(float)g_cubeX,(float)g_cubeY,(float)g_cubeS,(float)g_cubeS);glUniform2f(UNIFORM_ONCE_090B(g_navigationResolve,"sourceSize"),(float)size,(float)size);glUniform1i(UNIFORM_ONCE_090B(g_navigationResolve,"image"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,g_navigationColor);glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);}
     glViewport(0,0,winW,winH);
 }

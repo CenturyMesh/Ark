@@ -92,8 +92,13 @@
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
+// 090B surface operations (surfaces_090b.inl).
+#include <GeomAPI_PointsToBSplineSurface.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <GProp_GProps.hxx>
 
 #include <algorithm>
+#include <tuple>
 #include <array>
 #include <chrono>
 #include <cctype>
@@ -1761,6 +1766,7 @@ V thicken(const V& request) {
 #include "surface_operations_068b.inl"
 #include "surface_offset_068b.inl"
 #include "surface_offset_074b.inl"
+#include "surfaces_090b.inl"
 } // namespace
 
 V profileCurveNative(const V& profile){
@@ -1805,7 +1811,9 @@ V modelSurfaceNative(const V& request) {
         if (operation.str == "sew") return sewSurfaces(request);
         if (operation.str == "collision") return collisionReport(request);
         if (operation.str == "collision_frames") return collisionFrames(request);
-        if (operation.str == "helix" || operation.str == "curve" || operation.str == "curve_interpolate" || operation.str == "curve_analytic" || operation.str == "surface_spline" || operation.str == "curve_project_surface" || operation.str == "intersection_curve" || operation.str == "bridge")
+        if (surfaceOp090B(operation.str)) return modelSurface090B(request);
+        if (operation.str == "helix" || operation.str == "curve" || operation.str == "curve_interpolate" || operation.str == "curve_analytic" || operation.str == "surface_spline" || operation.str == "curve_project_surface" || operation.str == "intersection_curve" || operation.str == "bridge" ||
+            operation.str == "curve_iso" || operation.str == "curve_edges" || operation.str == "curve_boundary" || operation.str == "curve_intersect" || operation.str == "curve_project_normal" || operation.str == "curve_offset")
             return modelCurveNative(request);
         throw std::runtime_error("unsupported surfacing operation");
         };

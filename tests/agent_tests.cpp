@@ -170,6 +170,36 @@ int main(){
     }
     CHECK(!failed(s.call("doc_undo",V::makeObj()))&&s.document.getParam("width")==20);
     CHECK(!failed(s.call("doc_redo",V::makeObj()))&&s.document.getParam("width")==40);
+    {   // 090B: New keeps one boundary snapshot only until the new drawing has a journal.
+        AgentSession closed;auto retained=[&](const char* key){return closed.memoryInfo090B().find(key)->num;};
+        CHECK(!failed(closed.call("doc_apply",json(R"({"expected_revision":0,"commands":[{"op":"param.set","name":"kept","expr":"7"}]})"))));
+        CHECK(retained("undo_snapshots")==0&&retained("redo_snapshots")==0); // the journal owns undo
+        V fresh=V::makeObj();fresh.set("expected_revision",V::makeNum((double)closed.revision));
+        CHECK(!failed(closed.call("doc_new",fresh)));CHECK(retained("undo_snapshots")==1&&retained("undo_bytes")>0);
+        CHECK(!failed(closed.call("doc_undo",V::makeObj()))&&closed.document.getParam("kept")==7); // undo New still restores the drawing
+        CHECK(retained("undo_snapshots")==0&&retained("redo_snapshots")==0);
+        fresh.set("expected_revision",V::makeNum((double)closed.revision));
+        CHECK(!failed(closed.call("doc_new",fresh)));CHECK(retained("undo_snapshots")==1);
+        CHECK(!failed(closed.call("doc_apply",json(R"({"commands":[{"op":"param.set","name":"next","expr":"1"}]})"))));
+        CHECK(retained("undo_snapshots")==0&&retained("undo_bytes")==0); // first journal node releases the closed drawing
+        CHECK(!failed(closed.call("doc_undo",V::makeObj()))&&closed.document.params.empty()); // journal undo of the new drawing
+    }
+    {   // 090B: the session mesh cache is a bounded LRU within one revision.
+        AgentSession many;many.suppressIterationHistory();
+        std::string batch=R"({"commands":[)";for(int i=0;i<36;++i)batch+=std::string(i?",":"")+R"({"op":"feature.add","type":"box","name":"Cached)"+std::to_string(i)+R"(","p":{"dx":10,"dy":10,"dz":10}})";batch+="]}";
+        CHECK(!failed(many.call("doc_apply",json(batch.c_str()))));CHECK(many.document.features.size()==36);
+        auto inspect=[&](int id){V one=V::makeObj();one.set("id",V::makeNum(id));return many.call("mesh_inspect",one);};
+        auto stat=[&](const char* key){return many.memoryInfo090B().find(key)->num;};
+        for(int id=1;id<=32;++id)CHECK(!failed(inspect(id)));
+        CHECK(stat("mesh_cache_entries")==32&&stat("mesh_cache_misses")==32&&stat("mesh_cache_hits")==0&&stat("mesh_cache_evictions")==0&&stat("mesh_cache_bytes")>0);
+        CHECK(!failed(inspect(1))&&stat("mesh_cache_hits")==1); // re-touch: body 2 is now the least recently used
+        CHECK(!failed(inspect(33))&&stat("mesh_cache_entries")==32&&stat("mesh_cache_evictions")==1);
+        CHECK(!failed(inspect(1))&&stat("mesh_cache_hits")==2); // the re-touched early entry survived
+        auto rebuilt=inspect(2);CHECK(!failed(rebuilt)&&rebuilt.find("structuredContent")->find("triangles")->num==12); // the evicted one rebuilds
+        CHECK(stat("mesh_cache_misses")==34&&stat("mesh_cache_evictions")==2&&stat("mesh_cache_entries")==32); // body 2 was the one evicted
+        for(int id=34;id<=36;++id)CHECK(!failed(inspect(id)));
+        CHECK(stat("mesh_cache_entries")==32&&stat("mesh_cache_evictions")==5);
+    }
     CHECK(!failed(s.call("doc_apply",json(R"({"commands":[{"op":"feature.add","type":"transform","inputs":[1],"p":{"tx":10}}]})"))));
     auto report=s.call("mesh_inspect",V::makeObj());auto data=report.find("structuredContent");
     CHECK(data->find("triangles")->num==12); // Only terminal output, not original+transformed.
@@ -194,7 +224,7 @@ int main(){
     CHECK(documentFromJson(R"({"version":48,"features":[]})",invalid,&error));
     CHECK(documentFromJson(R"({"version":51,"features":[]})",invalid,&error));
     CHECK(documentFromJson(R"({"version":55,"features":[]})",invalid,&error));
-    CHECK(!documentFromJson(R"({"version":62,"features":[]})",invalid,&error));
+    CHECK(!documentFromJson(R"({"version":63,"features":[]})",invalid,&error));
     CHECK(error.find("unsupported document version")!=std::string::npos);
     CHECK(!documentFromJson(R"({"version":13,"features":[],"sketches":[{"name":"Plate","entities":[{"kind":"wire","name":"Outline","dof":[0,0,10,0,10,10,0,10,0,0],"segments":[{"kind":"line"},{"kind":"line"},{"kind":"line"},{"kind":"line"}]}],"corners":[{"entity":"Outline","corner":1,"kind":"fillet","size":"2"}]}]})",invalid,&error));
     CHECK(error.find("sketch fillets, sketch chamfers, or mates across assembly groups require document version 14")!=std::string::npos);

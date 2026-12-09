@@ -53,6 +53,27 @@ void smoothShading(){
     for(bool welded:{false,true}){const auto box=cube(welded);const auto a=renderSnapshot(box,320,200,iso,styles(box,false)),b=renderSnapshot(box,320,200,iso,styles(box,true));
         check(a.px==b.px&&center(a).x!=a.px[0],"Planar faces and sharp welded corners keep exact flat-shaded pixels");}
 }
+// 090B: the row-band raster, outline and bloom give the bytes of a single band.
+Mesh wave(int n){Mesh m;for(int j=0;j<=n;++j)for(int i=0;i<=n;++i){const double x=-1+2.*i/n,y=-1+2.*j/n;m.addVertex({x,y,.25*std::sin(5*x)*std::cos(4*y)});}
+    for(int j=0;j<n;++j)for(int i=0;i<n;++i){const u32 a=(u32)(j*(n+1)+i),b=a+1,c=a+(u32)n+2,d=a+(u32)n+1;m.addTri(a,b,c);m.addTri(a,c,d);}m.computeNormals();return m;}
+void rowBands(){
+    // With one pool worker the banded render may be a single band, and the comparison below proves nothing.
+    if(ThreadPool::get().workers()<2)std::cout<<"ROW_BANDS not exercised: the pool has one worker (ARK_CPU_THREADS=1)\n";
+    Mesh scene=wave(64);const size_t surface=scene.triCount();scene.append(quad(.6f));scene.computeNormals();
+    SnapshotMaterial solid;solid.color={.8,.3,.2};solid.smoothShading=true;std::vector<SnapshotMaterial> styles(surface,solid);
+    SnapshotMaterial glass;glass.color={0,0,1};glass.opacity=.5;glass.emission={0,.4,1};glass.emissionIntensity=1.5;glass.bloom=.6;glass.glow=10;styles.insert(styles.end(),scene.triCount()-surface,glass);
+    SnapCam oblique;oblique.useDirection=true;oblique.direction={.5,.4,1};oblique.dist=6;
+    for(const SnapCam& view:{camera(),oblique}){
+        // An outer parallel region runs every band on this thread, as one band.
+        const bool outer=setOuterParallelRegion(true);Image single,singleClay;
+        try{single=renderSnapshot(scene,640,400,view,styles);singleClay=renderSnapshot(scene,640,400,view);}catch(...){setOuterParallelRegion(outer);throw;}
+        setOuterParallelRegion(outer);
+        const auto banded=renderSnapshot(scene,640,400,view,styles),bandedClay=renderSnapshot(scene,640,400,view);
+        check(single.w==640&&single.px==banded.px&&singleClay.px==bandedClay.px,"Row-band snapshot pixels differ from a single band");
+        check(encodePNG(single)==encodePNG(banded)&&encodePNG(singleClay)==encodePNG(bandedClay),"Row-band snapshot PNG bytes differ from a single band");
+        check(center(banded).z>center(banded).x,"Row-band fixture draws its translucent emissive layer");
+    }
+}
 const char* const kShading="smooth_vertex_normals_except_legacy_extrude_sketch_cut_notched_tube";
 struct ToolImage{std::vector<unsigned char> rgba;int w=0,h=0;};
 ToolImage toolImage(const V& reply){const V* image=nullptr;for(const auto& item:reply.find("content")->arr)if(item.find("type")->str=="image")image=&item;check(image,"Snapshot returns pixels");
@@ -101,7 +122,7 @@ void nativeFaces(){
 }
 #endif
 }
-int main(){try{raster();materials();smoothShading();hardSurfaceReceipt();
+int main(){try{raster();materials();smoothShading();rowBands();hardSurfaceReceipt();
 #ifdef ARK_CONTRACTS_NATIVE_TESTS
 nativeFaces();nativeSmoothShading();
 #endif

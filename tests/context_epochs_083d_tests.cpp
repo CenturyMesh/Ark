@@ -7,6 +7,7 @@
 #include "ark/agent.hpp"
 #include "ark/project_memory_tools.hpp"
 #include "../src/assistant_context.hpp"
+#include "../src/assistant_vision.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -418,6 +419,221 @@ static void longRunChecks(){
     check(again.requests==twice.requests&&!again.ledgers.empty(),"identical runs send byte-identical requests, ledgers included");
     const auto off=runScenario("ollama",24*1024,0,rounds,false);report("ollama:reset0",off);verifyStable("ollama:reset0",off,rounds,false);
 }
+// ---------------------------------------------------------------- 090B context cycle
+// Offline request shapes of the context cycle: three warm prompts, a compaction
+// at prompts 4 and 5, the internal clear at prompt 6. Byte-identical prefixes
+// are measured on the requests ARK builds; no provider cache is exercised.
+static V cycleTools(){return json(R"([{"name":"doc_info","description":"Read document state","inputSchema":{"type":"object","properties":{"detail":{"type":"string"}}},"annotations":{"readOnlyHint":true}},{"name":"doc_apply","description":"Apply commands","inputSchema":{"type":"object","properties":{"expected_revision":{"type":"number"},"commands":{"type":"array"}}},"annotations":{"readOnlyHint":false}},{"name":"object_context","description":"Inspect objects","inputSchema":{"type":"object","properties":{"ids":{"type":"array"},"limit":{"type":"number"}}},"annotations":{"readOnlyHint":true}},{"name":"agent_onboard","description":"Load a guide","inputSchema":{"type":"object","properties":{"topic":{"type":"string"},"detail":{"type":"string"}}},"annotations":{"readOnlyHint":true}},{"name":"snapshot","description":"Visual inspection","inputSchema":{"type":"object","properties":{"expected_revision":{"type":"number"}}},"annotations":{"readOnlyHint":true}},{"name":"bom_inspect","description":"Inspect the BOM","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"bom_review","description":"Review the BOM","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":false}}])");}
+static const char* cyclePack=R"({"topics":[{"topic":"overview","rules":["Offline 090B guide: inspect before writing."]},{"topic":"solids","rules":["Offline 090B solids guide."]}]})";
+static const char* guideMarker="ARK_PREBAKED_GUIDE_V1";
+static std::string cyclePrompt(unsigned p){return "Prompt "+std::to_string(p)+": detail rib "+std::to_string(p)+" and keep every committed feature.";}
+// respond() plus per-response reasoning that later requests may replay.
+static V cycleRespond(ark::AssistantProtocol protocol,const std::vector<Planned>& calls,const std::string& text,const std::string& tag){
+    V out=respond(protocol,calls,text);
+    if(protocol==ark::AssistantProtocol::Responses){V output=*out.find("output");output.arr[0].set("id",str("rs_090b_"+tag));output.arr[0].set("encrypted_content",str("opaque-090b-"+tag));out.set("output",output);}
+    else if(protocol==ark::AssistantProtocol::ChatCompletions){V choices=*out.find("choices");V choice=choices.arr[0];V message=*choice.find("message");message.set("reasoning_content",str("rc-090b-"+tag));choice.set("message",message);choices.arr[0]=choice;out.set("choices",choices);}
+    else{V content=*out.find("content");V thinking=V::makeObj();thinking.set("type",str("thinking"));thinking.set("thinking",str("thinking-090b-"+tag));thinking.set("signature",str("sig-090b-"+tag));content.arr.insert(content.arr.begin(),thinking);out.set("content",content);}
+    return out;
+}
+static const V& cycleWire(const V& request){const auto* wire=request.find("input");if(!wire)wire=request.find("messages");if(!wire||wire->t!=V::Arr)throw std::runtime_error("request without a history array");return *wire;}
+static std::string cycleStatic(const V& request){std::string out;for(const char* key:{"model","instructions","system","tools"})if(const auto* item=request.find(key))out+=item->dump();return out;}
+// later repeats earlier's instructions, system, tools and history items byte for byte.
+static bool cycleExtends(const V& earlier,const V& later){
+    if(cycleStatic(earlier)!=cycleStatic(later))return false;const auto& a=cycleWire(earlier);const auto& b=cycleWire(later);if(b.arr.size()<a.arr.size())return false;
+    for(std::size_t i=0;i<a.arr.size();++i)if(a.arr[i].dump()!=b.arr[i].dump())return false;return true;}
+// Every text of a wire: string contents and text blocks, in order.
+static std::vector<std::string> wireTexts(const V& wire){std::vector<std::string> out;for(const auto& item:wire.arr){const auto* content=item.find("content");if(!content)continue;if(content->t==V::Str)out.push_back(content->str);else if(content->t==V::Arr)for(const auto& part:content->arr){const auto* text=part.find("text");if(text&&text->t==V::Str)out.push_back(text->str);}}return out;}
+// The guide pack is the first history item: input[0] (Responses), the message
+// after the instructions (Chat) or the system block after them (Messages).
+static bool guideFirst(const V& request,ark::AssistantProtocol protocol){
+    if(protocol==ark::AssistantProtocol::Messages){const auto* system=request.find("system");return system&&system->arr.size()>=2&&field(system->arr[1],"text").rfind(guideMarker,0)==0;}
+    const auto& wire=cycleWire(request);const std::size_t at=protocol==ark::AssistantProtocol::ChatCompletions?1:0;return wire.arr.size()>at&&field(wire.arr[at],"content").rfind(guideMarker,0)==0;}
+struct CycleScript {
+    std::string provider="openai",model="offline-090b";unsigned prompts=6;bool note=true,cycle=true,deferTools=false,snapshots=false;std::size_t maxConversationBytes=0;
+    std::function<std::size_t(unsigned)> readBytes=[](unsigned){return std::size_t(30000);};
+    std::function<V()> completionCheck; // when set, every round replies and the host gate decides
+    std::function<void(unsigned,V&,ark::AssistantConfig&)> beforePrompt; // host changes before prompt p's run
+};
+static std::size_t pixelItems(const V& items){std::size_t n=0;for(const auto& item:items.arr)if(ark::assistant_vision::containsImage(item))++n;return n;}
+struct CycleRuns {std::vector<std::vector<V>> requests;std::vector<ark::AssistantPerformance> perRun;std::vector<std::vector<std::string>> statuses;std::vector<V> summaries;std::vector<std::size_t> hostPixels;V conversation=V::makeArr();};
+// One conversation of scripted prompts with Studio's defaults and a carried state.
+// A prompt reads doc_info and a large object, writes once and replies.
+static CycleRuns runCycle(const CycleScript& script){
+    CycleRuns out;auto config=ark::assistantProviderPreset(script.provider);config.model=script.model;
+    std::map<std::string,std::string> env;if(!script.cycle)env["ARK_CONTEXT_CYCLE"]="0";
+    ark::applyAssistantProjectionDefaults(config,[&](const char* name)->const char*{const auto found=env.find(name);return found==env.end()?nullptr:found->second.c_str();});
+    check(config.contextCycle==script.cycle,"ARK_CONTEXT_CYCLE selects the context cycle");
+    config.onboardingPack=cyclePack;config.deferSpecialistTools=script.deferTools;if(script.maxConversationBytes)config.maxConversationBytes=script.maxConversationBytes;
+    auto state=ark::makeAssistantProjectionState();config.projectionState=state;
+    const auto protocol=config.protocol;const auto tools=cycleTools();unsigned revision=3,captures=0;
+    const std::string png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    for(unsigned p=1;p<=script.prompts;++p){
+        V input=out.conversation;if(script.beforePrompt)script.beforePrompt(p,input,config);
+        V user=V::makeObj();user.set("role",str("user"));user.set("content",str(cyclePrompt(p)));input.arr.push_back(user);
+        if(script.note)ark::assistantNoteUserPrompt(*state);
+        unsigned round=0;std::vector<V> requests;std::vector<std::string> statuses;
+        auto transport=[&](const ark::AssistantConfig&,const V& request,const std::atomic_bool*)->V{requests.push_back(request);
+            const auto tag="r"+std::to_string(p)+"-"+std::to_string(round);const auto id="c"+tag;const unsigned r=round++;const auto reply="Prompt "+std::to_string(p)+" done.";
+            if(script.snapshots)return r==0?cycleRespond(protocol,{{id+"-snap","snapshot",R"({"expected_revision":7})"}},"",tag):cycleRespond(protocol,{},reply,tag);
+            if(script.completionCheck||r>1)return cycleRespond(protocol,{},reply,tag);
+            if(r==0)return cycleRespond(protocol,{{id+"-rev","doc_info",R"({"detail":"revision"})"},{id+"-read","object_context",R"({"ids":[)"+std::to_string(100+p)+R"(],"limit":1})"}},"",tag);
+            return cycleRespond(protocol,{{id+"-write","doc_apply",R"({"expected_revision":)"+std::to_string(revision)+R"(,"commands":[{"op":"feature.add","type":"box","name":"Rib )"+std::to_string(p)+R"("}]})"}},"",tag);};
+        auto execute=[&](const std::string& name,const V& args)->V{V data=V::makeObj();
+            if(name=="doc_apply"){++revision;data.set("revision",V::makeNum(revision));V ids=V::makeArr();ids.arr.push_back(V::makeNum(1000+revision));data.set("created_ids",ids);return ok(data);}
+            if(name=="object_context"){const auto object=(unsigned)args.find("ids")->arr[0].num;data.set("revision",V::makeNum(revision));V objects=V::makeArr(),entry=V::makeObj();entry.set("id",V::makeNum(object));entry.set("notes",str(filler(script.readBytes(p),object)));objects.arr.push_back(entry);data.set("objects",objects);return ok(data);}
+            if(name=="snapshot"){V receipt=json(R"({"isError":false,"structuredContent":{"visual_evidence":{"revision":7,"current_revision":7,"view":"front"}},"content":[{"type":"image","mimeType":"image/png"}]})");
+                V content=*receipt.find("content");content.arr[0].set("data",str(png));receipt.set("content",content);
+                V structured=*receipt.find("structuredContent");V evidence=*structured.find("visual_evidence");evidence.set("label",str("view-"+std::to_string(++captures)));structured.set("visual_evidence",evidence);receipt.set("structuredContent",structured);return receipt;}
+            data.set("revision",V::makeNum(revision));data.set("response_scope",str("revision_status"));return ok(data);};
+        ark::AssistantRetryHooks hooks;if(script.completionCheck)hooks.completionCheck=script.completionCheck;
+        auto run=ark::runAssistant(config,input,tools,execute,[&](const ark::AssistantEvent& event){if(event.kind==ark::AssistantEvent::Status)statuses.push_back(event.text);},nullptr,transport,{},{},hooks);
+        out.conversation=run.conversation;out.requests.push_back(std::move(requests));out.perRun.push_back(run.performance);out.statuses.push_back(std::move(statuses));out.summaries.push_back(ark::assistantProjectionStateSummary(*state));out.hostPixels.push_back(pixelItems(run.conversation));
+    }
+    return out;
+}
+static void cycleUnitChecks(){
+    auto studio=[](std::map<std::string,std::string> env){auto config=ark::assistantProviderPreset("openai");ark::applyAssistantProjectionDefaults(config,[&](const char* name)->const char*{const auto found=env.find(name);return found==env.end()?nullptr:found->second.c_str();});return config.contextCycle;};
+    check(!ark::AssistantConfig{}.contextCycle&&studio({})&&!studio({{"ARK_CONTEXT_CYCLE","0"}})&&studio({{"ARK_CONTEXT_CYCLE","1"}})&&studio({{"ARK_CONTEXT_CYCLE","off"}}),"090B: the cycle is off in the core, on in Studio, and only ARK_CONTEXT_CYCLE=0 turns it off");
+    check(ark::kContextCycleWarmPrompts==3&&ark::kContextCycleCompactions==2,"090B: three warm prompts, then two compactions: five prompts per context");
+    ark::AssistantUsage usage;usage.reportedResponses=1;usage.inputTokens=900;usage.outputTokens=100;usage.totalTokens=1000;
+    check(ark::assistantUsageLabel(usage).find("cached")==std::string::npos,"090B: no cached count unless the provider reports one");
+    usage.cachedInputTokens=640;check(ark::assistantUsageLabel(usage).find("| cached 640")!=std::string::npos,"090B: provider-reported cached input tokens are shown in the usage label");
+    // recentOnly=false never rewrites an earlier snapshot item; the default keeps two.
+    auto snapshotMessage=[](int n){V message=V::makeObj(),content=V::makeArr(),label=V::makeObj(),pixels=V::makeObj();message.set("role",str("user"));label.set("type",str("input_text"));label.set("text",str("ARK snapshot visual evidence "+std::to_string(n)));pixels.set("type",str("input_image"));pixels.set("image_url",str("data:image/png;base64,AAAA"));content.arr.push_back(label);content.arr.push_back(pixels);message.set("content",content);return message;};
+    V history=V::makeArr();for(int n=0;n<3;++n)history.arr.push_back(snapshotMessage(n));const auto before=history.dump();
+    auto kept=history;ark::assistant_vision::prune(kept,8*1024*1024,false);auto pruned=history;ark::assistant_vision::prune(pruned,8*1024*1024);
+    check(kept.dump()==before&&!ark::assistant_vision::containsImage(pruned.arr[0])&&ark::assistant_vision::containsImage(pruned.arr[1])&&ark::assistant_vision::containsImage(pruned.arr[2]),"090B: recentOnly=false keeps every snapshot item; the default keeps the latest two");
+    // The projection header follows the guide pack and the first user message.
+    V wire=V::makeArr();wire.arr.push_back(json(R"({"role":"developer","content":"ARK_PREBAKED_GUIDE_V1\nguide"})"));wire.arr.push_back(json(R"({"role":"user","content":"Task."})"));
+    for(int i=0;i<6;++i){V data=V::makeObj();data.set("revision",V::makeNum(4));data.set("notes",str(filler(20000,900+i)));exchange(wire,"u"+std::to_string(i),"object_context",json(R"({"ids":[)"+std::to_string(i)+"]}"),ok(data));}
+    const auto after=ctx::project(wire,8*1024*1024,30000,nullptr,nullptr,true),legacy=ctx::project(wire,8*1024*1024,30000);
+    check(field(after.arr[0],"content").rfind(guideMarker,0)==0&&after.arr[1].dump()==wire.arr[1].dump()&&field(after.arr[2],"content").rfind(ctx::projectionHeaderPrefix,0)==0,"090B: the projection header follows the guide and the first user message");
+    check(field(legacy.arr[0],"content").rfind(ctx::projectionHeaderPrefix,0)==0,"090B: without headerAfterHead the 083D projection is unchanged");
+    std::size_t headers=0;for(const auto& item:ctx::project(after,8*1024*1024,30000,nullptr,nullptr,true).arr)if(field(item,"content").rfind(ctx::projectionHeaderPrefix,0)==0)++headers;
+    check(headers==1,"090B: projecting a projected wire keeps a single header");
+    // D4: {topic,detail:"guide"} and {topic} of a preloaded topic reuse the guide; detail:"full" runs.
+    auto config=ark::assistantProviderPreset("openai");config.model="offline-090b-guide";config.onboardingPack=cyclePack;std::vector<std::string> executed;unsigned round=0;
+    const auto run=ark::runAssistant(config,str("Use the solids guide."),cycleTools(),[&](const std::string& name,const V& args)->V{executed.push_back(name+":"+field(args,"detail"));return ok(json(R"({"topic":"solids","detail":"full","document_state_included":true,"revision":4})"));},{},nullptr,
+        [&](const ark::AssistantConfig&,const V&,const std::atomic_bool*)->V{switch(round++){
+            case 0:return respond(ark::AssistantProtocol::Responses,{{"g-guide","agent_onboard",R"({"topic":"solids","detail":"guide"})"},{"g-plain","agent_onboard",R"({"topic":"solids"})"}});
+            case 1:return respond(ark::AssistantProtocol::Responses,{{"g-full","agent_onboard",R"({"topic":"solids","detail":"full"})"}});
+            default:return respond(ark::AssistantProtocol::Responses,{},"Guide reused.");}});
+    check(outputFor(run.conversation,"g-guide").find("already_loaded")!=std::string::npos&&outputFor(run.conversation,"g-plain").find("already_loaded")!=std::string::npos,"090B: the recommended {topic,detail:guide} call of a preloaded topic reuses the preloaded guide");
+    check(executed==std::vector<std::string>{"agent_onboard:full"},"090B: detail:full still reaches the host for document state");
+}
+static void contextCycleChecks(){
+    for(const std::string provider:{"openai","deepseek","claude"}){
+        // claude-sonnet-5-5 takes later host notes in place, so Messages keeps tools+system byte-identical.
+        CycleScript script;script.provider=provider;script.prompts=8;if(provider=="claude")script.model="claude-sonnet-5-5";
+        const auto run=runCycle(script);const auto protocol=ark::assistantProviderPreset(provider).protocol;const auto label="090B "+provider+": ";
+        std::vector<std::uint64_t> compactions,clears;for(const auto& p:run.perRun){compactions.push_back(p.contextCompactions);clears.push_back(p.contextClears);}
+        check(compactions==std::vector<std::uint64_t>{0,0,0,1,1,0,0,0}&&clears==std::vector<std::uint64_t>{0,0,0,0,0,1,0,0},label+"exactly two compactions (prompts 4 and 5) and one clear (prompt 6)");
+        auto num=[&](unsigned p,const char* key){return run.summaries.at(p-1).find(key)->num;};
+        check(num(3,"context_prompts")==3&&num(5,"context_prompts")==5&&num(5,"context_compactions")==2&&num(6,"context_prompts")==1&&num(6,"context_serial")==1&&num(6,"context_compactions")==0&&num(8,"context_prompts")==3&&num(8,"pending_user_prompts")==0&&run.summaries.at(5).find("context_handoff")->b,label+"the carried state counts prompts per context and restarts at the clear");
+        for(std::size_t p=0;p<run.requests.size();++p)for(std::size_t k=1;k<run.requests[p].size();++k)check(cycleExtends(run.requests[p][k-1],run.requests[p][k]),label+"requests inside prompt "+std::to_string(p+1)+" are append-only");
+        for(const unsigned p:{2u,3u,7u,8u})check(cycleExtends(run.requests[p-2].back(),run.requests[p-1].front()),label+"warm prompt "+std::to_string(p)+" repeats the previous request byte for byte before its new input");
+        for(const unsigned p:{4u,5u,6u})check(!cycleExtends(run.requests[p-2].back(),run.requests[p-1].front()),label+"prompt "+std::to_string(p)+" opens a boundary");
+        for(const auto& requests:run.requests)for(const auto& request:requests)check(guideFirst(request,protocol),label+"the guide pack stays the first history item");
+        // A compaction keeps instructions, tools, system and the leading items.
+        const std::size_t lead=protocol==ark::AssistantProtocol::Responses?2:protocol==ark::AssistantProtocol::ChatCompletions?3:0;
+        for(const unsigned p:{4u,5u}){const auto& before=run.requests[p-2].back();const auto& after=run.requests[p-1].front();bool same=cycleStatic(before)==cycleStatic(after);
+            for(std::size_t i=0;i<lead;++i)same=same&&cycleWire(before).arr.at(i).dump()==cycleWire(after).arr.at(i).dump();
+            if(protocol==ark::AssistantProtocol::Messages)same=same&&cycleWire(before).arr.at(0).find("content")->arr.at(0).dump()==cycleWire(after).arr.at(0).find("content")->arr.at(0).dump();
+            check(same&&cycleWire(after).dump().find(ctx::projectionHeaderPrefix)!=std::string::npos,label+"compaction at prompt "+std::to_string(p)+" keeps instructions, tools, guide and first user message byte-identical");}
+        check(!ledgerText(run.requests[4].front()).empty()&&ledgerText(run.requests[3].front()).empty(),label+"the second compaction is the task-ledger roll-up");
+        // The clear: guide pack, host-built handoff, new prompt.
+        const auto texts=wireTexts(cycleWire(run.requests[5].front()));std::string handoffText;
+        for(const auto& text:texts)if(text.rfind(ctx::historicalEvidencePrefix,0)==0&&text.find("ark.context-handoff.v1")!=std::string::npos)handoffText=text;
+        check(!handoffText.empty(),label+"the clear opens the new context with the host-built handoff");
+        const auto handoff=json(handoffText.substr(std::strlen(ctx::historicalEvidencePrefix)));
+        check(field(handoff,"schema")=="ark.context-handoff.v1"&&handoff.find("task_ledger")&&handoff.find("task_ledger")->find("committed_writes")->arr.size()==5&&field(*handoff.find("last_assistant_reply"),"text")=="Prompt 5 done."&&handoff.find("last_observed_document")&&field(handoff,"note").find("doc_info")!=std::string::npos,label+"the handoff carries the task ledger, the last reply, the observed document and the doc_info rule");
+        bool recent=false;for(const auto& row:handoff.find("recent_user_inputs")->arr)recent=recent||field(row,"text")==cyclePrompt(5);
+        check(recent&&field(*handoff.find("first_user_input"),"text")==cyclePrompt(1),label+"the handoff keeps the user's first and latest requests verbatim");
+        bool oldPrompt=false,newPrompt=false;for(const auto& text:texts){for(unsigned k=1;k<6;++k)oldPrompt=oldPrompt||text==cyclePrompt(k);newPrompt=newPrompt||text==cyclePrompt(6);}
+        check(!oldPrompt&&newPrompt,label+"after the clear the wire holds the handoff and the new prompt, not the earlier turns");
+        if(protocol==ark::AssistantProtocol::Responses){const auto& wire=cycleWire(run.requests[5].front());check(field(wire.arr.at(1),"content").rfind(ctx::historicalEvidencePrefix,0)==0&&field(wire.arr.at(2),"content")==cyclePrompt(6),label+"the cleared wire is the guide pack, the handoff and the new prompt");
+            for(const auto& requests:run.requests)for(const auto& request:requests){std::set<std::string> calls;bool paired=true;for(const auto& item:cycleWire(request).arr){if(field(item,"type")=="function_call")calls.insert(field(item,"call_id"));if(field(item,"type")=="function_call_output")paired=paired&&calls.count(field(item,"call_id"))!=0;}check(paired,label+"every tool result follows its call on the wire");}}
+        for(std::size_t p=6;p<=run.requests.size();++p)for(const auto& request:run.requests[p-1]){const auto dump=request.dump();for(unsigned k=1;k<6;++k)check(dump.find("090b-r"+std::to_string(k)+"-")==std::string::npos,label+"no reasoning or thinking from before the floor is replayed");}
+        check(run.requests[5].back().dump().find("090b-r6-0")!=std::string::npos,label+"reasoning inside the new context is still replayed");
+        check(std::any_of(run.statuses[5].begin(),run.statuses[5].end(),[](const std::string& s){return s.find("host-built handoff")!=std::string::npos;})&&std::any_of(run.statuses[3].begin(),run.statuses[3].end(),[](const std::string& s){return s.find("context-cycle boundary")!=std::string::npos;}),label+"each boundary is reported");
+        const auto host=run.conversation.dump();
+        check(host.find("ark.context-handoff.v1")==std::string::npos&&host.find(ctx::projectionHeaderPrefix)==std::string::npos&&host.find(cyclePrompt(1))!=std::string::npos,label+"host history is never truncated or rewritten by the cycle");
+        // Off switch: noting prompts changes nothing, no boundary opens, and the warm prompts are identical.
+        auto offScript=script;offScript.cycle=false;offScript.prompts=6;const auto off=runCycle(offScript);auto unnoted=offScript;unnoted.note=false;const auto plain=runCycle(unnoted);
+        bool same=off.requests.size()==plain.requests.size();for(std::size_t p=0;same&&p<off.requests.size();++p){same=off.requests[p].size()==plain.requests[p].size();for(std::size_t k=0;same&&k<off.requests[p].size();++k)same=off.requests[p][k].dump()==plain.requests[p][k].dump();}
+        bool counters=true;for(const auto& p:off.perRun)counters=counters&&!p.contextCompactions&&!p.contextClears;
+        check(same&&counters&&off.summaries.back().find("context_prompts")->num==0&&off.summaries.back().find("pending_user_prompts")->num==6,label+"ARK_CONTEXT_CYCLE=0: noted prompts change no request and open no boundary");
+        for(unsigned p=1;p<=3;++p){check(run.requests[p-1].size()==off.requests[p-1].size(),label+"warm prompts take the same rounds with the cycle off");for(std::size_t k=0;k<run.requests[p-1].size();++k)check(run.requests[p-1][k].dump()==off.requests[p-1][k].dump(),label+"warm prompts send exactly the requests of the off switch");}
+        check(run.requests[3].front().dump()!=off.requests[3].front().dump(),label+"the scheduled compaction is the first difference from the off switch");
+        std::cout<<"CONTEXT_CYCLE_090B {\"provider\":\""<<provider<<"\",\"prompt5_first_request_bytes\":"<<run.requests[4].front().dump().size()<<",\"prompt5_off_first_request_bytes\":"<<off.requests[4].front().dump().size()<<",\"prompt6_first_request_bytes\":"<<run.requests[5].front().dump().size()<<",\"handoff_bytes\":"<<handoffText.size()<<",\"host_history_bytes\":"<<run.conversation.dump().size()<<"}\n";
+    }
+    // A byte-limit projection in the warm phase counts as one of the two compactions.
+    {CycleScript script;script.prompts=5;script.maxConversationBytes=150*1024;script.readBytes=[](unsigned p){return std::size_t(p==3?120000:20000);};
+        const auto run=runCycle(script);std::vector<std::uint64_t> compactions;for(const auto& p:run.perRun)compactions.push_back(p.contextCompactions);
+        check(compactions==std::vector<std::uint64_t>{0,0,1,1,0},"090B: a byte-limit projection in the warm phase counts as a compaction; prompt 4 takes the other one and prompt 5 none");
+        check(run.summaries[2].find("context_compactions")->num==1&&run.summaries[3].find("context_compactions")->num==2&&run.summaries[4].find("context_compactions")->num==2&&run.summaries[4].find("context_prompts")->num==5,"090B: the carried counters record the forced compaction");
+        for(const auto& requests:run.requests)for(const auto& request:requests)check(request.dump().size()<=150*1024,"090B: every request respects the byte limit");
+        check(std::any_of(run.statuses[2].begin(),run.statuses[2].end(),[](const std::string& s){return s.find("context-cycle boundary")!=std::string::npos;}),"090B: the forced compaction is reported");}
+    // D1: snapshot pixels leave the wire only at a boundary, never inside a phase.
+    // Host history keeps the pixels the wire copies verbatim plus the latest two;
+    // the frozen wire holds its own copy, so omitting older host pixels never changes it.
+    for(const bool cycle:{true,false}){CycleScript script;script.prompts=4;script.snapshots=true;script.cycle=cycle;const auto run=runCycle(script);
+        if(cycle){check(run.hostPixels==std::vector<std::size_t>{1,2,3,2},"090B: host history keeps snapshot pixels while the wire copies them, then only the latest two");
+            check(cycleExtends(run.requests[1].back(),run.requests[2].front())&&pixelItems(cycleWire(run.requests[2].back()))==3,"090B: warm prompts carry every snapshot byte for byte");
+            check(pixelItems(cycleWire(run.requests[3].front()))==2&&run.perRun[3].contextCompactions==1,"090B: the compaction keeps the pixels of the latest two snapshots");
+            check(cycleExtends(run.requests[3][0],run.requests[3][1])&&pixelItems(cycleWire(run.requests[3][1]))==3,"090B: omitting older host pixels after the compaction leaves the frozen wire unchanged");}
+        else check(run.hostPixels==std::vector<std::size_t>{1,2,2,2},"090B off: the host keeps the pixels of the latest two snapshots, as before");}
+    // In context 2, host changes to earlier items keep the floor, the serial and
+    // the handoff, and nothing from before the floor is replayed.
+    for(const std::string change:{"oldest-pixels","all-pixels","guide","edit"}){
+        CycleScript script;script.prompts=7;script.snapshots=true;
+        script.beforePrompt=[&change](unsigned p,V& input,ark::AssistantConfig& config){if(p!=7)return;
+            if(change=="oldest-pixels"){for(auto& item:input.arr)if(ark::assistant_vision::containsImage(item)){ark::assistant_vision::omitPixels(item);break;}}
+            else if(change=="all-pixels"){for(auto& item:input.arr)if(ark::assistant_vision::containsImage(item))ark::assistant_vision::omitPixels(item);}
+            else if(change=="guide")config.onboardingPack=R"({"topics":[{"topic":"overview","rules":["Refreshed 090B guide for a new build."]}]})";
+            else for(std::size_t i=input.arr.size();i-->0;)if(field(input.arr[i],"type")=="function_call_output"){input.arr[i].set("output",str(R"({"isError":false,"structuredContent":{"host_edited_receipt":true}})"));break;}}; // after the floor, before the last request's end
+        const auto run=runCycle(script);const auto label="090B context 2 after "+change+": ";
+        const auto& before=run.summaries[5];const auto& after=run.summaries[6];
+        check(after.find("context_serial")->num==1&&after.find("context_floor")->num==before.find("context_floor")->num&&after.find("context_handoff")->b&&after.find("context_prompts")->num==2,label+"the floor, the serial, the handoff and the prompt count are kept");
+        check(after.find("clean_starts")->num==(change=="edit"?1:0)&&run.perRun[6].contextCompactions==0&&run.perRun[6].contextClears==0,label+"no boundary opens; only an edit after the floor rebuilds the frozen wire");
+        for(const auto& request:run.requests[6]){const auto texts=wireTexts(cycleWire(request));const auto dump=request.dump();
+            for(unsigned k=1;k<6;++k){check(std::find(texts.begin(),texts.end(),cyclePrompt(k))==texts.end()&&dump.find("090b-r"+std::to_string(k)+"-")==std::string::npos,label+"nothing from before the floor is replayed");}
+            check(field(cycleWire(request).arr.at(1),"content").find("ark.context-handoff.v1")!=std::string::npos,label+"the handoff still opens the context");}
+        const auto& last=cycleWire(run.requests[5].back());const auto& next=cycleWire(run.requests[6].front());
+        if(change=="oldest-pixels")check(cycleExtends(run.requests[5].back(),run.requests[6].front()),label+"the next request still extends the previous one byte for byte");
+        if(change=="guide"){bool same=next.arr.size()>last.arr.size();for(std::size_t i=1;same&&i<last.arr.size();++i)same=last.arr[i].dump()==next.arr[i].dump();
+            check(field(next.arr.at(0),"content").find("Refreshed 090B guide")!=std::string::npos&&same,label+"the refreshed guide replaces item 0 and the rest of the frozen wire is unchanged");}
+        if(change=="edit")check(run.requests[6].front().dump().find("host_edited_receipt")!=std::string::npos,label+"the rebuilt wire carries the edited item");
+        // A snapshot whose pixels were omitted is never taken for user input.
+        const auto texts=wireTexts(cycleWire(run.requests[5].front()));std::string handoffText;for(const auto& text:texts)if(text.find("ark.context-handoff.v1")!=std::string::npos)handoffText=text;
+        const auto handoff=json(handoffText.substr(std::strlen(ctx::historicalEvidencePrefix)));bool snapshotInput=false;
+        for(const auto& row:handoff.find("recent_user_inputs")->arr)snapshotInput=snapshotInput||field(row,"text").rfind(ark::assistant_vision::snapshotLabelPrefix,0)==0;
+        check(!snapshotInput&&field(*handoff.find("first_user_input"),"text")==cyclePrompt(1)&&field(cycleWire(run.requests[5].front()).arr.at(2),"content")==cyclePrompt(6),label+"snapshot observations without pixels are not user input");
+    }
+    // Notes are tied to user inputs that reach the conversation.
+    {auto config=ark::assistantProviderPreset("openai");config.model="offline-090b-notes";config.contextCycle=true;auto state=ark::makeAssistantProjectionState();config.projectionState=state;
+        auto transport=[](const ark::AssistantConfig&,const V&,const std::atomic_bool*)->V{return respond(ark::AssistantProtocol::Responses,{},"Done.");};
+        auto execute=[](const std::string&,const V&)->V{return ok(V::makeObj());};
+        ark::assistantNoteUserPrompt(*state); // noted, then the host replaced the conversation before any request
+        ark::assistantNoteUserPrompt(*state);
+        auto first=ark::runAssistant(config,str("New conversation: first prompt."),cycleTools(),execute,{},nullptr,transport);
+        auto summary=ark::assistantProjectionStateSummary(*state);
+        check(summary.find("context_prompts")->num==1&&summary.find("pending_user_prompts")->num==0,"090B: a note left by a replaced conversation does not count in the new one");
+        V input=first.conversation;input.arr.push_back(json(R"({"role":"user","content":"Second prompt."})"));
+        ark::assistantNoteUserPrompt(*state);ark::assistantNoteUserPrompt(*state); // the second note's steering is later rejected
+        ark::runAssistant(config,input,cycleTools(),execute,{},nullptr,transport);summary=ark::assistantProjectionStateSummary(*state);
+        check(summary.find("context_prompts")->num==2&&summary.find("pending_user_prompts")->num==1,"090B: a request takes one note per unseen user input");
+        ark::assistantRetractUserPrompt(*state);
+        check(ark::assistantProjectionStateSummary(*state).find("pending_user_prompts")->num==0,"090B: a rejected message's note can still be retracted");}
+    // D2: BOM-recovery tools, once offered, stay advertised until the next boundary.
+    for(const bool cycle:{true,false}){unsigned gates=0;CycleScript script;script.prompts=4;script.cycle=cycle;script.deferTools=true;
+        script.completionCheck=[&gates]{return ++gates==1?json(R"({"allowed":false,"error":"BOM review required.","progress_key":"bom-090b"})"):json(R"({"allowed":true})");};
+        const auto run=runCycle(script);auto offers=[](const V& request){return request.find("tools")->dump().find("\"bom_inspect\"")!=std::string::npos;};
+        check(!offers(run.requests[0].front())&&offers(run.requests[0].back()),"090B: a rejected completion offers the BOM-recovery tools");
+        if(cycle){check(offers(run.requests[1].front())&&offers(run.requests[2].front())&&cycleExtends(run.requests[0].back(),run.requests[1].front())&&cycleExtends(run.requests[1].back(),run.requests[2].front()),"090B: once offered, the BOM-recovery tools stay advertised and the warm requests stay byte-identical");
+            check(!offers(run.requests[3].front())&&run.perRun[3].contextCompactions==1,"090B: the next scheduled boundary drops them");}
+        else check(!offers(run.requests[1].front()),"090B off: the next run drops the BOM-recovery tools, as before");}
+}
 int main(){
     try{
         studioDefaultChecks();
@@ -425,6 +641,8 @@ int main(){
         ledgerBytesChecks();
         graphBelowThresholdChecks();
         longRunChecks();
+        cycleUnitChecks();
+        contextCycleChecks();
         std::cout<<"CONTEXT_EPOCHS_083D checks="<<checks<<" passed\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAILED after "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
 }

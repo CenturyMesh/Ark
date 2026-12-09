@@ -467,6 +467,73 @@ static void compactionRestartChecks(){
         check(cli->sessions.size()==1&&run.text=="Small history"&&std::any_of(statuses.begin(),statuses.end(),[](const std::string& s){return s.find("no host tool exchange is older than ARK's recency window")!=std::string::npos;}),"with nothing to roll up the session continues and says why");
     }
 }
+// ---------------------------------------------------------------- 090B: context cycle on CLI routes and team roles
+// Claude Code starts one CLI session per prompt; the cycle decides what each
+// session start carries: the retained context while warm, the compaction on
+// prompts 4 and 5, the handoff from prompt 6.
+static void cycleSessionStartChecks(){
+    const auto tools=roleTools();auto cli=std::make_shared<cc::Cli>();const unsigned prompts=7;
+    for(unsigned p=1;p<=prompts;++p)cli->scripts.push_back({"object_context","final:Prompt "+std::to_string(p)+" done."});
+    auto config=cc::config(cli);config.contextCycle=true;auto state=ark::makeAssistantProjectionState();config.projectionState=state;unsigned reads=0;
+    auto execute=[&](const std::string& name,const V&)->V{V data=V::makeObj();data.set("revision",V::makeNum(7));if(name=="object_context")data.set("notes",str(filler(30000,++reads)));return ok(data);};
+    auto promptText=[](unsigned p){return "CLI prompt "+std::to_string(p)+": detail the next rib.";};
+    V conversation=V::makeArr();std::vector<ark::AssistantPerformance> perRun;std::vector<V> wires;
+    for(unsigned p=1;p<=prompts;++p){
+        V input=conversation;V user=V::makeObj();user.set("role",str("user"));user.set("content",str(promptText(p)));input.arr.push_back(user);
+        ark::assistantNoteUserPrompt(*state);const auto run=ark::runAssistant(config,input,tools,execute);
+        check(run.text=="Prompt "+std::to_string(p)+" done.","090B Claude Code: every prompt completes");
+        conversation=run.conversation;perRun.push_back(run.performance);wires.push_back(cc::firstWire(*cli->sessions.at(p-1)));
+    }
+    std::vector<std::uint64_t> compactions,clears;for(const auto& p:perRun){compactions.push_back(p.contextCompactions);clears.push_back(p.contextClears);}
+    check(compactions==std::vector<std::uint64_t>{0,0,0,1,1,0,0}&&clears==std::vector<std::uint64_t>{0,0,0,0,0,1,0},"090B Claude Code: session starts compact at prompts 4 and 5 and clear at prompt 6");
+    for(const unsigned p:{1u,2u,3u})check(!hasContentPrefix(wires[p-1],"ARK_REQUEST_HISTORY_PROJECTION_V1")&&!hasContentPrefix(wires[p-1],"ARK_ACP_INSPECT_REQUIRED"),"090B Claude Code: a warm session start carries the full retained context");
+    for(const unsigned p:{2u,3u,7u})check(extendsItems(wires[p-2],wires[p-1]),"090B Claude Code: a warm session start repeats the previous start's context unchanged, then the new input");
+    check(hasContentPrefix(wires[3],"ARK_REQUEST_HISTORY_PROJECTION_V1")&&ledgerCount(wires[3])==0&&ledgerCount(wires[4])==1,"090B Claude Code: prompt 4 starts from the compacted projection, prompt 5 from the task-ledger roll-up");
+    check(field(wires[3].arr.at(0),"content")==promptText(1)&&field(wires[4].arr.at(0),"content")==promptText(1),"090B Claude Code: the first user message keeps its place before the projection header");
+    const auto& cleared=wires[5];bool oldPrompt=false,newPrompt=false;
+    for(const auto& item:cleared.arr){const auto content=field(item,"content");for(unsigned k=1;k<6;++k)oldPrompt=oldPrompt||content==promptText(k);newPrompt=newPrompt||content==promptText(6);}
+    const auto first=field(cleared.arr.at(0),"content");
+    check(first.rfind(ctx::historicalEvidencePrefix,0)==0&&first.find("ark.context-handoff.v1")!=std::string::npos&&newPrompt&&!oldPrompt,"090B Claude Code: prompt 6 starts a new session from the handoff and the new prompt only");
+    check(hasContentPrefix(cleared,"ARK_ACP_INSPECT_REQUIRED: ARK started this CLI session from a host-built context handoff"),"090B Claude Code: a session started from a handoff requires a fresh doc_info before writing");
+    const auto summary=ark::assistantProjectionStateSummary(*state);
+    check(summary.find("context_prompts")->num==2&&summary.find("context_serial")->num==1&&summary.find("context_handoff")->b,"090B Claude Code: the carried state is in the second context");
+    for(unsigned p=1;p<=prompts;++p)check(conversation.dump().find(promptText(p))!=std::string::npos,"090B Claude Code: host history keeps every prompt");
+    std::cout<<"CONTEXT_ROUTES_090B_CLAUDE {\"history_bytes\":"<<conversation.dump().size()<<",\"prompt3_start_bytes\":"<<cli->sessions[2]->prompts[0].size()<<",\"prompt4_start_bytes\":"<<cli->sessions[3]->prompts[0].size()<<",\"prompt5_start_bytes\":"<<cli->sessions[4]->prompts[0].size()<<",\"prompt6_start_bytes\":"<<cli->sessions[5]->prompts[0].size()<<"}\n";
+}
+// With the context cycle, a same-session ACP continuation carries the write
+// contract and the new host input only; with it off, today's full prompt.
+static void acpContinuationChecks(){
+    for(const bool cycle:{true,false}){
+        const auto tools=roleTools();auto state=std::make_shared<acp::State>();state->script={"doc_info"};unsigned gates=0;
+        ark::AssistantRetryHooks hooks;hooks.completionCheck=[&gates]{return ++gates==1?json(R"({"allowed":false,"error":"BOM review required before completion."})"):json(R"({"allowed":true})");};
+        auto config=acp::config(state);config.contextCycle=cycle;
+        ark::runAssistant(config,json(R"([{"role":"user","content":"Check the housing."}])"),tools,[](const std::string&,const V&){V data=V::makeObj();data.set("revision",V::makeNum(7));return ok(data);},{},nullptr,{},{},{},hooks);
+        check(state->prompts.size()==2&&state->prompts[0].find("Registered role tools and exact input schemas")!=std::string::npos,"ACP: the session's first prompt carries the catalogue and instructions");
+        const auto& next=state->prompts[1];
+        if(cycle)check(next.find("Registered role tools")==std::string::npos&&next.find("ark__")!=std::string::npos&&next.find("expected_revision")!=std::string::npos&&next.find("doc_info")!=std::string::npos&&next.find("New ARK host input since your last reply:\n")!=std::string::npos&&next.find("BOM review required before completion.")!=std::string::npos,"090B ACP: a same-session continuation restates the write contract and carries the new input without the catalogue");
+        else check(next.find("Registered role tools and exact input schemas")!=std::string::npos&&next.find("BOM review required before completion.")!=std::string::npos,"ACP with the cycle off: a continuation keeps today's full prompt");
+    }
+}
+// A team role's cycle advances on real user input to that role only.
+static void teamCycleChecks(){
+    const auto trace=traceFile("team-090b");std::filesystem::remove(std::filesystem::path(trace));setEnv("ARK_ASSISTANT_TRACE",trace);
+    ark::AgentTeam team;ark::AgentTeamConfig config;std::mutex mutex;
+    for(const std::string id:{"lead","helper"}){ark::AgentTeamRole role;role.id=id;role.label=id;role.instructions="Detail one chassis rib per turn.";role.canWrite=id=="lead";role.discipline=id=="lead"?ark::AgentTeamDiscipline::Orchestrator:ark::AgentTeamDiscipline::General;
+        role.assistant=ark::assistantProviderPreset("openai");role.assistant.model="offline-090b-team";role.assistant.contextCycle=true;
+        role.transport=[&mutex](const ark::AssistantConfig& cfg,const V&,const std::atomic_bool*)->V{std::lock_guard lock(mutex);if(!cfg.projectionState||!cfg.contextCycle)throw std::runtime_error("team role run without its context cycle");return respondResponses({},"Turn done.");};
+        config.roles.push_back(role);}
+    auto executor=[](const std::string&,const V&)->V{V data=V::makeObj();data.set("revision",V::makeNum(5));return ok(data);};
+    team.start(config,"Detail the chassis ribs.",ark::AgentSession::tools(),executor);check(team.waitIdleFor(20s),"090B team: the first turns complete");
+    check(team.send("helper","lead","Rib 2 geometry is ready for integration."),"090B team: teammate mail is delivered");check(team.waitIdleFor(20s),"090B team: the mail turn completes");
+    check(team.steer("Continue with rib 3.","lead"),"090B team: user steering is delivered");check(team.waitIdleFor(20s),"090B team: the steered turn completes");
+    // The helper's next user prompt counts once: steering the lead noted nothing for
+    // it, although its inbox now holds several user-role teammate updates.
+    check(team.steer("Review rib 3.","helper"),"090B team: user steering to the helper is delivered");check(team.waitIdleFor(20s),"090B team: the helper's steered turn completes");
+    setEnv("ARK_ASSISTANT_TRACE","");
+    std::map<std::string,std::vector<double>> counted;for(const auto& row:traceRows(trace))if(row.find("provider_round")&&row.find("context_prompts"))counted[field(row,"role")].push_back(row.find("context_prompts")->num);
+    std::filesystem::remove(std::filesystem::path(trace));
+    check(counted["lead"]==std::vector<double>{1,1,2}&&counted["helper"]==std::vector<double>{1,2},"090B team: a role's prompt counter moves on user input to that role only, never on teammate mail or another role's steering");
+}
 int main(){
     try{
         optionChecks();
@@ -475,6 +542,9 @@ int main(){
         claudeSessionStartChecks();
         acpSessionStartChecks();
         compactionRestartChecks();
+        cycleSessionStartChecks();
+        acpContinuationChecks();
+        teamCycleChecks();
         std::cout<<"CONTEXT_ROUTES_083D checks="<<checks<<" passed\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAILED after "<<checks<<" checks: "<<error.what()<<"\n";return 1;}
 }

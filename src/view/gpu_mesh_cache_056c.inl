@@ -67,7 +67,9 @@ static std::string displayMeshIdentity078(const Mesh& mesh){
     std::string identity=prefix;for(auto bytes:{view(mesh.pos),view(mesh.idx),view(mesh.nrm)})if(!bytes.empty())identity.append(bytes);return iterationSha256(identity);
 }
 enum class MeshUploadUse { Scene, ScreenDetail };
-static bool uploadMesh(GPUMesh& gm,const Mesh& mesh,MeshUploadUse use=MeshUploadUse::Scene){
+// 090B: preparedIdentity is displayMeshIdentity078(mesh) computed off the UI thread
+// by scene preparation for this exact mesh; null computes it here as before.
+static bool uploadMesh(GPUMesh& gm,const Mesh& mesh,MeshUploadUse use=MeshUploadUse::Scene,const std::string* preparedIdentity=nullptr){
     // Auxiliary zoom buffers never describe the CPU mesh or its face spans.
     auto uploadSerial=[&]()->std::uint64_t{return use==MeshUploadUse::Scene?++g_displayMeshSerial:0;};
     GLint previousVao=0,previousArray=0;bool bindingsKnown=false;
@@ -83,7 +85,7 @@ static bool uploadMesh(GPUMesh& gm,const Mesh& mesh,MeshUploadUse use=MeshUpload
     const size_t colorBytes=mesh.hasVertexColors()?mesh.vertCount()*4:0;
     const size_t vertexBytes=mesh.vertCount()*sizeof(PackedDisplayVertex056)+colorBytes,indexBytes=mesh.idx.size()*sizeof(u32);
     // Source normals are hashed before display quantization, exactly as before.
-    const std::string key=displayMeshIdentity078(mesh);
+    const std::string key=preparedIdentity&&!preparedIdentity->empty()?*preparedIdentity:displayMeshIdentity078(mesh);
     if(gm.vao&&gm.cacheKey==key){++g_displayMeshHits056;return true;}
     // Acquire before releasing the old handle, so an idle target cannot be
     // evicted by that release when the cache is at its limit.

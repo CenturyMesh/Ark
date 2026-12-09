@@ -32,7 +32,7 @@ static void applyViewportAntialiasing056(){
     }
     glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,viewX,winH-viewY-viewH,viewW,viewH);
     glDisable(GL_DEPTH_TEST);glDisable(GL_BLEND);glUseProgram(g_viewportAaProgram056);
-    glUniform1i(glGetUniformLocation(g_viewportAaProgram056,"scene"),0);glUniform1i(glGetUniformLocation(g_viewportAaProgram056,"quality"),g_antialiasing);
-    glUniform2f(glGetUniformLocation(g_viewportAaProgram056,"res"),(float)viewW,(float)viewH);glUniform2f(glGetUniformLocation(g_viewportAaProgram056,"origin"),(float)viewX,(float)(winH-viewY-viewH));
+    glUniform1i(UNIFORM_ONCE_090B(g_viewportAaProgram056,"scene"),0);glUniform1i(UNIFORM_ONCE_090B(g_viewportAaProgram056,"quality"),g_antialiasing);
+    glUniform2f(UNIFORM_ONCE_090B(g_viewportAaProgram056,"res"),(float)viewW,(float)viewH);glUniform2f(UNIFORM_ONCE_090B(g_viewportAaProgram056,"origin"),(float)viewX,(float)(winH-viewY-viewH));
     glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);glEnable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 }

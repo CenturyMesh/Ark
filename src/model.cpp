@@ -4,6 +4,7 @@
 #include "ark/media_044b.hpp"
 #include <cctype>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -24,8 +25,12 @@ bool featureConsumesInputBodies(const Feature& feature){return feature.type!=Fea
 bool featureConsumesInputBody(const Feature& feature,size_t index){
     if(!featureConsumesInputBodies(feature))return false;
     if(index==2&&feature.type==FeatureType::NativeSolid&&featureOperation(feature)=="curve_pattern")return false;
+    // 090B: a path curve stays visible after a pipe; derived curves and split
+    // tools read their sources without consuming them.
+    if(feature.type==FeatureType::NativeSolid){const auto op=featureOperation(feature);if((op=="pipe"&&index==0)||(op=="pipe_cut"&&index==1))return false;}
+    if(feature.type==FeatureType::Curve)if(const auto* op=feature.nativeSpec.find("op");op&&op->t==arkjson::Value::Str){static const std::set<std::string> derived{"iso_curve","edge_curve","boundary_curve","intersect","project_normal","offset_curve"};if(derived.count(op->str))return false;}
     if(feature.type==FeatureType::SurfaceEdit){const auto* operation=feature.nativeSpec.find("op");if(operation&&(operation->asStr()=="curve_network"||(operation->asStr()=="multi_trim"&&index+1==feature.inputs.size())||(operation->asStr()=="match_boundary"&&index==1)))return false;}
-    if(index==1&&feature.type==FeatureType::SurfaceEdit){const auto* op=feature.nativeSpec.find("op");if(op&&(op->asStr()=="trim_tool"||(op->asStr()=="deform_poles"&&feature.nativeSpec.find("glue"))))return false;}
+    if(index==1&&feature.type==FeatureType::SurfaceEdit){const auto* op=feature.nativeSpec.find("op");if(op&&(op->asStr()=="trim_tool"||op->asStr()=="split"||(op->asStr()=="deform_poles"&&feature.nativeSpec.find("glue"))))return false;}
     // A support supplies a boundary derivative; it is not joined into the patch.
     if(feature.type==FeatureType::SurfaceFill&&index<feature.inputs.size())if(const auto* constraints=feature.nativeSpec.find("constraints"))for(const auto& c:constraints->arr)if(const auto* support=c.find("support");support&&support->t==arkjson::Value::Num&&support->num==(double)feature.inputs[index])return false;
     return true;

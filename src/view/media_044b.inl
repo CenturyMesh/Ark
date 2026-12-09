@@ -60,10 +60,10 @@ static GLuint materialTexture044B(const Appearance& a){
     if(texture){glBindTexture(GL_TEXTURE_2D,texture);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);}return texture;
 }
 static void setPatternUniforms044B(const Appearance& a){
-    const int kind=std::max(0,appearancePatternKind044B(a.pattern));glUniform1f(glGetUniformLocation(pSolid,"patternKind"),(float)kind);if(!kind)return;
-    glUniform1f(glGetUniformLocation(pSolid,"patternScale"),(float)a.patternScaleMm);glUniform1f(glGetUniformLocation(pSolid,"patternAngle"),(float)a.patternAngleDeg);glUniform1f(glGetUniformLocation(pSolid,"patternContrast"),(float)a.patternContrast);
-    glUniform1f(glGetUniformLocation(pSolid,"patternColorSet"),a.patternColorSet?1.f:0.f);glUniform3f(glGetUniformLocation(pSolid,"patternColor"),(float)a.patternColor.x,(float)a.patternColor.y,(float)a.patternColor.z);
+    const int kind=std::max(0,appearancePatternKind044B(a.pattern));glUniform1f(UNIFORM_ONCE_090B(pSolid,"patternKind"),(float)kind);if(!kind)return;
+    glUniform1f(UNIFORM_ONCE_090B(pSolid,"patternScale"),(float)a.patternScaleMm);glUniform1f(UNIFORM_ONCE_090B(pSolid,"patternAngle"),(float)a.patternAngleDeg);glUniform1f(UNIFORM_ONCE_090B(pSolid,"patternContrast"),(float)a.patternContrast);
+    glUniform1f(UNIFORM_ONCE_090B(pSolid,"patternColorSet"),a.patternColorSet?1.f:0.f);glUniform3f(UNIFORM_ONCE_090B(pSolid,"patternColor"),(float)a.patternColor.x,(float)a.patternColor.y,(float)a.patternColor.z);
 }
-static void clearPatternUniforms044B(){glUniform1f(glGetUniformLocation(pSolid,"patternKind"),0.f);}
+static void clearPatternUniforms044B(){glUniform1f(UNIFORM_ONCE_090B(pSolid,"patternKind"),0.f);}
 // Text for the stamp/material dialogs and diagnostics.
 static std::string mediaStatus044B(const std::string& assetName){for(const auto& [key,player]:g_mediaPlayers044B)if(key.rfind(assetName+"|",0)==0&&!player.status.empty())return player.status;return "not drawn yet";}

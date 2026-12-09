@@ -19,10 +19,17 @@ if(sceneCacheUiTest){
         g_sceneReuseEnabled=true;invoke("doc_new",V::makeObj());g_assistantDockOpen=false;layout();
         invoke("doc_apply",parse(R"({"commands":[{"op":"feature.add","name":"Cache box","type":"native_solid","native":{"op":"box"},"p":{"width":20,"depth":10,"height":8}},{"op":"feature.add","name":"Cache cylinder","type":"native_solid","native":{"op":"cylinder"},"p":{"radius":4,"height":12}},{"op":"assembly.add","name":"Box occurrence","feature":1},{"op":"assembly.add","name":"Cylinder occurrence","feature":2,"p":{"tx":60}}]})"));
         check(g_cpuMeshes.size()==2&&g_sceneRebuiltParts==2,"Native fixture must build both independent definitions");
+        // 090B: identity, edge quads and report prepared on the pool equal the serial functions on the displayed data.
+        auto preparedParity=[&](const char* message){for(size_t part=0;part<g_cpuMeshes.size();++part){const auto serial=analyzeMesh(g_cpuMeshes[part]);
+            check(g_meshes[part].cacheKey==displayMeshIdentity078(g_cpuMeshes[part])&&part<g_edgeLines.size()&&(size_t)g_edgeLines[part].verts==edgeQuadVertices090B(g_partPicks[part]).size()/8&&
+                  g_reports[part].area==serial.area&&g_reports[part].signedVolume==serial.signedVolume&&g_reports[part].triangles==serial.triangles&&g_reports[part].edges==serial.edges,message);}};
+        preparedParity("Two prepared definitions differ from their serial identity, edge quads or report");
         const auto boxSerial=g_meshes[partOf(1)].serial,cylinderSerial=g_meshes[partOf(2)].serial;rebuildScene();
         check(g_sceneReusedParts==2&&g_sceneRebuiltParts==0&&g_meshes[partOf(1)].serial==boxSerial&&g_meshes[partOf(2)].serial==cylinderSerial,"Unchanged scene did not preserve both GPU representations");
         apply(parse(R"({"op":"feature.edit","id":1,"p":{"width":24}})"));
-        check(g_sceneRebuiltParts==1&&g_sceneReusedParts==1&&g_meshes[partOf(1)].serial!=boxSerial&&g_meshes[partOf(2)].serial==cylinderSerial,"Native edit invalidation must follow the changed definition");equivalentFullRebuild();
+        check(g_sceneRebuiltParts==1&&g_sceneReusedParts==1&&g_meshes[partOf(1)].serial!=boxSerial&&g_meshes[partOf(2)].serial==cylinderSerial,"Native edit invalidation must follow the changed definition");
+        preparedParity("One prepared definition differs from its serial identity, edge quads or report");equivalentFullRebuild();
+        preparedParity("A forced rebuild differs from its serial identity, edge quads or report");
         invoke("doc_undo",V::makeObj());check(std::abs(g_doc.find(1)->num(g_doc.buildEnv(),"width",0)-20)<1e-9,"Undo did not restore native source");equivalentFullRebuild();
         invoke("doc_redo",V::makeObj());check(std::abs(g_doc.find(1)->num(g_doc.buildEnv(),"width",0)-24)<1e-9,"Redo did not restore native edit");equivalentFullRebuild();
         // Subsequent cache-identity probes deliberately perturb private fixture

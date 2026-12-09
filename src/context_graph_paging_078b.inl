@@ -14,10 +14,17 @@ GraphPage078B graphPage078B(const V& nodes,const V& edges,const std::set<std::st
     V selection=V::makeObj();if(const auto* keys=args.find("keys")){V sorted=V::makeArr();for(const auto& key:roots)sorted.arr.push_back(V::makeStr(key));selection.set("keys",std::move(sorted));}else selection.set("query",V::makeStr(graphText(args,"query")));
     selection.set("depth",V::makeNum(depth));selection.set("limit",V::makeNum(limit));selection.set("history_limit",V::makeNum(historyLimit));selection.set("direction",V::makeStr(direction));
     const auto request=iterationSha256(contextCanonical(selection).dump());
-    std::map<std::string,std::set<std::string>> adjacent;
-    size_t dangling=0;for(const auto& edge:edges.arr){const auto from=graphText(edge,"from"),to=graphText(edge,"to");if(!nodes.find(from.c_str())||!nodes.find(to.c_str())){++dangling;continue;}if(direction!="incoming")adjacent[from].insert(to);if(direction!="outgoing")adjacent[to].insert(from);}
+    // 090B: one hashed key set and adjacency lists of views into the index.
+    // Value::find walks the node object, which made every page cost
+    // edges x nodes. Neighbours are gathered through ordered sets below, so the
+    // page order does not depend on the order of these lists.
+    std::unordered_set<std::string_view> present;present.reserve(nodes.obj.size()*2);for(const auto& node:nodes.obj)present.insert(node.first);
+    std::unordered_map<std::string_view,std::vector<std::string_view>> adjacent;const std::vector<std::string_view> none;
+    auto neighbors=[&](const std::string& key)->const std::vector<std::string_view>&{const auto found=adjacent.find(key);return found==adjacent.end()?none:found->second;};
+    std::vector<char> live(edges.arr.size(),0);
+    size_t dangling=0;for(size_t e=0;e<edges.arr.size();++e){const auto& edge=edges.arr[e];const auto& from=graphRef(edge,"from");const auto& to=graphRef(edge,"to");if(!present.count(from)||!present.count(to)){++dangling;continue;}live[e]=1;if(direction!="incoming")adjacent[from].push_back(to);if(direction!="outgoing")adjacent[to].push_back(from);}
     std::vector<std::string> all(roots.begin(),roots.end());out.neighborhood=roots;auto level=roots;
-    for(int i=0;i<depth&&!level.empty();++i){std::set<std::string> next;for(const auto& key:level)for(const auto& neighbor:adjacent[key])if(!out.neighborhood.count(neighbor))next.insert(neighbor);for(const auto& key:next){out.neighborhood.insert(key);all.push_back(key);}level=std::move(next);}
+    for(int i=0;i<depth&&!level.empty();++i){std::set<std::string> next;for(const auto& key:level)for(const auto neighbor:neighbors(key))if(std::string name(neighbor);!out.neighborhood.count(name))next.insert(std::move(name));for(const auto& key:next){out.neighborhood.insert(key);all.push_back(key);}level=std::move(next);}
     size_t offset=0,edgeOffset=0;
     if(const auto* cursor=args.find("cursor")){
         if(cursor->t!=V::Obj||cursor->obj.size()<5||cursor->obj.size()>6)throw std::runtime_error("Invalid context_graph cursor; restart discovery");
@@ -34,11 +41,11 @@ GraphPage078B graphPage078B(const V& nodes,const V& edges,const std::set<std::st
     out.page.set("dangling_edges_ignored",V::makeNum(dangling));
     selection.set("expected_revision",V::makeNum((double)revision));
     std::set<std::string> boundaryKeys,depthKeys;
-    for(const auto& key:out.selected)for(const auto& neighbor:adjacent[key])if(!out.neighborhood.count(neighbor))depthKeys.insert(neighbor);
+    for(const auto& key:out.selected)for(const auto neighbor:neighbors(key))if(std::string name(neighbor);!out.neighborhood.count(name))depthKeys.insert(std::move(name));
     // Node traversal is directional; reporting an incident edge is not. An
     // edge from a previous-page root must remain visible on a later leaf page.
     // Dense internal and boundary edges share one bounded continuation stream.
-    size_t incidentCount=0,boundaryCount=0;for(const auto& edge:edges.arr){const auto from=graphText(edge,"from"),to=graphText(edge,"to");if(!nodes.find(from.c_str())||!nodes.find(to.c_str()))continue;const bool fromHere=out.selected.count(from),toHere=out.selected.count(to);if(!fromHere&&!toHere)continue;const bool crossing=fromHere!=toHere;if(crossing){++boundaryCount;boundaryKeys.insert(fromHere?to:from);}const auto index=incidentCount++;if(index<edgeOffset||index-edgeOffset>=128)continue;if(crossing)out.boundary.arr.push_back(edge);else out.links.arr.push_back(edge);}
+    size_t incidentCount=0,boundaryCount=0;for(size_t e=0;e<edges.arr.size();++e){if(!live[e])continue;const auto& edge=edges.arr[e];const auto& from=graphRef(edge,"from");const auto& to=graphRef(edge,"to");const bool fromHere=out.selected.count(from),toHere=out.selected.count(to);if(!fromHere&&!toHere)continue;const bool crossing=fromHere!=toHere;if(crossing){++boundaryCount;boundaryKeys.insert(fromHere?to:from);}const auto index=incidentCount++;if(index<edgeOffset||index-edgeOffset>=128)continue;if(crossing)out.boundary.arr.push_back(edge);else out.links.arr.push_back(edge);}
     if(edgeOffset>incidentCount)throw std::runtime_error("Context graph cursor edge offset is outside its node slice");
     const auto returnedEdges=out.links.arr.size()+out.boundary.arr.size();const bool moreEdges=edgeOffset+returnedEdges<incidentCount;out.partial=moreEdges||end<all.size();
     out.page.set("edge_offset",V::makeNum(edgeOffset));out.page.set("returned_edges",V::makeNum(returnedEdges));out.page.set("incident_edges",V::makeNum(incidentCount));out.page.set("edges_have_more",V::makeBool(moreEdges));out.page.set("has_more",V::makeBool(out.partial));out.page.set("edge_scope",V::makeStr("all incident edges of the current node slice, independent of traversal direction; edge-only continuations omit duplicate node facts"));

@@ -98,8 +98,20 @@
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
 #include <NCollection_List.hxx>
+// 090B solid operations (solids_090b.inl).
+#include <BRepPrimAPI_MakeWedge.hxx>
+#include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepAlgoAPI_Defeaturing.hxx>
+#include <BRepAlgoAPI_BuilderAlgo.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepTools_History.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopoDS_Solid.hxx>
+#include <gp_GTrsf.hxx>
+#include <gp_Mat.hxx>
 
 #include <algorithm>
+#include <memory>
 #include <array>
 #include <tuple>
 #include <cmath>
@@ -720,6 +732,7 @@ V finishBodies(const TopoDS_Shape& shape,const std::vector<Ref>& refs){
 #include "rubber_body_059c.inl"
 #include "solids_031b.inl"
 #include "curve_pattern_044b.inl"
+#include "solids_090b.inl"
 
 namespace {
 // Shared by native_solid union/cut/common and the in-worker boolean sequence.
@@ -778,6 +791,7 @@ V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* chann
     if(op=="vent"||op=="wood")return productPatternNative(request);
     if(op=="rubber_body")return rubberBodyNative059(request);
     if(solidRecipe031b(op))return modelingRecipe031b(request);
+    if(solidOp090b(op))return modelingOp090b(request,channels);
     if(op=="holes_orchestrator")return holesOrchestratorNative(request);
     if(op=="tube_end_fit")return withNativeVertexInventory(tubeEndFitNative(request));
     if(op=="imported_brep"){
@@ -822,7 +836,7 @@ V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* chann
         // Only body edits consume input_brep. Name an unknown op before asking for
         // an input body, so "revolve" is not reported as a missing input.
         static const std::set<std::string> bodyEdits={"vertex_pull","split_line","curve_pattern","hole_pattern","union","cut","common","hole","fillet","chamfer","split_surface","split_tool","draft","linear_pattern","circular_pattern","mirror","split_plane","offset","shell","transform"};
-        if(!bodyEdits.count(op))throw std::runtime_error("Unknown native_solid op '"+op+"'. Primitives: box, cylinder, sphere, cone, torus, round_tube, rect_tube, extrude; body edits with inputs: union, cut, common, hole, fillet, chamfer, shell, offset, draft, linear_pattern, circular_pattern, mirror, transform. An exact revolved solid is feature type revolve_surface with p:{sketch,angle,solid:1} and native:{axis}; a lofted solid is feature type loft");
+        if(!bodyEdits.count(op))throw std::runtime_error("Unknown native_solid op '"+op+"'. Primitives: box, cylinder, sphere, cone, torus, wedge, frustum, polygon_prism, round_tube, rect_tube, extrude, taper_extrude; from a curve or surface input: pipe, cap_surface; body edits with inputs: union, cut, common, fragments, hole, fillet, chamfer, shell, offset, draft, push_pull, defeature, unify_faces, revolve_cut, revolve_boss, pipe_cut, scale, scale_xyz, linear_pattern, circular_pattern, grid_pattern, mirror, transform. An exact revolved solid is feature type revolve_surface with p:{sketch,angle,solid:1} and native:{axis}; a lofted solid is feature type loft");
         const auto& encoded=need(request,"input_brep");if(encoded.t!=V::Str)throw std::runtime_error("Input must be a native B-rep");TopoDS_Shape input=readBrep(encoded.str);requireOnePositiveSolid(input);refs=inputRefs(request,"input_brep","input_topology",input);
         if(op=="vertex_pull")result=pullNativeVertex(input,request,refs,vertexReceipt);
         else if(op=="split_line")result=splitNativeFace(input,request,refs,splitReceipt);
@@ -986,6 +1000,22 @@ int semanticFaceIndexNative(const V& request){
         const int index=indexOf(shape,ref.shape,TopAbs_FACE);if(index<0)throw std::runtime_error("Semantic face is not bound to the source");return index;
     }
     throw std::runtime_error("Unknown semantic face: "+name);
+}
+// 090B edge_curve: digest-bound semantic edge names -> current explorer indices.
+V semanticEdgeIndicesNative090B(const V& request){
+    const auto& encoded=need(request,"input_brep");if(encoded.t!=V::Str)throw std::runtime_error("Reference input is not a B-rep");
+    const auto shape=readBrep(encoded.str);const auto refs=inputRefs(request,"input_brep","topology",shape);
+    const V& names=need(request,"edges");if(names.t!=V::Arr||names.arr.empty()||names.arr.size()>128)throw std::runtime_error("Edge curve needs 1..128 named edges");
+    std::set<std::string> picked;V out=V::makeArr();
+    for(const auto& item:names.arr){
+        if(item.t!=V::Str||item.str.empty()||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated edge name");
+        const Ref* found=nullptr;for(const auto& ref:refs)if(ref.name==item.str)found=&ref;
+        if(!found)throw std::runtime_error("Unknown semantic edge: "+item.str);
+        if(found->kind!="edge")throw std::runtime_error("Reference "+item.str+" is a "+found->kind+", not an edge");
+        if(!selectable(found->status)||found->shape.IsNull())throw std::runtime_error("Reference "+item.str+" is "+found->status+"; select a bound edge");
+        const int index=indexOf(shape,found->shape,TopAbs_EDGE);if(index<0)throw std::runtime_error("Semantic edge is not bound to the source");out.arr.push_back(V::makeNum(index));
+    }
+    return out;
 }
 V referenceFrameNative(const V& request){
     const auto& encoded=need(request,"input_brep");if(encoded.t!=V::Str)throw std::runtime_error("Reference input is not a B-rep");TopoDS_Shape shape=readBrep(encoded.str);

@@ -49,9 +49,9 @@ static size_t drawSurfaceInstances(const std::vector<size_t>& order, size_t firs
     }
     const bool hard=feature && (feature->type==FeatureType::Extrude || feature->type==FeatureType::SketchCut);
     if(!shadow)glUniform1f(geometry ? guHard : suHard,hard && !wireframe ? 1.f : 0.f);
-    if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,0.f);}
+    if(!geometry)glUniform1f(suSel,0.f);
     const auto instanced=shadow ? shadow->instanced : geometry ? guInstanced : suInstanced;
-    if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+    // 090B: drawSurfaces sets the fill mode and the zero outline once per pass; batches are never drawn in wireframe.
     glUniform1i(instanced,1);
     glUniformMatrix4fv(shadow ? shadow->models : geometry ? guModels : suModels,static_cast<GLsizei>(count),GL_FALSE,matrices);
     glBindVertexArray(mesh.vao);

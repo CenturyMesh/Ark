@@ -510,9 +510,40 @@ V snapshotImageResult(const Image& image,const V& visualEvidence,const std::stri
 AgentSession::Cache& AgentSession::meshCache(const V& args){
     if(cacheRevision_!=revision){cache_.clear();cacheRevision_=revision;}
     const u64 key=meshSelection(document,args).cacheKey;
-    auto it=cache_.find(key);if(it!=cache_.end())return it->second;
-    Cache c;c.mesh=selectedMesh(document,args);c.report=analyzeMesh(c.mesh);c.bvh=std::make_unique<MeshBVH>(c.mesh);
+    auto it=cache_.find(key);if(it!=cache_.end()){it->second.used=++cacheClock_;++cacheHits_;return it->second;}
+    ++cacheMisses_;Cache c;c.mesh=selectedMesh(document,args);c.report=analyzeMesh(c.mesh);c.bvh=std::make_unique<MeshBVH>(c.mesh);
+    // 090B: bounded reuse within one revision. The requested selection is always
+    // retained; least recently used selections leave first and rebuild on demand.
+    constexpr size_t entryLimit=32,byteLimit=256u*1024u*1024u;
+    c.bytes=sizeof(Cache)+(c.mesh.pos.capacity()+c.mesh.nrm.capacity())*sizeof(f32)+c.mesh.idx.capacity()*sizeof(u32)+c.mesh.rgb.capacity()+c.bvh->nodes()*64+c.mesh.triCount()*sizeof(u32);c.used=++cacheClock_;
+    size_t retained=c.bytes;for(const auto& item:cache_)retained+=item.second.bytes;
+    while(!cache_.empty()&&(cache_.size()>=entryLimit||retained>byteLimit)){auto oldest=std::min_element(cache_.begin(),cache_.end(),[](const auto& a,const auto& b){return a.second.used<b.second.used;});retained-=oldest->second.bytes;cache_.erase(oldest);++cacheEvictions_;}
     return cache_.emplace(key,std::move(c)).first->second;
+}
+V AgentSession::memoryInfo090B() const {
+    auto bytes=[](const std::vector<std::shared_ptr<const std::string>>& stack){size_t total=0;for(const auto& item:stack)if(item)total+=item->capacity();return total;};
+    size_t meshBytes=0;for(const auto& item:cache_)meshBytes+=item.second.bytes;
+    V out=V::makeObj();out.set("schema",V::makeStr("ark.session-memory.090b.v1"));
+    out.set("undo_snapshots",V::makeNum((double)undo_.size()));out.set("undo_bytes",V::makeNum((double)bytes(undo_)));
+    out.set("redo_snapshots",V::makeNum((double)redo_.size()));out.set("redo_bytes",V::makeNum((double)bytes(redo_)));
+    out.set("mesh_cache_entries",V::makeNum((double)cache_.size()));out.set("mesh_cache_bytes",V::makeNum((double)meshBytes));
+    out.set("mesh_cache_entry_limit",V::makeNum(32));out.set("mesh_cache_byte_limit",V::makeNum(256.*1024.*1024.));
+    out.set("mesh_cache_hits",V::makeNum((double)cacheHits_));out.set("mesh_cache_misses",V::makeNum((double)cacheMisses_));out.set("mesh_cache_evictions",V::makeNum((double)cacheEvictions_));
+    out.set("prepared_candidates",V::makeNum((double)prepared_.size()));
+    out.set("scope",V::makeStr("Session containers only; document, evaluated geometry, process-wide native caches and GPU buffers are separate."));
+    return out;
+}
+size_t AgentSession::releaseOptionalMemory090B(){
+    if(callDepth_)return 0; // never under a running call: its references stay valid
+    size_t released=0;for(const auto& item:cache_)released+=item.second.bytes;
+    if(document.iterationHistory.t==V::Obj)for(const auto* stack:{&undo_,&redo_})for(const auto& item:*stack)if(item)released+=item->capacity();
+    cache_.clear();cacheRevision_=~u64(0);trimPrepared();dropUnreachableUndo090B();return released;
+}
+void AgentSession::dropUnreachableUndo090B(){
+    // doc_undo/doc_redo read the journal whenever one exists, so these complete
+    // serialized documents (often a previously closed drawing) can never return.
+    if(document.iterationHistory.t!=V::Obj||(undo_.empty()&&redo_.empty()))return;
+    undo_.clear();redo_.clear();
 }
 namespace {
 bool localGeometryForPlacement(const Document& document, bool scalarRotation) {
@@ -642,9 +673,11 @@ bool metadataOnlyApply(const Document& document,const V& args){
                 return true;
     });
 }
-void AgentSession::remember(bool projectBoundary){
+void AgentSession::remember(bool projectBoundary,bool keepSnapshot){
     if(projectBoundary){prepared_.clear();queryResultPages=std::make_shared<QueryResultPages>();}
-    if(projectBoundary||document.iterationHistory.t==V::Null){undo_.push_back(std::make_shared<const std::string>(documentToJson(document)));if(undo_.size()>32)undo_.erase(undo_.begin());}
+    // 090B: keepSnapshot is false when the document about to be published has a
+    // journal; doc_undo then never reads this stack (see dropUnreachableUndo090B).
+    if(keepSnapshot&&(projectBoundary||document.iterationHistory.t==V::Null)){undo_.push_back(std::make_shared<const std::string>(documentToJson(document)));if(undo_.size()>32)undo_.erase(undo_.begin());}
     redo_.clear();
 }
 int patternCopies(const Document& document,const AssemblyNode& node){
@@ -1054,7 +1087,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
             if(compact)r.obj.erase(std::remove_if(r.obj.begin(),r.obj.end(),[](const auto& kv){return kv.first=="topology"||kv.first=="points";}),r.obj.end());
             return result(r);
         }
-        if(tool=="kernel_info")return result(nativeKernelInfo());
+        if(tool=="kernel_info"){V r=nativeKernelInfo();r.set("session_memory",memoryInfo090B());return result(r);} // 090B: this session's retained snapshots and caches
         if(tool=="sheet_preview"){
             const auto selected=id(field(args,"id"));const auto& progress=field(args,"progress");if(progress.t!=V::Num)throw std::runtime_error("progress must be numeric");
             for(auto& body:document.evalBodies)if(body.id==selected){auto preview=buildSheetPreview(body.nativeData,progress.num);V r=V::makeObj(),poses=V::makeArr();for(auto& pose:preview.poses){V m=V::makeArr();for(auto x:pose.m)m.arr.push_back(V::makeNum(x));poses.arr.push_back(m);}r.set("panel_poses",poses);r.set("display_only",V::makeBool(true));r.set("trajectory_collision_checked",V::makeBool(false));r.set("revision",V::makeNum((double)revision));return result(r);}throw std::runtime_error("Authored sheet not found");
@@ -1668,7 +1701,8 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
             Document next;std::string error;
             {OpenPhase084A phase("session.load_document");if(!loadDocument(str(args,"path").c_str(),next,&error))throw std::runtime_error(error);}
             {OpenPhase084A phase("session.validate_and_recompute");validated(next);}
-            {OpenPhase084A phase("session.remember_previous");remember(true);}
+            // 090B: a loaded journal makes the closing document's snapshot unreachable; do not serialize it.
+            {OpenPhase084A phase("session.remember_previous");remember(true,next.iterationHistory.t!=V::Obj);}
             OpenPhase084A publishPhase("session.publish_info");document=std::move(next);memorySessionScope.clear();++revision;prepared_.clear();return result(info());
         }
         if(tool=="mesh_inspect"){

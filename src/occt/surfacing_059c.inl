@@ -90,15 +90,25 @@ V mirrorSurface059(const V& request) {
 V trimSurfaceTool059(const V& request) {
     sfKeys059(request,{"op","input_brep","tool_brep","tool_kind","keep_point","tolerance"});
     const auto source=singleSurface031B(required(request,"input_brep"),"Trim input");
-    const auto tool=sfDecode059(request,"tool_brep");const auto kind=sfWord059(request,"tool_kind");
+    const auto body=sfDecode059(request,"tool_brep");const auto kind=sfWord059(request,"tool_kind");TopoDS_Shape tool;
+    // 090B: judge the cutter by its contents, as the 090B split does. Boolean
+    // results and stored bodies arrive as compounds around the one shape.
     if(kind=="surface") {
-        if(!shapes(tool,TopAbs_SOLID).empty()||shapes(tool,TopAbs_FACE).size()!=1||tool.ShapeType()!=TopAbs_FACE)
+        const auto faces=shapes(body,TopAbs_FACE);
+        if(!shapes(body,TopAbs_SOLID).empty()||faces.size()!=1)
             throw std::runtime_error("Surface cutter requires one exact bounded face; extend its support explicitly when needed");
+        tool=faces.front();
     } else if(kind=="solid") {
-        if(tool.ShapeType()!=TopAbs_SOLID)throw std::runtime_error("Solid cutter requires exactly one positive-volume solid");requireOnePositiveSolid(tool);
+        const auto solids=shapes(body,TopAbs_SOLID);
+        if(solids.size()!=1)throw std::runtime_error("Solid cutter requires exactly one positive-volume solid; observed "+std::to_string(solids.size()));
+        requireOnePositiveSolid(solids.front());
+        if(shapes(body,TopAbs_FACE).size()!=shapes(solids.front(),TopAbs_FACE).size())throw std::runtime_error("Solid cutter carries faces outside its solid");
+        tool=solids.front();
     } else if(kind=="curve") {
-        if(tool.ShapeType()!=TopAbs_WIRE||shapes(tool,TopAbs_WIRE).size()!=1||shapes(tool,TopAbs_EDGE).empty()||shapes(tool,TopAbs_EDGE).size()>128)
+        const auto wires=shapes(body,TopAbs_WIRE);
+        if(wires.size()!=1||!shapes(body,TopAbs_FACE).empty()||shapes(wires.front(),TopAbs_EDGE).empty()||shapes(wires.front(),TopAbs_EDGE).size()>128||shapes(body,TopAbs_EDGE).size()!=shapes(wires.front(),TopAbs_EDGE).size())
             throw std::runtime_error("Curve cutter requires one exact connected wire with 1..128 edges");
+        tool=wires.front();
     } else throw std::runtime_error("tool_kind must be surface, solid or curve");
     sfNativeCheck059(source,"Trim source");sfNativeCheck059(tool,"Trim cutter");
     const auto keep=vector031B(required(request,"keep_point"),"keep point");const gp_Pnt at(keep.XYZ());

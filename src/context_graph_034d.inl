@@ -1,6 +1,7 @@
 // Read-only graph derived from existing project authoring and attributed audit
 // records. Discovery links are navigation evidence, never geometry authority.
 namespace {
+const std::string& graphRef(const V& value,const char* key){static const std::string empty;const auto* p=value.find(key);return p&&p->t==V::Str?p->str:empty;}
 std::string graphText(const V& value,const char* key){const auto* p=value.find(key);return p&&p->t==V::Str?p->str:std::string();}
 std::string graphClip(std::string value,size_t limit=512){if(value.size()<=limit)return value;while(limit&&(static_cast<unsigned char>(value[limit])&0xc0)==0x80)--limit;return value.substr(0,limit);}
 std::vector<std::string> graphWords(const std::string& text){std::vector<std::string> words;const auto lower=contextLower(text);auto token=[](unsigned char c){return std::isalnum(c)||c=='_'||c>=128;};for(size_t i=0;i<lower.size();){if(token((unsigned char)lower[i])){const auto start=i++;while(i<lower.size()&&token((unsigned char)lower[i]))++i;words.push_back(lower.substr(start,i-start));}else ++i;}return words;}
@@ -37,7 +38,8 @@ struct ProjectGraph {
     V finish(const std::string& scope){
         V out=V::makeObj(),rows=V::makeObj(),links=V::makeArr();std::map<std::string,std::vector<size_t>> incident;
         for(const auto& item:edges){V edge=V::makeObj();edge.set("from",V::makeStr(std::get<0>(item)));edge.set("relation",V::makeStr(std::get<1>(item)));edge.set("to",V::makeStr(std::get<2>(item)));edge.set("basis",V::makeStr(std::get<3>(item)));const auto index=links.arr.size();links.arr.push_back(std::move(edge));for(const auto& key:{std::get<0>(item),std::get<2>(item)})incident[key].push_back(index);}
-        for(auto& item:nodes){V identity=V::makeObj();identity.set("scope",V::makeStr(scope));identity.set("authored",source.at(item.first));V neighbors=V::makeArr();if(const auto found=incident.find(item.first);found!=incident.end())for(size_t edge:found->second)neighbors.arr.push_back(links.arr[edge]);identity.set("links",std::move(neighbors));item.second.set("fingerprint",V::makeStr(contextFingerprint(identity)));rows.set(item.first,item.second);}
+        rows.obj.reserve(nodes.size()); // 090B: unique ordered keys are appended; Value::set would search the object for each one.
+        for(auto& item:nodes){V identity=V::makeObj();identity.set("scope",V::makeStr(scope));identity.set("authored",std::move(source.at(item.first)));V neighbors=V::makeArr();if(const auto found=incident.find(item.first);found!=incident.end())for(size_t edge:found->second)neighbors.arr.push_back(links.arr[edge]);identity.set("links",std::move(neighbors));item.second.set("fingerprint",V::makeStr(contextFingerprint(identity)));rows.obj.emplace_back(item.first,std::move(item.second));}
         out.set("nodes",rows);out.set("edges",links);out.set("scope",V::makeStr(scope));return out;
     }
 };
@@ -120,6 +122,13 @@ std::string authoringStamp(const Document& document){
     return iterationSha256(stamp);
 }
 #include "context_graph_paging_078b.inl"
+// 090B: the lowered text a query is matched against is kept beside the index,
+// in node order, so a query does not serialize every node's facts again.
+void graphSearchText090B(V& graph){
+    V texts=V::makeArr();const auto& nodes=*graph.find("nodes");texts.arr.reserve(nodes.obj.size());
+    for(const auto& node:nodes.obj)texts.arr.push_back(V::makeStr(contextLower(graphText(node.second,"name")+" "+graphText(node.second,"kind")+" "+node.second.find("facts")->dump())));
+    graph.set("search",std::move(texts));
+}
 V projectContextGraph(const Document& document,u64 revision,const V& args,V& cache,std::string& cachedHash,std::string& cachedStamp){
     for(const auto& item:args.obj)if(item.first!="query"&&item.first!="keys"&&item.first!="depth"&&item.first!="limit"&&item.first!="expected_revision"&&item.first!="known_fingerprints"&&item.first!="known_scope"&&item.first!="history_limit"&&item.first!="direction"&&item.first!="cursor")throw std::runtime_error("Unknown context_graph argument: "+item.first);
     if(const auto* expected=args.find("expected_revision"))if(expected->t!=V::Num||expected->num!=(double)revision)throw std::runtime_error("Revision conflict; retrieve current context_graph");
@@ -131,12 +140,13 @@ V projectContextGraph(const Document& document,u64 revision,const V& args,V& cac
     const auto stamp=authoringStamp(document);std::string hash,scope;bool reused=false;
     auto bindScope=[&](const std::string& sourceHash){if(!document.bomDocumentId.empty())return document.bomDocumentId;if(document.agentActivity&&!document.agentActivity->id.empty())return document.agentActivity->id;return std::string("unassigned:")+sourceHash;};
     if(stamp==cachedStamp&&!cache.isNull()){hash=cachedHash;scope=bindScope(hash);reused=graphText(cache,"scope")==scope;}
-    if(!reused){const auto saved=documentToJson(document,false,false);contextGraphAuthoringSerializationsCount.fetch_add(1,std::memory_order_relaxed);hash=iterationSha256(saved);scope=bindScope(hash);const bool same=hash==cachedHash&&!cache.isNull()&&graphText(cache,"scope")==scope;if(!same){V authored;if(!arkjson::parse(saved,authored))throw std::runtime_error("Cannot index project authoring");cache=buildProjectGraph(authored,scope);cachedHash=hash;}cachedStamp=stamp;reused=same;}
-    const auto& nodes=*cache.find("nodes");const auto& edges=*cache.find("edges");const auto* known=args.find("known_fingerprints");
+    if(!reused){const auto saved=documentToJson(document,false,false);contextGraphAuthoringSerializationsCount.fetch_add(1,std::memory_order_relaxed);hash=iterationSha256(saved);scope=bindScope(hash);const bool same=hash==cachedHash&&!cache.isNull()&&graphText(cache,"scope")==scope;if(!same){V authored;if(!arkjson::parse(saved,authored))throw std::runtime_error("Cannot index project authoring");cache=buildProjectGraph(authored,scope);graphSearchText090B(cache);cachedHash=hash;}cachedStamp=stamp;reused=same;}
+    if(!cache.find("search"))graphSearchText090B(cache);
+    const auto& nodes=*cache.find("nodes");const auto& edges=*cache.find("edges");const auto& search=cache.find("search")->arr;const auto* known=args.find("known_fingerprints");
     if(known){if(known->t!=V::Obj||known->obj.size()>1024||graphText(args,"known_scope")!=scope)throw std::runtime_error("context_graph known_fingerprints require the matching known_scope");for(const auto& item:known->obj)if(item.second.t!=V::Str||item.second.str.size()>64)throw std::runtime_error("Invalid known graph fingerprint");}
     std::set<std::string> roots;const auto words=graphWords(query);if(!query.empty()&&words.empty())throw std::runtime_error("context_graph query needs a word or an exact key");
     if(const auto* keys=args.find("keys")){if(keys->t!=V::Arr||keys->arr.empty()||keys->arr.size()>64)throw std::runtime_error("context_graph keys needs 1..64 exact graph keys");for(const auto& key:keys->arr){if(key.t!=V::Str||!nodes.find(key.str.c_str()))throw std::runtime_error("Unknown graph key; search context_graph first");if(!roots.insert(key.str).second)throw std::runtime_error("Graph keys must be distinct");}}
-    else for(const auto& node:nodes.obj){const auto text=contextLower(graphText(node.second,"name")+" "+graphText(node.second,"kind")+" "+node.second.find("facts")->dump());bool match=words.empty();for(const auto& word:words)match|=text.find(word)!=std::string::npos;if(match)roots.insert(node.first);}
+    else for(size_t i=0;i<nodes.obj.size();++i){const auto& text=search[i].str;bool match=words.empty();for(const auto& word:words)match|=text.find(word)!=std::string::npos;if(match)roots.insert(nodes.obj[i].first);}
     if(args.find("keys")&&roots.size()>(size_t)limit)throw std::runtime_error("Graph limit is smaller than explicit root selection");
     const auto selection=graphPage078B(nodes,edges,roots,args,scope,hash,revision,depth,limit,historyLimit);const auto& order=selection.order;const auto& selected=selection.selected;
     V rows=V::makeArr(),links=V::makeArr(),fingerprints=V::makeObj(),seeds=V::makeArr();for(const auto& key:roots)if(selected.count(key))seeds.arr.push_back(V::makeStr(key));

@@ -32,6 +32,19 @@ void run(){Workspace work;fs::create_directory(work.root/"cache");Env directory(
  opened.document.evalBodies[0].nativeData.set("caller_only",V::makeBool(true));opened.document.evalBodies[0].baked.mutate([](Mesh& mesh){mesh.pos[0]+=100;});AgentSession isolated;isolated.suppressIterationHistory();isolated.suppressFailureCapture();call(isolated,"doc_load",load);check(!isolated.document.evalBodies[0].nativeData.find("caller_only")&&isolated.document.evalBodies[0].baked.get()==originalMesh,"Caller mutations contaminated memoized evidence or mesh");
  const auto key=at(original.nativeData,"native_cache_key").str;const auto cacheFile=work.root/"cache"/(key+".arknative");auto damaged=read(cacheFile);check(!damaged.empty(),"Authenticated disk entry missing");damaged.back()='!';{std::ofstream out(cacheFile,std::ios::binary|std::ios::trunc);out<<damaged;}
  const auto misses=at(nativeKernelInfo(),"native_result_cache_misses").num;AgentSession repaired;repaired.suppressIterationHistory();repaired.suppressFailureCapture();call(repaired,"doc_load",load);check(at(nativeKernelInfo(),"native_result_cache_misses").num>misses&&read(cacheFile)!=damaged,"Remembered CPU body masked corrupt current disk evidence");const auto& report=at(repaired.document.evalBodies[0].nativeData,"report");check(std::abs(at(report,"volume_mm3").num-4*std::acos(-1.)*125000/3)<1e-5,"Revalidated sphere has wrong analytic volume");
+ {// 090B: release takes the least recently used body. From an empty memo: radius 51, radius 50, then
+  // radius 51 again, so the radius 50 body is the untouched oldest one.
+  const auto r51=json(R"({"commands":[{"op":"feature.edit","id":1,"p":{"radius":51}}]})"),r50=json(R"({"commands":[{"op":"feature.edit","id":1,"p":{"radius":50}}]})");
+  clearNativeBodyCache074B();call(s,"doc_apply",r51);call(s,"doc_apply",r50);
+  const auto untouched=nativeBodyCacheInfo074B();call(s,"doc_apply",r51);const auto held=nativeBodyCacheInfo074B();
+  check(at(untouched,"entries").num==2&&at(held,"entries").num==2&&at(held,"hits").num==at(untouched,"hits").num+1&&at(held,"materializations").num==at(untouched,"materializations").num,"Radius 51 must be a remembered body before the release");
+  const auto released=releaseNativeBodyCache090B(1);const auto left=nativeBodyCacheInfo074B();
+  check(released>0&&at(left,"entries").num==at(held,"entries").num-1&&at(left,"evictions").num==at(held,"evictions").num+1,"Explicit release must drop exactly one body");
+  call(s,"doc_apply",r50);const auto oldest=nativeBodyCacheInfo074B();
+  check(at(oldest,"misses").num==at(left,"misses").num+1&&at(oldest,"materializations").num==at(left,"materializations").num+1&&at(oldest,"hits").num==at(left,"hits").num,"The untouched least recently used body (radius 50) must be the one released");
+  call(s,"doc_apply",r51);const auto kept=nativeBodyCacheInfo074B();
+  check(at(kept,"hits").num==at(oldest,"hits").num+1&&at(kept,"materializations").num==at(oldest,"materializations").num,"The recently touched body (radius 51) must survive the release");
+  const auto kernel=call(s,"kernel_info",V::makeObj());check(at(at(kernel,"session_memory"),"schema").str=="ark.session-memory.090b.v1"&&at(kernel,"process_memory").find("commit_bytes"),"kernel_info must report session and process memory");}
  repaired.document.assemblyLoadSelection=V::makeArr();repaired.document.recompute();check(repaired.document.evalBodies.empty()&&at(nativeBodyCacheInfo074B(),"entries").num==0,"Selective unload retained global evaluated buffers");
  bodyEnabled.set("0");const auto cleared=nativeBodyCacheInfo074B();check(at(cleared,"entries").num==0&&at(cleared,"target_bytes").num==0,"Explicit body memo disable must release retention");
 }

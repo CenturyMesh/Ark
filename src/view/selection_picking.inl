@@ -7,7 +7,10 @@ static u64 g_hoverReferenceGeneration=1;
 static bool sameReference(const SelectionItem& a,const SelectionItem& b){return a.kind==b.kind&&a.feature==b.feature&&a.instance==b.instance&&a.copy==b.copy&&a.owner==b.owner&&a.name==b.name&&a.meshTriangles==b.meshTriangles&&a.meshVertices==b.meshVertices&&a.topology==b.topology;}
 static std::string pointerReferenceLabel(const ReferencePointerHit& hit){if(hit.item.kind=="mesh_face")return hit.item.meshTriangles.size()>1?"Mesh coplanar patch / "+std::to_string(hit.item.meshTriangles.size())+" source triangles":"Mesh triangle "+std::to_string(hit.face)+" / sampled geometry";if(hit.item.kind=="mesh_edge")return "Mesh edge / source vertices "+hit.item.name;return hit.item.name.rfind("@ark.",0)==0?hit.item.kind+" "+std::to_string(1+(hit.face>=0?hit.face:hit.edge)):hit.item.kind+" "+hit.item.name;}
 static void clearSelectionHover(){if(g_hoverReference.hit||!g_hoverReferenceFill.empty()||!g_hoverReferenceLines.empty())++g_hoverReferenceGeneration;g_hoverReference={};g_hoverReferenceFill.clear();g_hoverReferenceLines.clear();g_hoverReferenceHint.clear();g_hoverReferenceGeometryKey.clear();g_hoverReferenceQueryKey.clear();}
+static void releasePointerReferenceCaches090B();
 static void activateSelectionMode(int mode){
+    // 090B: only Face and Edge picking read the mesh adjacency and projected edges.
+    if(mode!=g_pickKind&&mode!=1&&mode!=2)releasePointerReferenceCaches090B();
     endSection062();
     resetFaceCycle059();
     cancelDirectAuthoring();cancelSketchEditing();cancelSketchDrawing();cancelComponentMove();if(measurementActive())endMeasurement();g_componentDragIntent={};g_cameraDrag.active=false;ReleaseCapture();
@@ -21,7 +24,9 @@ static void activateSelectionMode(int mode){
 struct MeshPointerTopology {std::string fingerprint;std::vector<std::pair<u32,u32>> edges;std::vector<std::vector<u32>> neighbors;std::vector<Vec3> normals,origins;std::map<u32,std::vector<u32>> patches;};
 static u64 g_meshPointerSerial=~u64(0);
 static std::map<size_t,MeshPointerTopology> g_meshPointerTopologies;
+static ULONGLONG g_pointerReferenceUsed090B=0; // last hover or pick that read these derived caches
 static MeshPointerTopology& meshPointerTopology(size_t part){
+    g_pointerReferenceUsed090B=GetTickCount64();
     if(g_meshPointerSerial!=g_displayMeshSerial){g_meshPointerTopologies.clear();g_meshPointerSerial=g_displayMeshSerial;}
     auto found=g_meshPointerTopologies.find(part);if(found!=g_meshPointerTopologies.end())return found->second;const auto& mesh=g_cpuMeshes[part];MeshPointerTopology topology;topology.fingerprint=meshTopologyFingerprint(mesh);topology.neighbors.resize(mesh.triCount());topology.normals.reserve(mesh.triCount());topology.origins.reserve(mesh.triCount());std::map<std::pair<u32,u32>,std::vector<u32>> edges;
     for(u32 triangle=0;triangle<mesh.triCount();++triangle){topology.normals.push_back(directTriangleNormal(mesh,triangle));topology.origins.push_back(directMeshPoint(mesh,mesh.idx[(size_t)triangle*3]));for(int k=0;k<3;++k){u32 a=mesh.idx[(size_t)triangle*3+k],b=mesh.idx[(size_t)triangle*3+(k+1)%3];if(b<a)std::swap(a,b);edges[{a,b}].push_back(triangle);}}
@@ -35,7 +40,14 @@ static bool meshPointerBody(size_t body){auto* feature=g_doc.find(g_bodyIds[body
 struct ProjectedReferenceEdge {size_t body,edge;Vec3 a,b;float ax,ay,bx,by;double aw,bw;u32 meshA=~u32(0),meshB=~u32(0);};
 static std::vector<ProjectedReferenceEdge> g_projectedReferenceEdges;
 static std::vector<double> g_projectedReferenceKey;
+// 090B: both are derived from the displayed meshes and rebuilt on demand. They
+// leave with the scene, with the pick mode and after idling, capacity included.
+static void releasePointerReferenceCaches090B(){
+    std::map<size_t,MeshPointerTopology>().swap(g_meshPointerTopologies);g_meshPointerSerial=~u64(0);
+    std::vector<ProjectedReferenceEdge>().swap(g_projectedReferenceEdges);std::vector<double>().swap(g_projectedReferenceKey);
+}
 static void projectReferenceEdges(bool curvesOnly){
+    g_pointerReferenceUsed090B=GetTickCount64();
     auto vp=cameraProjection()*cameraView();std::vector<double> key{(double)g_displayMeshSerial,(double)g_documentEpoch,(double)viewX,(double)viewY,(double)viewW,(double)viewH,curvesOnly?1.:0.};key.insert(key.end(),vp.m,vp.m+16);
     for(size_t body=0;body<g_bodyIds.size();++body){key.push_back(displayInstance(body)?1.:0.);key.insert(key.end(),g_instanceWorld[body].m,g_instanceWorld[body].m+16);}
     if(key==g_projectedReferenceKey)return;g_projectedReferenceKey=std::move(key);g_projectedReferenceEdges.clear();

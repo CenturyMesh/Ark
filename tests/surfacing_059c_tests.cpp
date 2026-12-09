@@ -6,6 +6,8 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -72,6 +74,18 @@ void trim() {
     request.set("tool_kind",V::makeStr("curve"));request.set("tool_brep",brep(line({4,-1,0},{4,11,0})));
     result=run(request);valid(result);closeTo(field(field(result,"report"),"retained_area_mm2").num,40,1e-6,"open exact curve trims a plane");
     request.set("tool_brep",brep(line({4,-1,1},{4,11,1})));rejects([&]{run(request);},"off-surface curve is not silently projected");
+    // 090B: a cutter is judged by its contents. Boolean results and stored bodies arrive as compounds.
+    auto compound=[](std::initializer_list<TopoDS_Shape> parts){BRep_Builder builder;TopoDS_Compound all;builder.MakeCompound(all);for(const auto& part:parts)builder.Add(all,part);return all;};
+    const auto box=BRepPrimAPI_MakeBox(gp_Pnt(4,-1,-1),2,12,2).Shape();
+    request.set("tool_kind",V::makeStr("solid"));request.set("tool_brep",brep(compound({box})));
+    result=run(request);valid(result);closeTo(field(field(result,"report"),"retained_area_mm2").num,40,1e-6,"solid cutter inside a compound trims like the bare solid");
+    request.set("tool_kind",V::makeStr("curve"));request.set("tool_brep",brep(compound({line({4,-1,0},{4,11,0})})));
+    result=run(request);valid(result);closeTo(field(field(result,"report"),"retained_area_mm2").num,40,1e-6,"curve cutter inside a compound trims like the bare wire");
+    request.set("keep_point",json("[8,5,0]"));request.set("tool_kind",V::makeStr("surface"));request.set("tool_brep",brep(compound({cutter})));
+    result=run(request);valid(result);closeTo(field(field(result,"report"),"retained_area_mm2").num,60,1e-6,"surface cutter inside a compound trims like the bare face");
+    request.set("keep_point",json("[1,5,0]"));request.set("tool_kind",V::makeStr("solid"));
+    request.set("tool_brep",brep(compound({box,BRepPrimAPI_MakeBox(gp_Pnt(7,-1,-1),1,12,2).Shape()})));rejects([&]{run(request);},"observed 2");
+    request.set("tool_brep",brep(compound({box,cutter})));rejects([&]{run(request);},"faces outside its solid");request.set("tool_kind",V::makeStr("curve"));
 
     const auto warped=run(json(R"({"op":"surface_nurbs","u_degree":1,"v_degree":1,"poles":[[[0,0,0],[0,10,0]],[[10,0,0],[10,10,4]]]})"));
     request.set("input_brep",field(warped,"brep_base64"));request.set("tool_brep",brep(line({4,0,0},{4,10,1.6})));request.set("keep_point",json("[2,5,0.4]"));
