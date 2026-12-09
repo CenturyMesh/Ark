@@ -341,6 +341,30 @@ void largeScanRoundTrip(const std::filesystem::path& dir) {
 }
 } // namespace
 
+// 090B: context_graph on a document holding a large scan. The scan payload is
+// immutable and digest-checked, so an unchanged document must not pay for
+// serialising and hashing it on every call.
+void contextGraphOnLargeScan() {
+    ScanFixture scan; const int n = 700;
+    for (int y = 0; y <= n; ++y) for (int x = 0; x <= n; ++x) for (float c : {(float)x * .1f, (float)y * .1f, (float)(.05 * std::sin(x * .1) * std::cos(y * .1))}) scan.positions.push_back(c);
+    for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) { const u32 a = (u32)(y * (n + 1) + x), b = a + 1, c = a + (u32)n + 1, d = c + 1; for (u32 i : {a, b, d, a, d, c}) scan.indices.push_back(i); }
+    ark::AgentSession session; session.suppressFailureCapture(); session.suppressIterationHistory();
+    accepted(session.call("doc_apply", addScan(session, package(scan), "Large scan")));
+    auto graph = [&] { Value args = Value::makeObj(); args.set("query", Value::makeStr("scan")); args.set("depth", Value::makeNum(1)); return accepted(session.call("context_graph", args)); };
+    auto time = [](auto&& action) { const auto start = std::chrono::steady_clock::now(); action(); return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+    Value first, again; const double build = time([&] { first = graph(); });
+    double repeat = 0; for (int i = 0; i < 5; ++i) repeat += time([&] { again = graph(); });
+    check(first.find("total_nodes")->num >= 1 && again.find("index_reused")->b && again.find("source_sha256")->str == first.find("source_sha256")->str, "context_graph reuses its index on an unchanged scan document");
+    // An edit elsewhere still invalidates the index.
+    accepted(session.call("doc_apply", parse(R"({"expected_revision":)" + std::to_string(session.revision) + R"(,"commands":[{"op":"param.set","name":"after_scan","expr":"3"}]})")));
+    const Value edited = graph(); check(!edited.find("index_reused")->b && edited.find("source_sha256")->str != first.find("source_sha256")->str, "An edit beside the scan rebuilds the index");
+    // The parameter-name walk no longer reads the base64 channels, so a short parameter name gets no spurious edge from the scan.
+    accepted(session.call("doc_apply", parse(R"({"expected_revision":)" + std::to_string(session.revision) + R"(,"commands":[{"op":"param.set","name":"a","expr":"1"}]})")));
+    const Value around = accepted(session.call("context_graph", parse(R"({"keys":["params:a"],"depth":1})")));
+    check(around.find("page")->find("incident_edges")->num == 0, "The scan package creates no spurious parameter edge");
+    std::cout << "SCAN_GRAPH triangles=" << scan.indices.size() / 3 << " first_call_ms=" << build << " unchanged_call_ms=" << repeat / 5 << std::endl;
+}
+
 int main(int argc, char** argv) {
     try {
         const auto dir = std::filesystem::temp_directory_path() / ("ark-scan-089e-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -351,6 +375,7 @@ int main(int argc, char** argv) {
         if (argc > 1) producerDocumentOpens(argv[1]);
         else std::cout << "producer fixture not given; skipped\n";
         largeScanRoundTrip(dir);
+        contextGraphOnLargeScan();
         std::error_code ignored;
         std::filesystem::remove_all(dir, ignored);
         std::cout << "scan-mesh-089e: " << checks << " checks passed\n";

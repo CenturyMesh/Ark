@@ -305,6 +305,16 @@ arkjson::Value assistantFunctionTools(const arkjson::Value& mcpTools);
 // Deduplicate annotations only when both visible tools expose identical command
 // items. schemaField is inputSchema for compact MCP and parameters for providers.
 void compactSharedCommandHelp(arkjson::Value& catalogue,const char* schemaField);
+// 090B lean wire schemas (ARK_LEAN_COMMAND_SCHEMA=0 turns them off). doc_apply
+// lists its specialised command fields (drawing, native, part, part_patch,
+// pattern, entity, sheet, hud) by name and type; agent_onboard{topic:"commands",
+// command:"field:<name>"} returns each one's full canonical schema. doc_preview
+// lists every field by name and type plus the op list and points to doc_apply.
+// The canonical AgentSession::tools() schema is unchanged; the host still
+// validates every command with its own strict rules.
+bool leanCommandSchemaEnabled090B();
+const std::vector<std::string>& leanCommandFields090B();
+void leanCommandSchemas090B(arkjson::Value& catalogue,const char* schemaField);
 arkjson::Value assistantRequest(const AssistantConfig& config,const arkjson::Value& conversation,const arkjson::Value& mcpTools,bool* historyProjected=nullptr);
 // 083D CLI routes: the canonical request whose input is the retained context
 // that starts a Claude Code or ACP session. Without both ledger options, or at

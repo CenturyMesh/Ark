@@ -164,7 +164,7 @@ SculptStroke sculptStroke(const V& row,size_t index){
     else if(stroke.brush=="twist")stroke.strength=sculptNumber(row,"strength",context.c_str(),-360,360); // degrees at the centre
     else stroke.strength=sculptNumber(row,"strength",context.c_str(),-1e4,1e4);                   // millimetres at the centre
     if(!unit&&std::abs(stroke.strength)<1e-9)throw std::runtime_error(context+" strength must be nonzero");
-    if(stroke.brush=="crease"&&stroke.strength<0)throw std::runtime_error(context+" crease strength is a depth in mm and must be positive");
+    // crease: positive strength cuts a groove, negative raises a ridge; both draw the sides together.
     if(row.find("direction")){
         stroke.direction=sculptVector(row,"direction",context.c_str());stroke.hasDirection=true;
         if(stroke.direction.len()<=1e-9)throw std::runtime_error(context+" direction must be nonzero");
@@ -301,9 +301,9 @@ Mesh sculptSubdivide(Mesh mesh,const Feature& feature,const ExprEnv& env,V& repo
     const double levels=meshParameter(feature,env,"levels",1,1,3);
     if(levels!=std::floor(levels))throw std::runtime_error("subdivide levels must be an integer in 1..3");
     for(int level=0;level<(int)levels;++level){
-        if(mesh.triCount()*4>kOperationTriangles)throw std::runtime_error("subdivide exceeds 12000 output triangles; use fewer levels or simplify first");
+        if(mesh.triCount()*4>kSculptMaxTriangles)throw std::runtime_error("subdivide exceeds 262144 output triangles; use fewer levels or simplify first");
         const auto edges=meshDirectedEdges(mesh);
-        if(mesh.vertCount()+edges.size()>kMeshModelMaxVertices)throw std::runtime_error("subdivide exceeds 12288 output vertices; use fewer levels or simplify first");
+        if(mesh.vertCount()+edges.size()>kSculptMaxVertices)throw std::runtime_error("subdivide exceeds 262144 output vertices; use fewer levels or simplify first");
         const std::vector<Vec3> points=sculptPoints(mesh);
         std::vector<Vec3> moved=points;
         std::map<MeshEdge,u32> midpoint;
@@ -452,7 +452,7 @@ Mesh sculptMirror(Mesh mesh,const Feature& feature,const ExprEnv& env,V& report)
         if(offset<=tolerance){twin[i]=i;++shared;mesh.pos[3*i+(size_t)axis]=(f32)origin;}
         else twin[i]=(u32)(vertices+(i-shared));
     }
-    if(vertices*2-shared>kMeshModelMaxVertices||triangles*2>kOperationTriangles)throw std::runtime_error("mirror exceeds 12288 vertices or 12000 triangles");
+    if(vertices*2-shared>kSculptMaxVertices||triangles*2>kSculptMaxTriangles)throw std::runtime_error("mirror exceeds 262144 vertices or 262144 triangles");
     for(u32 i=0;i<vertices;++i)if(twin[i]!=i){Vec3 p=at(mesh,i);sculptCoord(p,axis)=2*origin-sculptCoord(p,axis);sculptCheckPoint(p,"mirror");mesh.addVertex(p);}
     for(size_t t=0;t<triangles;++t){
         const u32 a=mesh.idx[3*t],b=mesh.idx[3*t+1],c=mesh.idx[3*t+2];
@@ -559,7 +559,7 @@ Mesh sculptSolidify(Mesh mesh,const Feature& feature,const ExprEnv& env,V& repor
     const size_t vertices=mesh.vertCount(),triangles=mesh.triCount();
     const auto edges=meshDirectedEdges(mesh);
     size_t rim=0;for(const auto& edge:edges)rim+=edge.second.size()==1;
-    if(vertices*2>kMeshModelMaxVertices||triangles*2+rim*2>kOperationTriangles)throw std::runtime_error("solidify exceeds 12288 vertices or 12000 triangles");
+    if(vertices*2>kSculptMaxVertices||triangles*2+rim*2>kSculptMaxTriangles)throw std::runtime_error("solidify exceeds 262144 vertices or 262144 triangles");
     const std::vector<Vec3> points=sculptPoints(mesh);
     const auto normals=sculptNormals(mesh,points);
     double sourceVolume=0;

@@ -5,12 +5,34 @@ const std::string& graphRef(const V& value,const char* key){static const std::st
 std::string graphText(const V& value,const char* key){const auto* p=value.find(key);return p&&p->t==V::Str?p->str:std::string();}
 std::string graphClip(std::string value,size_t limit=512){if(value.size()<=limit)return value;while(limit&&(static_cast<unsigned char>(value[limit])&0xc0)==0x80)--limit;return value.substr(0,limit);}
 std::vector<std::string> graphWords(const std::string& text){std::vector<std::string> words;const auto lower=contextLower(text);auto token=[](unsigned char c){return std::isalnum(c)||c=='_'||c>=128;};for(size_t i=0;i<lower.size();){if(token((unsigned char)lower[i])){const auto start=i++;while(i<lower.size()&&token((unsigned char)lower[i]))++i;words.push_back(lower.substr(start,i-start));}else ++i;}return words;}
+// 090B: a measured scan package is immutable after it is added, and its
+// payload_sha256 is checked against the decoded channels whenever it is
+// evaluated. Its identity for the graph is that digest plus each base64
+// channel's length and ends, not tens of megabytes of base64 per call.
+bool scanChannel090B(const std::string& key,const V& value){return value.t==V::Str&&key.size()>7&&key.compare(key.size()-7,7,"_base64")==0;}
+std::string scanIdentity090B(const V& package){
+    if(package.t!=V::Obj)return package.dump();
+    std::string identity;
+    for(const auto& field:package.obj){
+        identity.append(std::to_string(field.first.size()));identity.push_back(':');identity.append(field.first);
+        if(scanChannel090B(field.first,field.second)){const auto& text=field.second.str;identity.append("#bytes=").append(std::to_string(text.size())).append("#ends=").append(text.substr(0,32)).append(text.size()>32?text.substr(text.size()-32):std::string());}
+        else{const auto dumped=field.second.dump();identity.append(std::to_string(dumped.size()));identity.push_back(':');identity.append(dumped);}
+    }
+    return identity;
+}
+V scanSummary090B(const V& package){
+    if(package.t!=V::Obj)return package;
+    V out=V::makeObj();
+    for(const auto& field:package.obj){if(scanChannel090B(field.first,field.second))out.set(field.first,V::makeStr("omitted: "+std::to_string(field.second.str.size())+" bytes identified by payload_sha256"));else out.set(field.first,field.second);}
+    return out;
+}
 struct ProjectGraph {
     std::map<std::string,V> nodes,source;
     std::map<std::string,std::vector<std::string>> parameterNames;
     std::set<std::tuple<std::string,std::string,std::string,std::string>> edges;
     void node(const std::string& key,const std::string& kind,const V& authored){
-        V row=V::makeObj(),facts=V::makeObj();row.set("key",V::makeStr(key));row.set("kind",V::makeStr(kind));row.set("name",V::makeStr(graphText(authored,"name")));source[key]=authored;
+        V row=V::makeObj(),facts=V::makeObj();row.set("key",V::makeStr(key));row.set("kind",V::makeStr(kind));row.set("name",V::makeStr(graphText(authored,"name")));
+        if(const auto* package=authored.find("scan");package&&package->t==V::Obj){V reduced=V::makeObj();for(const auto& field:authored.obj)reduced.set(field.first,field.first=="scan"?scanSummary090B(field.second):field.second);source[key]=std::move(reduced);}else source[key]=authored;
         for(const char* field:{"type","expr","p","material","suppressed","fixed","visible","pattern","density","density_g_cm3","url","host","authority","binding","ref","net","owner_feature","local_name","component_id","component_kind","revision","sha256","motion","source_sha256","axis","min_mm","size_mm","number","diameter_mm","feed_mm_min","rpm","setup","stock","tool","machine","currency","namespace","program_sha256","values"})if(const auto* value=authored.find(field))facts.set(field,contextCompact(*value));
         if(const auto* part=authored.find("part")){V metadata=V::makeObj();for(const char* field:{"part_number","description","procurement","specification","manufacturer","manufacturer_part_number","supplier","supplier_part_number","sourcing_status"})if(const auto* value=part->find(field);value&&value->t==V::Str)metadata.set(field,V::makeStr(graphClip(value->str)));facts.set("part",metadata);}
         if(const auto* native=authored.find("native"))if(const auto* op=native->find("op"))facts.set("operation",*op);
@@ -33,7 +55,7 @@ struct ProjectGraph {
             if(key=="feature"||key=="source_feature"||key=="second_feature"||key=="inputs")edge(from,"depends_on",contextKey((u64)value.num));
             if(key=="source_instance"||key=="instances")edge(from,"uses_occurrence","assembly:"+std::to_string((u64)value.num));
         }else if(value.t==V::Arr){for(const auto& item:value.arr)scan(from,item,key);}
-        else if(value.t==V::Obj){for(const auto& item:value.obj)if(item.first!="source"&&item.first!="mesh"&&item.first!="part"&&item.first!="appearance")scan(from,item.second,item.first);}
+        else if(value.t==V::Obj){for(const auto& item:value.obj)if(item.first!="source"&&item.first!="mesh"&&item.first!="scan"&&item.first!="part"&&item.first!="appearance")scan(from,item.second,item.first);}
     }
     V finish(const std::string& scope){
         V out=V::makeObj(),rows=V::makeObj(),links=V::makeArr();std::map<std::string,std::vector<size_t>> incident;
@@ -111,7 +133,7 @@ std::string authoringStamp(const Document& document){
     section("sketches",document.sketches.size());for(const auto& sketch:document.sketches){add(sketch.name);add(std::to_string(sketch.ownerFeature));add(sketchToJson(sketch.sk));}
     section("features",document.features.size());for(const auto& feature:document.features){
         add(std::to_string(feature.id));add(featureTypeName(feature.type));add(feature.name);add(std::to_string(feature.opInt));add(feature.suppressed?"1":"0");add(feature.material);add(feature.manufacturingRoute);
-        add(feature.part.dump());add(feature.appearance.dump());add(feature.manufacturingProcess.dump());add(feature.nativeSpec.dump());add(feature.sourceData.dump());addMap(feature.p);
+        add(feature.part.dump());add(feature.appearance.dump());add(feature.manufacturingProcess.dump());add(feature.nativeSpec.dump());add(feature.type==FeatureType::ScanMesh?scanIdentity090B(feature.sourceData):feature.sourceData.dump());addMap(feature.p);
         section("inputs",feature.inputs.size());for(auto input:feature.inputs)add(std::to_string(input));
         section("bends",feature.bends.size());for(const auto& bend:feature.bends){add(bend.feed);add(bend.radius);add(bend.angle);add(bend.roll);}
         section("notches",feature.notches.size());for(const auto& notch:feature.notches){add(notch.station);add(notch.angle);add(notch.face);}

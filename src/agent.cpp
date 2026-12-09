@@ -674,7 +674,8 @@ bool metadataOnlyApply(const Document& document,const V& args){
     });
 }
 void AgentSession::remember(bool projectBoundary,bool keepSnapshot){
-    if(projectBoundary){prepared_.clear();queryResultPages=std::make_shared<QueryResultPages>();}
+    // 090B: a replaced document never reuses the context graph index, whose stamp identifies a scan package by digest and channel ends.
+    if(projectBoundary){prepared_.clear();queryResultPages=std::make_shared<QueryResultPages>();contextGraphCache_=arkjson::Value{};contextGraphSource_.clear();contextGraphStamp_.clear();}
     // 090B: keepSnapshot is false when the document about to be published has a
     // journal; doc_undo then never reads this stack (see dropUnreachableUndo090B).
     if(keepSnapshot&&(projectBoundary||document.iterationHistory.t==V::Null)){undo_.push_back(std::make_shared<const std::string>(documentToJson(document)));if(undo_.size()>32)undo_.erase(undo_.begin());}

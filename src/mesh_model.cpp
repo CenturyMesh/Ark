@@ -11,6 +11,8 @@
 #include <iomanip>
 #include <map>
 #include <vector>
+#include <atomic>
+#include <mutex>
 
 namespace ark {
 namespace {
@@ -47,6 +49,14 @@ void requireFiniteManifold(const MeshReport& report, const char* operation) {
 
 constexpr size_t kOperationTriangles = 12000;
 
+bool sculptCapacity090B(const Feature& feature) {
+    if (feature.type != FeatureType::MeshEdit) return false;
+    const auto* op = feature.nativeSpec.find("op");
+    if (!op || op->t != arkjson::Value::Str) return false;
+    static const std::set<std::string> ops{"sculpt", "subdivide", "deform", "mirror", "relax", "noise", "solidify"};
+    return ops.count(op->str) != 0;
+}
+
 const Body* findBody(const std::vector<Body>& bodies, u64 id) {
     for (const Body& body : bodies) if (body.id == id) return &body;
     return nullptr;
@@ -67,8 +77,8 @@ Mesh inputMesh(const Feature& feature, const ExprEnv& env, const std::vector<Bod
     }
     Mesh mesh = body->baked && body->baked->triCount() ? *body->baked : body->tessellate(tessellation);
     if (!mesh.triCount()) throw std::runtime_error("Mesh operation input has no triangles");
-    if (mesh.triCount() > kOperationTriangles)
-        throw std::runtime_error("Mesh operation accepts at most 12000 triangles");
+    if (sculptCapacity090B(feature) ? mesh.triCount() > kSculptMaxTriangles : mesh.triCount() > kOperationTriangles)
+        throw std::runtime_error(sculptCapacity090B(feature) ? "Sculpt mesh edit accepts at most 262144 triangles" : "Mesh operation accepts at most 12000 triangles");
     return mesh;
 }
 
@@ -482,6 +492,18 @@ Mesh directEdit(Mesh mesh, const Feature& feature, const ExprEnv& env, V& operat
 using V = arkjson::Value;
 
 V inspectMeshSelfIntersections(const Mesh& mesh){return meshSelfCheck(mesh);}
+
+bool sculptPreviewStrokes(Mesh& mesh, const V& strokes, const std::string& symmetry, double symmetryOrigin, std::string& error) {
+    try {
+        Feature feature; feature.type = FeatureType::MeshEdit; feature.nativeSpec = V::makeObj();
+        feature.nativeSpec.set("op", V::makeStr("sculpt")); feature.nativeSpec.set("strokes", strokes);
+        if (!symmetry.empty()) { feature.nativeSpec.set("symmetry", V::makeStr(symmetry)); feature.p["symmetry_origin"] = V::makeNum(symmetryOrigin).dump(); }
+        if (mesh.triCount() > kSculptMaxTriangles) throw std::runtime_error("Sculpt mesh edit accepts at most 262144 triangles");
+        V report = V::makeObj(); Mesh work = mesh;
+        work = sculptStrokes(std::move(work), feature, ExprEnv{}, report); work.computeNormals();
+        mesh = std::move(work); return true;
+    } catch (const std::exception& e) { error = e.what(); return false; }
+}
 
 std::string meshTopologyFingerprint(const Mesh& mesh){
     u64 hash=14695981039346656037ull;

@@ -19,7 +19,9 @@ status, tested-pair count, fixed contact tolerance of `1e-7 mm`, and triangle
 authority. This is a finite-coordinate triangle contact check, not an exact
 arithmetic proof, a containment test, or manufacturing qualification.
 
-At most 12000 triangles and 1000000 candidate pairs are accepted. Invalid,
+At most 262144 triangles and the larger of 1000000 and 64 per triangle
+candidate pairs are accepted (090B; the check runs on a bounding-volume
+hierarchy on the thread pool, and its counts equal the earlier sweep's). Invalid,
 nonfinite or degenerate triangles and exhausted limits reject the entire
 diagnosis; a truncated example list does not truncate the contact count. The
 ordinary topology audit remains available without running this optional check.
