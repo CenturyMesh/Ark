@@ -1188,10 +1188,11 @@ static void resetScreenDetail088();
 static void screenDetailPoseChanged088();
 static void bindScreenDetail088();
 static void releaseMeshPointerOverlay090B(); // 090B: Edge-overlay buffers, mesh adjacency and projected edges
+static void restoreSculptPreview090B(); // 090B: sculpt preview display returns its exact handles
 static void rebuildScene(bool evaluate=false){
     resetOccurrencePicking();resetScreenDetail088();resetSelectedBodyGlow088();releaseMeshPointerOverlay090B();
     g_displayMeshAllocationError078.clear();
-    restoreMotionCables054B();
+    restoreMotionCables054B();restoreSculptPreview090B();
     const auto sceneStarted=std::chrono::steady_clock::now();g_sceneRebuiltParts=0;g_sceneReusedParts=0;
     ++g_displayMeshSerial;
     auto previousIds=g_bodyIds,previousNodes=g_instanceIds;auto previousCopies=g_instanceCopies;auto previousHidden=g_hiddenBodies;
@@ -4225,6 +4226,7 @@ static void selectTangentFaces();
 static void collisionCheckDialog();
 static bool viewportDockAction(int);static bool parametricHudAction(int);
 static bool surfaceEditAction059(int);static bool surfaceEditActive059();
+static bool sculptAction090B(int);static bool sculptModeActive090B();
 static bool surfaceQualityAction068B(int);
 static bool surfaceOffsetAction068B(int);
 static bool designReviewAction067(int);
@@ -4246,6 +4248,7 @@ static void uiAction(int id){
     if(id>=49810&&id<=49815){sectionAction062(id);return;}
     if(id>=49820&&id<=49823){printJobAction062(id);return;}
     if(surfaceEditAction059(id))return;
+    if(sculptAction090B(id))return;
     if(surfaceWorkflowAction059(id))return;
     if(rubberAction059(id))return;
     if(manufacturingAction060(id))return;
@@ -5627,6 +5630,7 @@ static void drawCanvases(const GLfloat* vpT){
 #include "print_job_062b.inl"
 #include "transmission_panel_061c.inl"
 #include "surface_edit_059c.inl"
+#include "sculpt_mode_090b.inl"
 #include "surface_quality_068b.inl"
 #include "surface_offset_068b.inl"
 #include "design_review_067g.inl"
@@ -5718,14 +5722,14 @@ static Mat4 drawViewportScene059(bool interactive){
         if(g_showDatumPlanes){glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.55,.77,.68,.48);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size())/3,(GLsizei)g_datumLines.size()/3);}
         if(!g_selectionLines.empty()){glLineWidth(2.5f);glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.97,.62,.28,1.);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size()+g_datumLines.size())/3,(GLsizei)g_selectionLines.size()/3);glLineWidth(1.f);}
     }
-    if(!sectionActive062()){if(interactive){if(g_measure.mode==4)smartHover062(g_pointerX,g_pointerY);else updateSelectionHover(g_pointerX,g_pointerY);}drawMeshPointerEdges();drawSelectedFaceGlow(frame);drawSelectedReferenceEdges();drawSelectionHover();}drawDraftSketches();drawProjectionPreview();drawManualSketchPreview();drawSketchEditPreview();drawDirectAuthoringPreview();drawCableGuide035();drawSurfaceEdit059();drawSurfaceQuality068B();drawSurfaceOffset068B();drawDesignReview067();
+    if(!sectionActive062()){if(interactive){if(g_measure.mode==4)smartHover062(g_pointerX,g_pointerY);else updateSelectionHover(g_pointerX,g_pointerY);}drawMeshPointerEdges();drawSelectedFaceGlow(frame);drawSelectedReferenceEdges();drawSelectionHover();}drawDraftSketches();drawProjectionPreview();drawManualSketchPreview();drawSketchEditPreview();drawDirectAuthoringPreview();drawCableGuide035();drawSurfaceEdit059();drawSculptCursor090B();drawSurfaceQuality068B();drawSurfaceOffset068B();drawDesignReview067();
     return vp;
 }
 static double g_frameProfile064[3]{};
 using StudioClock=std::chrono::steady_clock;
 static StudioClock::time_point g_previousStudioTick;
 static void advanceStudioDisplay(){
-    if(!g_preparingEdit){processDirectAuthoringPreview();processCableGuide035();processSurfaceEdit059();}
+    if(!g_preparingEdit){processDirectAuthoringPreview();processCableGuide035();processSurfaceEdit059();processSculpt090B();}
     const auto now=StudioClock::now();
     const double elapsed=g_previousStudioTick==StudioClock::time_point{}?0.:std::min(.10,std::chrono::duration<double>(now-g_previousStudioTick).count());
     g_previousStudioTick=now;
@@ -5846,9 +5850,10 @@ static void drawFrame(HDC hdc){
     struct RibbonAction{const char* title;int id;};struct RibbonGroup{const char* title;std::vector<RibbonAction> actions;};std::vector<RibbonGroup> groups;
     // Groups follow the authoring flow: select or set up, create, modify, combine, review, finish.
     if(g_toolModule==0)groups={{"Create",{{"Base",120},{"Flange",121},{"Hem",394},{"Jog",494},{"Sketch bend",495}}},{"Features",{{"Opening",124},{"Vent",985},{"Stamp",397}}},{"Pattern",{{"Pattern",468},{"Mirror",108}}},{"Flatten",{{"Unfold",320},{"Refold",321},{"Export",213}}},{"Edit",{{"Edit",325}}}};
+    else if(g_toolModule==1&&sculptModeActive090B())groups={{"Sculpt",{{"Subdivide",49886},{"Brush values",49885}}},{"View",{{"Fit",20},{"Graphics",56}}},{"Finish",{{"Exit sculpt",49887}}}};
     else if(g_toolModule==1&&g_directAuthoring.active)groups={{"Select",{{"Body",170},{"Face",171},{"Tangent patch",658}}},{"Direct edit",{{"Push / pull",650},{"Move body",651},{"Mesh patch",652},{"Pull vertex",653},{"Mesh edge",654},{"Value",655}}},{"Source",{{"Dimensions",659},{"Sample mesh",754}}},{"Combine",{{"Fuse bodies",8},{"Carve body",9},{"Keep overlap",10}}},{"Finish",{{"Apply",656},{"Cancel",657}}}};
-    else if(g_toolModule==1&&W<1280)groups={{"Create",{{"Primitive",100},{"Extrude",101},{"Drag extrude",687},{"Loft",76},{"Helix",750},{"Tube",26}}},{"Edit",{{"Push / pull",650},{"Move body",651},{"Mesh patch",652},{"Source dims",659}}},{"Combine",{{"Fuse bodies",8},{"Carve body",9},{"Keep overlap",10}}},{"Motion",{{"Motions",45000},{"Explode",47000}}},{"Tools",{{"HUD",48000},{"Model tools",456}}}};
-    else if(g_toolModule==1)groups={{"Create",{{"Primitive",100},{"Extrude",101},{"Drag extrude",687},{"Loft",76},{"Helix",750}}},{"Edit",{{"Push / pull",650},{"Move body",651},{"Mesh patch",652},{"Source dims",659}}},{"Combine",{{"Fuse bodies",8},{"Carve body",9},{"Keep overlap",10}}},{"Frames and tubes",{{"Frame",210},{"Tube",26},{"Trim / extend",496},{"Trim plane",497},{"Weld",498},{"Tube end fit",549}}},{"Assemble",{{"Assembly",27},{"Mate",94},{"Library",484},{"Transmission",49700}}},{"Motion",{{"Motions",45000},{"Explode",47000}}},{"Tools",{{"HUD",48000},{"Model tools",456}}}};
+    else if(g_toolModule==1&&W<1280)groups={{"Create",{{"Primitive",100},{"Extrude",101},{"Drag extrude",687},{"Loft",76},{"Helix",750},{"Tube",26}}},{"Edit",{{"Push / pull",650},{"Move body",651},{"Mesh patch",652},{"Sculpt",49870},{"Source dims",659}}},{"Combine",{{"Fuse bodies",8},{"Carve body",9},{"Keep overlap",10}}},{"Motion",{{"Motions",45000},{"Explode",47000}}},{"Tools",{{"HUD",48000},{"Model tools",456}}}};
+    else if(g_toolModule==1)groups={{"Create",{{"Primitive",100},{"Extrude",101},{"Drag extrude",687},{"Loft",76},{"Helix",750}}},{"Edit",{{"Push / pull",650},{"Move body",651},{"Mesh patch",652},{"Sculpt",49870},{"Source dims",659}}},{"Combine",{{"Fuse bodies",8},{"Carve body",9},{"Keep overlap",10}}},{"Frames and tubes",{{"Frame",210},{"Tube",26},{"Trim / extend",496},{"Trim plane",497},{"Weld",498},{"Tube end fit",549}}},{"Assemble",{{"Assembly",27},{"Mate",94},{"Library",484},{"Transmission",49700}}},{"Motion",{{"Motions",45000},{"Explode",47000}}},{"Tools",{{"HUD",48000},{"Model tools",456}}}};
     else if(g_toolModule==2&&g_sketchEditing.active)groups={{"Sketch",{{"Draw sketch",570},{"Undo",18},{"Redo",19}}},{"Constrain",{{"Dimensions",591},{"Constraint",73},{"Source params",577},{"Coordinates",70}}},{"View",{{"Normal view",71},{"Grid",579}}},{"Finish",{{"Exit sketch",611}}}};
     else if(g_toolModule==2&&g_sketchDrawing.active)groups={{"Draw",{{"Line",571},{"Polyline",572},{"Rectangle",573},{"Circle",574},{"Arc 3 pt",575}}},{"Precise",{{"Line form",543},{"Arc form",544},{"Tangent arc",545},{"Rectangle",61},{"Circle",62},{"Spline",63}}},{"Constrain",{{"Dimensions",576},{"Constraint",73},{"Source params",577}}},{"References",{{"Plane",60},{"Project 2D",536},{"Include 3D",537},{"Edit curve",70}}},{"Build",{{"Extrude",65},{"Drag extrude",687},{"Cut",66}}},{"Finish",{{"Grid",579},{"Exit sketch",578}}}};
     else if(g_toolModule==2)groups={{"Sketch",{{"Plane",60},{"Draw sketch",570},{"Edit sketch",610}}},{"Draw 2D",{{"Line",543},{"Arc 3 pt",544},{"Tangent arc",545},{"Rectangle",61},{"Circle",62},{"Spline",63}}},{"Draw 3D",{{"Arc 3D",547},{"Tangent 3D",548},{"3D curve",538}}},{"Modify",{{"Edit curve",70},{"Constraint",73},{"Project 2D",536},{"Include 3D",537}}},{"Build",{{"Extrude",65},{"Drag extrude",687},{"Cut",66}}}};
@@ -6557,7 +6562,7 @@ static void drawFrame(HDC hdc){
         }
         for(auto it=order.rbegin();it!=order.rend();++it)g_zones.push_back(axisZones[*it]);
     }
-    if(selBody>=0&&(size_t)selBody<g_bodyIds.size()&&!g_toolsOpen&&!g_cableGuide035.active){
+    if(selBody>=0&&(size_t)selBody<g_bodyIds.size()&&!g_toolsOpen&&!g_cableGuide035.active&&!sculptModeActive090B()){
         auto* feature=g_doc.find(g_bodyIds[(size_t)selBody]);bool transparent=feature&&resolvedAppearance(g_doc,*feature).opacity<.999;
         float px=g_showViewCube?(float)g_cubeX+g_cubeS+24:(float)viewX+16,py=(float)viewY+12;
         // A narrower viewport (right assistant dock) moves the strip below the cube.
@@ -6632,6 +6637,7 @@ static void drawFrame(HDC hdc){
     drawInertialPanel056(rect,button,mp,ribbonHint);
     drawRubberPanel059(rect,button,mp,ribbonHint);
     drawSurfaceControls059(rect,button);
+    drawSculptPanel090B(rect,button);
     drawSurfaceQualityControls068B(rect,button);
     drawSurfaceOffsetControls068B(rect,button);
     drawParametricHud(rect,mp,ribbonHint);
@@ -7083,6 +7089,7 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
                         else if(z.id>=380&&z.id<=382){g_suspScrub=z.id-380;g_suspSpinPlaying=false;try{setSuspensionControl(g_suspScrub,(p.x-z.x)/z.w);}catch(const std::exception& error){g_error=true;g_status=error.what();}}} break; }
             g_dragged=false;if(!g_pressWasButton&&!g_cubePress&&g_cableGuide035.active){if(beginCableGuideDrag035(p.x,p.y)){SetCapture(hw);return 0;}}if(!g_pressWasButton&&!g_cubePress&&g_directAuthoring.active){try{beginDirectAuthoringDrag(p.x,p.y);}catch(const std::exception& error){g_directAuthoring.feature=0;g_directAuthoring.dragging=g_directAuthoring.moved=false;g_directAuthoring.preview={};g_directAuthoring.commands={};g_directAuthoring.error=error.what();g_error=true;g_status=error.what();}SetCapture(hw);return 0;}
             if(!g_pressWasButton&&!g_cubePress&&surfaceEditActive059()){try{beginSurfaceDrag059(p.x,p.y);}catch(const std::exception& error){g_error=true;g_status=error.what();}SetCapture(hw);return 0;}
+            if(!g_pressWasButton&&!g_cubePress&&sculptModeActive090B()){try{beginSculptDrag090B(p.x,p.y,wp);}catch(const std::exception& error){cancelSculptDrag090B(error.what());g_error=true;}SetCapture(hw);return 0;}
             if(!g_pressWasButton&&!g_cubePress&&g_sketchEditing.active){try{beginSketchEditDrag(p.x,p.y);}catch(const std::exception& error){g_error=true;g_status=error.what();}SetCapture(hw);return 0;}
             if(!g_pressWasButton&&!g_cubePress&&g_sketchDrawing.active){SetCapture(hw);return 0;}
             if(!g_pressWasButton&&!g_cubePress&&g_componentMove.armed){try{beginComponentDrag(p.x,p.y);}catch(const std::exception& error){g_error=true;g_status=error.what();g_pressWasButton=true;}}
@@ -7094,7 +7101,7 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
         case WM_MBUTTONDOWN:{g_componentDragIntent={};if(g_componentMove.dragging)cancelComponentMove();POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};g_pressWasButton=p.x<viewX||p.x>=viewX+viewW||p.y<viewY||p.y>=viewY+viewH;g_dragged=false;if(!g_pressWasButton)beginCameraDrag(p.x,p.y);SetCapture(hw);return 0;}
         case WM_MBUTTONUP:g_cameraDrag.active=false;ReleaseCapture();return 0;
         case WM_SETCURSOR:if(LOWORD(lp)==HTCLIENT){POINT p{};GetCursorPos(&p);ScreenToClient(hw,&p);if(g_chatDockResizing||chatDockHandleAt(p)){SetCursor(LoadCursor(nullptr,IDC_SIZEWE));return TRUE;}}break;
-        case WM_CAPTURECHANGED:if(g_chatDockResizing){g_chatDockResizing=false;assistant_chat::sync(true);}if(g_surfaceEdit059.dragging)cancelSurfaceEdit059();if(g_cableGuide035.dragging)cancelCableGuide035();if(g_directAuthoring.dragging)cancelDirectAuthoring();if(g_sketchEditing.dragging)cancelSketchEditDrag();g_componentDragIntent={};g_treeDragging=g_treePaging=false;g_cameraDrag.active=false;if(g_componentMove.dragging){cancelComponentMove();g_status="Component movement cancelled after pointer capture was lost";}return 0;
+        case WM_CAPTURECHANGED:if(g_chatDockResizing){g_chatDockResizing=false;assistant_chat::sync(true);}if(g_surfaceEdit059.dragging)cancelSurfaceEdit059();if(g_sculpt090B.dragging)cancelSculptDrag090B("Stroke cancelled after pointer capture was lost / nothing published");g_sculpt090B.orbiting=false;if(g_cableGuide035.dragging)cancelCableGuide035();if(g_directAuthoring.dragging)cancelDirectAuthoring();if(g_sketchEditing.dragging)cancelSketchEditDrag();g_componentDragIntent={};g_treeDragging=g_treePaging=false;g_cameraDrag.active=false;if(g_componentMove.dragging){cancelComponentMove();g_status="Component movement cancelled after pointer capture was lost";}return 0;
         case WM_MOUSEMOVE:{
             int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
             g_pointerX=x;g_pointerY=y;
@@ -7103,6 +7110,7 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
             if(g_cableGuide035.dragging&&lbtn){moveCableGuideDrag035(x,y);g_dragged=g_cableGuide035.moved;return 0;}
             if(g_treeDragging&&lbtn){moveTreeThumb(y);return 0;}
             if(g_surfaceEdit059.dragging&&lbtn){moveSurfaceDrag059(x,y);g_dragged=g_surfaceEdit059.moved;return 0;}
+            if(sculptModeActive090B()){try{if(moveSculpt090B(x,y,wp))return 0;}catch(const std::exception& error){cancelSculptDrag090B(error.what());g_error=true;return 0;}}
             if(g_directAuthoring.dragging&&lbtn){moveDirectAuthoringDrag(x,y);g_dragged=g_directAuthoring.moved;return 0;}
             if(g_sketchEditing.dragging&&lbtn){moveSketchEditDrag(x,y);g_dragged=g_sketchEditing.moved;return 0;}
             if(g_sketchDrawing.active&&!mbtn&&!g_cameraDrag.active){moveSketchDrawing(x,y);return 0;}
@@ -7138,6 +7146,7 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
             if(g_chatDockResizing){g_chatDockResizing=false;resizeChatDock(GET_X_LPARAM(lp));layout();assistant_chat::sync(true);g_pressWasButton=false;ReleaseCapture();if(!g_dialogSmoke&&!g_headless){try{saveUiSettings();}catch(const std::exception& error){g_error=true;g_status=error.what();}}return 0;}
             if(g_treeDragging||g_treePaging){if(g_treeDragging)moveTreeThumb(GET_Y_LPARAM(lp));g_treeDragging=g_treePaging=false;g_pressWasButton=false;ReleaseCapture();return 0;}
             if(surfaceEditActive059()&&!g_pressWasButton&&!g_cubePress){finishSurfaceDrag059();g_pressWasButton=false;ReleaseCapture();return 0;}
+            if(sculptModeActive090B()&&!g_pressWasButton&&!g_cubePress){try{finishSculpt090B();}catch(const std::exception& error){cancelSculptDrag090B(error.what());g_error=true;}g_pressWasButton=false;g_eatNextClick=false;ReleaseCapture();return 0;}
             if(g_cableGuide035.dragging){finishCableGuideDrag035();g_pressWasButton=false;ReleaseCapture();return 0;}
             if(g_directAuthoring.dragging){g_directAuthoring.dragging=false;try{if(g_directAuthoring.moved)applyDirectAuthoring();}catch(const std::exception& error){g_error=true;g_status=error.what();}g_pressWasButton=false;ReleaseCapture();return 0;}
             if(g_sketchEditing.dragging){try{finishSketchEditDrag();}catch(const std::exception& error){cancelSketchEditDrag();g_error=true;g_status=error.what();}g_pressWasButton=false;ReleaseCapture();return 0;}
@@ -7177,10 +7186,11 @@ static LRESULT CALLBACK wndProc(HWND hw,UINT m,WPARAM wp,LPARAM lp){
                 else if(z.id>=60000&&z.id<64096){interactiveAction(z.id);interactiveAction(70);}
                 break;
             }
-            if(!inControl&&!g_pickKind&&drawingInView(p.x,p.y)&&!measurementActive()&&!sectionActive062()&&!g_sketchDrawing.active&&!g_sketchEditing.active&&!g_directAuthoring.active&&!surfaceEditActive059()){int body=pickBody(p.x,p.y);if(body>=0)exposeSolidDimensions(body);}
+            if(!inControl&&!g_pickKind&&drawingInView(p.x,p.y)&&!measurementActive()&&!sectionActive062()&&!g_sketchDrawing.active&&!g_sketchEditing.active&&!g_directAuthoring.active&&!surfaceEditActive059()&&!sculptModeActive090B()){int body=pickBody(p.x,p.y);if(body>=0)exposeSolidDimensions(body);}
             return 0;
         }
         case WM_KEYDOWN:
+            if(!g_toolsOpen)if(const int sculptKey=sculptKey090B(wp,lp)){if(sculptKey==2)ReleaseCapture();return 0;}
             if(wp==VK_ESCAPE&&g_cableGuide035.active){cancelCableGuide035();ReleaseCapture();return 0;}
             if(wp==VK_ESCAPE&&g_solidDimensions.feature&&!g_directAuthoring.active&&!g_sketchEditing.active&&!g_sketchDrawing.active){g_solidDimensions={};return 0;}
             if(g_directAuthoring.active){if(wp==VK_ESCAPE){cancelDirectAuthoring();ReleaseCapture();return 0;}if(wp==VK_TAB){g_directAuthoring.dragging=false;g_dragged=true;ReleaseCapture();interactiveAction(655);return 0;}if(wp==VK_RETURN){interactiveAction(656);return 0;}}
@@ -7241,6 +7251,7 @@ static void seedDocument(){g_doc=makeDemoDocument();rebuildScene();frameScene();
 #include "inertial_selftest_056c.inl"
 #include "rubber_selftest_059c.inl"
 #include "surface_edit_059c_selftest.inl"
+#include "sculpt_mode_090b_selftest.inl"
 #include "surface_workflow_selftest_059c.inl"
 
 int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
@@ -7273,8 +7284,10 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     int sw=1600,sh=1000,argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
     auto utf8=[](const wchar_t* w){int n=WideCharToMultiByte(CP_UTF8,0,w,-1,nullptr,0,nullptr,nullptr);std::string s(n,'\0');WideCharToMultiByte(CP_UTF8,0,w,-1,s.data(),n,nullptr,nullptr);s.pop_back();return s;};
     bool chatComposerUiTest=false; // #72
+    bool sculptModeUiTest090=false;
     for(int i=1;i<argc;++i){auto a=utf8(argv[i]);
         if(a=="--self-test-chat-composer-ui"){chatComposerUiTest=true;g_headless=true;continue;}
+        if(a=="--self-test-sculpt-mode-ui"){sculptModeUiTest090=true;g_headless=true;continue;}
         if(a=="--self-test-scan-open-ui"){scanOpenUiTest=true;g_headless=true;continue;}
         if(a=="--self-test-rebuild-diagnostics-ui"){rebuildDiagnosticsUiTest074=true;g_headless=true;continue;}
         if(a=="--self-test-body-authoring-ui"){bodyAuthoringUiTest074=true;g_headless=true;continue;}
@@ -8118,6 +8131,7 @@ int WINAPI WinMain(HINSTANCE hi,HINSTANCE,LPSTR cmdLine,int){
     if(viewportQualityTest){int result=viewportQualitySelfTest056(hdc,shotPath);if(result)return result;}
     if(rubberUiTest||rubberEngineUiTest){int result=rubberSelfTest059(hdc,shotPath,rubberEngineUiTest);if(result)return result;}
     if(surfaceEditUiTest){int result=surfaceEditSelfTest059(hdc,shotPath);if(result)return result;}
+    if(sculptModeUiTest090){int result=sculptModeSelfTest090B(hdc,shotPath);if(result)return result;}
     if(surfaceWorkflowUiTest){int result=surfaceWorkflowSelfTest059(hdc,shotPath);if(result)return result;}
     if(viewportCaptureTest)return viewportCaptureSelfTest059(shotPath);
     if(inertialUiTest||inertialEngineUiTest){int result=inertialSelfTest056(hdc,shotPath,inertialEngineUiTest);if(result)return result;}

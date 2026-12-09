@@ -1,6 +1,9 @@
 #include "ark/agent.hpp"
 #include "ark/assistant.hpp"
+#include "ark/command_catalog.hpp"
+#include <cstdlib>
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 
@@ -71,4 +74,55 @@ void selectiveTools(){
     std::cout<<"tool_offer core_bytes="<<core.dump().size()<<" one_tool_bytes="<<selected.dump().size()<<" vendors_topic_bytes="<<expanded.dump().size()<<'\n';
 }
 }
-int main(){try{discovery();recipes();selectiveTools();std::cout<<"056C command catalog: "<<checks<<" checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+// 090B: every new native operation is findable, points to the topic that
+// documents it, and that topic names it; doc_apply fields resolve to their
+// canonical schema; the lean wire keeps every field name and the op list.
+void leanSwitch(bool on){
+#ifdef _WIN32
+    _putenv_s("ARK_LEAN_COMMAND_SCHEMA",on?"":"0");
+#else
+    if(on)unsetenv("ARK_LEAN_COMMAND_SCHEMA");else setenv("ARK_LEAN_COMMAND_SCHEMA","0",1);
+#endif
+}
+void nativeOperationsAndFields090B(){
+    AgentSession s;const auto index=nativeOperationIndex090B();check(index.arr.size()==33,"090B adds 7 mesh, 16 solid and 10 surface/curve operations");
+    for(const auto& entry:index.arr){
+        const auto id=field(entry,"id").str,op=field(entry,"op").str,topic=field(entry,"topic").str,key=field(entry,"topic_key").str;
+        const auto exact=onboard(s,R"({"topic":"commands","command":")"+id+R"("})");check(field(field(exact,"command"),"op").str==op,"Exact native operation lookup: "+id);
+        const auto guide=onboard(s,R"({"topic":")"+topic+R"("})");const auto* documented=guide.find(key.c_str());
+        check(documented&&documented->t==V::Str&&documented->str.find(op)!=std::string::npos,"Topic "+topic+" key "+key+" documents "+op);
+    }
+    const auto found=onboard(s,R"({"topic":"commands","query":"sculpt brush"})");bool sculpt=false;for(const auto& row:field(found,"commands").arr)sculpt|=field(row,"id").str=="op:mesh_edit/sculpt";
+    check(sculpt,"A commands search finds the sculpt operation");
+    const auto canonical=AgentSession::tools();const auto& items=field(field(field(field(findTool(canonical,"doc_apply"),"inputSchema"),"properties"),"commands"),"items");
+    for(const auto& lean:leanCommandFields090B()){const auto entry=onboard(s,R"({"topic":"commands","command":"field:)"+lean+R"("})");check(field(field(entry,"command"),"schema").dump()==field(field(items,"properties"),lean.c_str()).dump(),"field:"+lean+" returns the canonical schema");}
+    check(field(s.call("agent_onboard",json(R"({"topic":"commands","command":"field:no_such_field"})")),"isError").b,"An unknown field is refused");
+    // The lean wire: every field name and the op list survive; specialised fields point to their lookup.
+    auto wire=assistantFunctionTools(canonical);const auto& apply=field(field(field(field(findTool(wire,"doc_apply"),"parameters"),"properties"),"commands"),"items");
+    const auto& preview=field(field(field(field(findTool(wire,"doc_preview"),"parameters"),"properties"),"commands"),"items");
+    for(const auto& [name,schema]:field(items,"properties").obj){
+        check(field(apply,"properties").find(name.c_str())&&field(preview,"properties").find(name.c_str()),"Lean wire keeps field "+name);
+        const bool lean=std::find(leanCommandFields090B().begin(),leanCommandFields090B().end(),name)!=leanCommandFields090B().end();
+        if(!lean)check(field(field(apply,"properties"),name.c_str()).dump()==schema.dump(),"Lean wire keeps the full schema of core field "+name);
+        else check(field(field(field(apply,"properties"),name.c_str()),"description").str.find("field:"+name)!=std::string::npos,"Lean field "+name+" names its lookup");
+    }
+    check(field(field(apply,"properties"),"op").dump()==field(field(items,"properties"),"op").dump()&&field(field(preview,"properties"),"op").dump()==field(field(items,"properties"),"op").dump(),"Both lean commands keep the full op list");
+    // Provider-valid shapes: every array keeps items, and variant fields keep their variants.
+    std::function<void(const V&,const std::string&)> arrays=[&](const V& schema,const std::string& path){
+        if(schema.t==V::Arr){for(const auto& item:schema.arr)arrays(item,path);return;}if(schema.t!=V::Obj)return;
+        if(const auto* type=schema.find("type")){bool array=type->t==V::Str&&type->str=="array";if(type->t==V::Arr)for(const auto& t:type->arr)array|=t.t==V::Str&&t.str=="array";if(array)check(schema.find("items")!=nullptr,"Lean array without items at "+path);}
+        for(const auto& [key,value]:schema.obj)arrays(value,path+"/"+key);
+    };
+    arrays(apply,"doc_apply");arrays(preview,"doc_preview");
+    for(const auto& [name,schema]:field(items,"properties").obj)for(const char* key:{"oneOf","anyOf"})if(const auto* variants=schema.find(key)){
+        for(const auto* lean:{&apply,&preview}){const auto* kept=field(field(*lean,"properties"),name.c_str()).find(key);check(kept&&kept->arr.size()==variants->arr.size(),"Lean field "+name+" keeps its "+key+" variants");}
+    }
+    // doc_preview without a visible doc_apply keeps its own full help.
+    {V alone=V::makeArr();alone.arr.push_back(findTool(canonical,"doc_preview"));const auto leanAlone=assistantFunctionTools(alone).dump();leanSwitch(false);const auto fullAlone=assistantFunctionTools(alone).dump();leanSwitch(true);
+     check(leanAlone==fullAlone,"A standalone doc_preview is not leaned");}
+    const auto leanBytes=wire.dump().size();
+    leanSwitch(false);const auto fullBytes=assistantFunctionTools(canonical).dump().size();leanSwitch(true);
+    check(leanBytes+20000<fullBytes,"Lean wire saves at least 20 KB on the full catalogue");
+    std::cout<<"LEAN_WIRE full_catalogue_bytes="<<fullBytes<<" lean_catalogue_bytes="<<leanBytes<<" doc_apply_items="<<apply.dump().size()<<" doc_preview_items="<<preview.dump().size()<<" canonical_items="<<items.dump().size()<<std::endl;
+}
+int main(){try{discovery();recipes();selectiveTools();nativeOperationsAndFields090B();std::cout<<"056C command catalog: "<<checks<<" checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

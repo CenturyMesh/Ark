@@ -4,6 +4,8 @@
 #include "ark/mesh_model.hpp"
 #include "ark/mesh_analysis.hpp"
 #include "ark/serialize.hpp"
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -29,6 +31,10 @@ bool about(double a,double b,double eps=1e-4){return std::abs(a-b)<=eps;}
 V stroke(const char* brush,ark::Vec3 center,double radius,double strength){V row=V::makeObj();row.set("brush",V::makeStr(brush));V c=V::makeArr();for(double value:{center.x,center.y,center.z})c.arr.push_back(V::makeNum(value));row.set("center",c);row.set("radius",V::makeNum(radius));row.set("strength",V::makeNum(strength));return row;}
 V vec(ark::Vec3 v){V out=V::makeArr();for(double value:{v.x,v.y,v.z})out.arr.push_back(V::makeNum(value));return out;}
 ark::Feature sculpt(const ark::Mesh& source,std::initializer_list<V> strokes){auto f=edit(source,"sculpt");V rows=V::makeArr();for(const auto& row:strokes)rows.arr.push_back(row);f.nativeSpec.set("strokes",rows);return f;}
+// A body that holds a mesh directly: mesh_body payloads stop at 4096 triangles,
+// while 090B sculpt edits take derived meshes of up to 262144.
+ark::Body evaluateBaked(const ark::Mesh& source,const ark::Feature& editFeature){ark::Body body;body.id=1;body.baked=std::make_unique<ark::Mesh>(source);std::vector<ark::Body> preceding;preceding.push_back(std::move(body));return ark::evaluateMeshFeature(editFeature,{},preceding,{});}
+template<class F>double millis(F&& action){const auto start=std::chrono::steady_clock::now();action();return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}
 // A closed square column of side 1 along z from 0 to 4, in n segments.
 ark::Mesh column(int n){
     ark::Mesh m;const double corner[4][2]={{-.5,-.5},{.5,-.5},{.5,.5},{-.5,.5}};
@@ -56,6 +62,7 @@ void sculpting(){
     calm.set("iterations",V::makeNum(3));check(std::abs(coord(*evaluate(bumped,sculpt(bumped,{calm})).baked,middle,2))<.01,"Smooth brush iterates inside its sphere");
     body=evaluate(bumped,sculpt(bumped,{stroke("flatten",{4,4,.5},2.5,1)}));check(std::abs(coord(*body.baked,middle,2))<.5,"Flatten brush pulls a bump towards the brush plane");
     body=evaluate(flat,sculpt(flat,{stroke("pinch",{4,4,0},2,.5)}));check(about(coord(*body.baked,beside,0),5-.5*.5625)&&coord(*body.baked,beside,2)==0,"Pinch moves towards the centre by strength times falloff");
+    {const auto ridge=evaluate(flat,sculpt(flat,{stroke("crease",{4,4,0},2,-.5)}));check(about(coord(*ridge.baked,middle,2),.5)&&coord(*ridge.baked,beside,0)<5,"A negative crease raises a ridge and draws the sides together");}
     body=evaluate(flat,sculpt(flat,{stroke("crease",{4,4,0},2,.5)}));check(about(coord(*body.baked,middle,2),-.5)&&coord(*body.baked,beside,0)<5,"Crease pushes in by its depth and draws the sides together");
     auto turn=stroke("twist",{4,4,0},2,30);turn.set("direction",vec({0,0,1}));body=evaluate(flat,sculpt(flat,{turn}));
     const double angle=30*.5625*3.14159265358979323846/180;check(about(coord(*body.baked,beside,0),4+std::cos(angle))&&about(coord(*body.baked,beside,1),4+std::sin(angle)),"Twist turns about its axis by strength times falloff");
@@ -98,7 +105,7 @@ void subdividing(){
     const auto sheet=quad();f=edit(sheet,"subdivide");f.p={{"levels","2"}};body=evaluate(sheet,f);audit=ark::analyzeMesh(*body.baked);
     check(audit.triangles==32&&audit.boundaryEdges==16&&about(audit.area,4,1e-5),"Two levels on an open sheet keep its outline and area");
     f.nativeSpec.set("scheme",V::makeStr("loop"));body=evaluate(sheet,f);for(size_t v=0;v<body.baked->vertCount();++v)check(coord(*body.baked,(ark::u32)v,2)==0,"Loop subdivision keeps a planar sheet planar");
-    const auto dense=grid(30);f=edit(dense,"subdivide");f.p={{"levels","2"}};rejects([&]{evaluate(dense,f);},"12000 output triangles");
+    const auto dense=grid(80);f=edit(dense,"subdivide");f.p={{"levels","3"}};rejects([&]{evaluateBaked(dense,f);},"262144 output triangles");
     f=edit(sheet,"subdivide");f.p={{"levels","1.5"}};rejects([&]{evaluate(sheet,f);},"integer");
     f=edit(sheet,"subdivide");f.nativeSpec.set("scheme",V::makeStr("catmull"));rejects([&]{evaluate(sheet,f);},"midpoint or loop");
     f=edit(sheet,"subdivide");f.p={{"target_length","1"}};rejects([&]{evaluate(sheet,f);},"Unknown subdivide mesh parameter");
@@ -183,6 +190,49 @@ void solidifying(){
     f=edit(sheet,"solidify");rejects([&]{evaluate(sheet,f);},"Missing mesh parameter: thickness");
 }
 
+void capacity(){
+    // Earlier mesh operations keep their 12000-triangle input limit.
+    const auto big=grid(80);check(big.triCount()==12800,"Capacity fixture has 12800 triangles");
+    auto old=edit(big,"remesh");old.p={{"target_length","2"}};rejects([&]{evaluateBaked(big,old);},"accepts at most 12000 triangles");
+    // A sculpt edit takes it.
+    ark::Body body;const auto first=sculpt(big,{stroke("draw",{40,40,0},6,1)});const double small=millis([&]{body=evaluateBaked(big,first);});
+    check(about(coord(*body.baked,40*81+40,2),1),"Sculpt works above the earlier 12000-triangle limit");
+    // Two subdivision levels give 204800 triangles, and a sculpt edit on them still checks crossings.
+    auto sub=edit(big,"subdivide");sub.p={{"levels","2"}};ark::Body fine;const double subdivided=millis([&]{fine=evaluateBaked(big,sub);});
+    check(fine.baked->triCount()==204800&&ark::analyzeMesh(*fine.baked).boundaryEdges==320*4,"Two levels of 12800 triangles give 204800 with the outline kept");
+    const ark::Mesh fineMesh=*fine.baked;auto swell=stroke("inflate",{40,40,0},10,.5);
+    ark::Body deep;const double sculpted=millis([&]{deep=evaluateBaked(fineMesh,sculpt(fineMesh,{swell}));});
+    check(deep.nativeData.find("self_intersections_checked")->b&&deep.nativeData.find("affected_vertices_per_stroke")->arr[0].num>1000,"A stroke on 204800 triangles moves the vertices in its sphere and checks crossings");
+    // The new limit is enforced on input and on output.
+    const auto huge=grid(363);check(huge.triCount()>ark::kSculptMaxTriangles,"Limit fixture exceeds 262144 triangles");
+    rejects([&]{evaluateBaked(huge,sculpt(huge,{stroke("draw",{1,1,0},1,1)}));},"accepts at most 262144 triangles");
+    // The bounding-volume check: clean on 204800 triangles, and a piercing triangle is found.
+    V report;const double clean=millis([&]{report=ark::inspectMeshSelfIntersections(fineMesh);});
+    check(report.find("self_intersection_pairs")->num==0&&report.find("check_complete")->b,"Clean subdivided sheet has no crossings");
+    auto pierced=fineMesh;const auto v=(ark::u32)pierced.vertCount();pierced.addVertex({10.3,10.35,-1});pierced.addVertex({10.62,10.35,1});pierced.addVertex({10.3,10.71,1});pierced.addTri3(v,v+1,v+2);
+    const auto found=ark::inspectMeshSelfIntersections(pierced);
+    check(found.find("self_intersection_pairs")->num>0&&!found.find("self_intersection_examples")->arr.empty()&&found.find("self_intersection_examples")->arr[0].find("triangle_b")->num==(double)(pierced.triCount()-1),"A triangle piercing the sheet is reported against the sheet");
+    // The hierarchy finds exactly the candidate pairs an exhaustive scan finds (two grids cutting each other).
+    {
+        ark::Mesh crossing=grid(40);const auto offset=(ark::u32)crossing.vertCount();
+        for(int y=0;y<=40;++y)for(int x=0;x<=40;++x){const double t=(double)y;crossing.addVertex({(double)x+.37,10+t*.6,-6+t*.5});}
+        for(int y=0;y<40;++y)for(int x=0;x<40;++x){const ark::u32 a=offset+y*41+x,b=a+1,c=a+41,d=c+1;crossing.addTri3(a,b,c);crossing.addTri3(b,d,c);}
+        const size_t n=crossing.triCount();std::vector<std::array<double,6>> box(n);
+        for(size_t t=0;t<n;++t){auto& b=box[t];b={1e300,1e300,1e300,-1e300,-1e300,-1e300};for(int k=0;k<3;++k)for(int axis=0;axis<3;++axis){const double v=coord(crossing,crossing.idx[3*t+k],axis);b[axis]=std::min(b[axis],v);b[3+axis]=std::max(b[3+axis],v);}}
+        size_t exhaustive=0;const double tol=1e-7;
+        for(size_t i=0;i<n;++i)for(size_t j=i+1;j<n;++j){bool overlap=true;for(int axis=0;axis<3&&overlap;++axis)overlap=box[j][axis]<=box[i][3+axis]+tol&&box[i][axis]<=box[j][3+axis]+tol;exhaustive+=overlap;}
+        const auto checked=ark::inspectMeshSelfIntersections(crossing);
+        check(checked.find("candidate_triangle_pairs")->num==(double)exhaustive&&checked.find("self_intersection_pairs")->num>0,"Bounding-volume candidates equal an exhaustive pair scan");
+    }
+    // The preview gives the same positions as the evaluated edit, and an invalid stroke leaves the mesh alone.
+    V strokes=V::makeArr();strokes.arr.push_back(stroke("draw",{40,40,0},6,1));ark::Mesh preview=big;std::string error;
+    check(ark::sculptPreviewStrokes(preview,strokes,"",0,error)&&preview.pos==body.baked->pos,"Preview strokes match the evaluated sculpt edit");
+    V bad=V::makeArr();bad.arr.push_back(stroke("carve",{40,40,0},6,1));ark::Mesh untouched=big;
+    check(!ark::sculptPreviewStrokes(untouched,bad,"",0,error)&&error.find("brush must be")!=std::string::npos&&untouched.pos==big.pos,"An invalid preview stroke leaves the mesh unchanged");
+    ark::Mesh mirrored=big;check(ark::sculptPreviewStrokes(mirrored,strokes,"x",40,error)&&mirrored.pos==preview.pos,"A stroke on the symmetry plane previews once");
+    std::cout<<"SCULPT_SCALE sculpt_12800_ms="<<small<<" subdivide_to_204800_ms="<<subdivided<<" sculpt_204800_ms="<<sculpted<<" self_check_204800_ms="<<clean<<std::endl;
+}
+
 void persistenceAndRollback(){
     const auto source=grid(8);ark::AgentSession session;apply(session,{addCommand(source)});
     auto f=sculpt(source,{stroke("draw",{4,4,0},3,1)});apply(session,{editCommand(f)});
@@ -200,4 +250,4 @@ void persistenceAndRollback(){
 }
 }
 
-int main(){try{auto run=[](const char* name,auto test){try{test();}catch(const std::exception& e){throw std::runtime_error(std::string(name)+": "+e.what());}};run("sculpt",sculpting);run("subdivide",subdividing);run("deform",deforming);run("mirror",mirroring);run("relax/noise",relaxingAndNoise);run("solidify",solidifying);run("persistence/rollback",persistenceAndRollback);std::cout<<"090B mesh sculpting passed\n";return 0;}catch(const std::exception& e){std::cerr<<"090B mesh sculpting failed: "<<e.what()<<'\n';return 1;}}
+int main(){try{auto run=[](const char* name,auto test){try{test();}catch(const std::exception& e){throw std::runtime_error(std::string(name)+": "+e.what());}};run("sculpt",sculpting);run("subdivide",subdividing);run("deform",deforming);run("mirror",mirroring);run("relax/noise",relaxingAndNoise);run("solidify",solidifying);run("capacity",capacity);run("persistence/rollback",persistenceAndRollback);std::cout<<"090B mesh sculpting passed\n";return 0;}catch(const std::exception& e){std::cerr<<"090B mesh sculpting failed: "<<e.what()<<'\n';return 1;}}
