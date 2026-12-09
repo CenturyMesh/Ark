@@ -141,7 +141,7 @@ static void drawVisualizePreview(){
         std::vector<unsigned char> rgba((size_t)viewW*viewH*4);for(int y=0;y<viewH;++y)for(int x=0;x<viewW;++x){const size_t s=((size_t)y*viewW+x)*3,d=((size_t)(viewH-1-y)*viewW+x)*4;int a=255;for(int k=0;k<3;++k)a=std::min(a,255-(white.px[s+k]-black.px[s+k]));
             for(int k=0;k<3;++k)rgba[d+k]=a?(unsigned char)std::min(255,black.px[s+k]*255/a):0;rgba[d+3]=(unsigned char)a;}
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,viewW,viewH,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);p.overlayKey=key;p.overlayValid=true;p.overlayW=viewW;p.overlayH=viewH;}
-    glUseProgram(pImage);glUniform2f(glGetUniformLocation(pImage,"vp"),(float)winW,(float)winH);glUniform4f(glGetUniformLocation(pImage,"rc"),(float)viewX,(float)viewY,(float)viewW,(float)viewH);glUniform1i(glGetUniformLocation(pImage,"image"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);
+    glUseProgram(pImage);glUniform2f(UNIFORM_ONCE_090B(pImage,"vp"),(float)winW,(float)winH);glUniform4f(UNIFORM_ONCE_090B(pImage,"rc"),(float)viewX,(float)viewY,(float)viewW,(float)viewH);glUniform1i(UNIFORM_ONCE_090B(pImage,"image"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);
 }
 // drawFrame hook after the 3D pass, before sketches, selection lines and UI.
 static void captureVisualizeScene(){

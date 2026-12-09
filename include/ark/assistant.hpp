@@ -92,6 +92,15 @@ struct AssistantConfig {
     // of the complete host history. Needs the ledger options above. Studio
     // defaults it on; never a turn/token budget.
     bool cliCompactionReseed=false;
+    // 090B context cycle: what one conversation's requests carry between USER
+    // prompts. kContextCycleWarmPrompts prompts append only, each of the next
+    // kContextCycleCompactions prompts starts with one compaction, and the prompt
+    // after that starts a new context from a host-built handoff (an internal
+    // "/clear"; host history is never truncated). It needs projectionState and
+    // the host's assistantNoteUserPrompt calls. The byte limits and the proactive
+    // size bound stay overrides and count as compactions. Studio defaults it on;
+    // it never stops, shortens or caps a run and is not a turn/token budget.
+    bool contextCycle=false;
     // API-key OpenAI only: key prompt caching by model, instructions, traceRole
     // and the leading guide, not by tools or the projection header, so loading
     // a topic or projecting history keeps the same cache routing.
@@ -141,6 +150,9 @@ struct AssistantPerformance {
     // 083D Claude Code: compact_boundary packets observed during active turns,
     // and CLI sessions restarted from ARK's projection after one.
     std::uint64_t cliCompactions=0,cliSessionRestarts=0;
+    // 090B context cycle: compactions (scheduled or forced) and clears this run
+    // opened (CLI routes: at session starts).
+    std::uint64_t contextCompactions=0,contextClears=0;
 };
 void accumulateAssistantPerformance(AssistantPerformance& total,const AssistantPerformance& delta);
 arkjson::Value assistantContextMetrics(const AssistantPerformance&);
@@ -266,10 +278,27 @@ bool assistantPlanCacheKeyOption(const char* value);
 // opts into a lower CLI session-start threshold (bounds 16 KiB..the proactive
 // threshold); unset, 0 or unparsable leaves the thresholds unchanged.
 // ARK_PROMPT_CACHE_KEY=none turns the ChatGPT plan role key off.
+// ARK_CONTEXT_CYCLE=0 turns the 090B context cycle off (default on).
 void applyAssistantProjectionDefaults(AssistantConfig& config,const std::function<const char*(const char*)>& env);
 std::shared_ptr<AssistantProjectionState> makeAssistantProjectionState();
+// 090B context cycle constants: prompts per context = warm + compactions.
+// A scheduled compaction keeps the latest tool exchanges verbatim within the
+// proactive threshold divided by kContextCycleRecencyDivisor. More than
+// kContextCycleSnapshotImages snapshot images on the wire force a compaction.
+inline constexpr unsigned kContextCycleWarmPrompts=3,kContextCycleCompactions=2;
+inline constexpr std::size_t kContextCycleRecencyDivisor=8,kContextCycleSnapshotImages=8;
+// 090B: the host that owns a conversation counts its real user prompts; the
+// core cannot tell them from other user-role items (teammate mail, snapshot
+// evidence). Note once per prompt before its message can reach the
+// conversation (a new run's input or the steering inbox); retract the note
+// when the message was not accepted. Thread-safe. A noted prompt takes effect
+// at the first request that sees new user-role input.
+void assistantNoteUserPrompt(AssistantProjectionState& state);
+void assistantRetractUserPrompt(AssistantProjectionState& state);
 // Diagnostics only: epochs, ledger_resets, frozen_prefix_items, ledger_calls,
-// active and clean_starts of a carried state.
+// active and clean_starts of a carried state; 090B adds context_prompts,
+// context_compactions, context_serial, context_floor, context_handoff and
+// pending_user_prompts.
 arkjson::Value assistantProjectionStateSummary(const AssistantProjectionState& state);
 bool assistantKeyAvailable(const AssistantConfig& config);
 arkjson::Value assistantFunctionTools(const arkjson::Value& mcpTools);
@@ -283,11 +312,15 @@ arkjson::Value assistantRequest(const AssistantConfig& config,const arkjson::Val
 // the exchanges older than the recency window are rolled into one task ledger.
 // compactionRestart forces that roll-up regardless of the threshold; preview
 // leaves config.projectionState and the trace untouched.
+// With the 090B context cycle (contextCycle and projectionState) the session
+// start carries the cycle's wire instead; compacted/cleared report the boundary
+// this start opened and contextPrompts/contextSerial the cycle position.
 struct AssistantSessionStart {
     arkjson::Value request;
-    bool projected=false,ledger=false,carried=false;
+    bool projected=false,ledger=false,carried=false,compacted=false,cleared=false;
     std::size_t ledgerCalls=0,historyBytes=0,retainedBytes=0,thresholdBytes=0;
     std::uint64_t projectionEpoch=0;
+    unsigned contextPrompts=0,contextSerial=0;
 };
 AssistantSessionStart assistantSessionStartRequest(const AssistantConfig& config,const arkjson::Value& conversation,
     const arkjson::Value& mcpTools,bool compactionRestart=false,bool preview=false);

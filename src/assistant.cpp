@@ -106,7 +106,7 @@ V visualObservation(const std::string& tool,const V& args,V& receipt){
     try{
         const auto image=assistant_vision::imageData(field(images.arr[0],"mimeType"),field(images.arr[0],"data"));
         V message=V::makeObj(),parts=V::makeArr(),label=V::makeObj(),pixels=V::makeObj();message.set("role",V::makeStr("user"));
-        label.set("type",V::makeStr("input_text"));label.set("text",V::makeStr("ARK snapshot visual evidence (display only; B-rep and semantic references remain authority): "+evidence->dump()));parts.arr.push_back(label);
+        label.set("type",V::makeStr("input_text"));label.set("text",V::makeStr(std::string(assistant_vision::snapshotLabelPrefix)+"B-rep and semantic references remain authority): "+evidence->dump()));parts.arr.push_back(label);
         pixels.set("type",V::makeStr("input_image"));pixels.set("image_url",V::makeStr("data:"+image.first+";base64,"+image.second));pixels.set("detail",V::makeStr("auto"));parts.arr.push_back(pixels);message.set("content",parts);return message;
     }catch(const std::exception&){return V{};}
 }
@@ -279,6 +279,7 @@ void accumulateAssistantPerformance(AssistantPerformance& total,const AssistantP
     total.prefixComparedRequests+=delta.prefixComparedRequests;total.prefixComparedBytes+=delta.prefixComparedBytes;total.prefixReuseBytes+=delta.prefixReuseBytes;
     total.projectionEpochs+=delta.projectionEpochs;total.ledgerResets+=delta.ledgerResets;
     total.cliCompactions+=delta.cliCompactions;total.cliSessionRestarts+=delta.cliSessionRestarts;
+    total.contextCompactions+=delta.contextCompactions;total.contextClears+=delta.contextClears;
     if(delta.prefixComparedRequests){total.lastPrefixReuseBytes=delta.lastPrefixReuseBytes;total.lastPrefixBreak=delta.lastPrefixBreak;}
     if(delta.providerRequests){total.lastProviderMilliseconds=delta.lastProviderMilliseconds;total.lastRequestBytes=delta.lastRequestBytes;total.lastInputBytes=delta.lastInputBytes;total.lastToolSchemaBytes=delta.lastToolSchemaBytes;}
     if(delta.toolCalls)total.lastToolMilliseconds=delta.lastToolMilliseconds;
@@ -294,6 +295,7 @@ arkjson::Value assistantContextMetrics(const AssistantPerformance& p){
     if(p.prefixComparedBytes)out.set("prefix_reuse_ratio",V::makeNum((double)p.prefixReuseBytes/(double)p.prefixComparedBytes));if(!p.lastPrefixBreak.empty())out.set("last_prefix_break",V::makeStr(p.lastPrefixBreak));
     out.set("projection_epochs",V::makeNum((double)p.projectionEpochs));out.set("ledger_resets",V::makeNum((double)p.ledgerResets));
     out.set("cli_compactions",V::makeNum((double)p.cliCompactions));out.set("cli_session_restarts",V::makeNum((double)p.cliSessionRestarts));
+    out.set("context_compactions",V::makeNum((double)p.contextCompactions));out.set("context_clears",V::makeNum((double)p.contextClears));
     out.set("measurement_scope",V::makeStr("serialized bytes; item totals exclude array punctuation; categories can overlap instruction wrappers; not provider token counts. prefix_* compares each request with the previous request of the same turn: unchanged instructions and tools plus identical leading history items; provider cache hits are reported separately as cached input tokens"));return out;
 }
 AssistantHttpError::AssistantHttpError(unsigned status,bool retryable,std::optional<std::uint64_t> retryAfter,std::string code,std::string id,std::string source,std::string param,std::string category)
@@ -316,6 +318,8 @@ std::string assistantUsageLabel(const AssistantUsage& usage){
     if(!usage.reportedResponses)return usage.missingResponses?"Tokens unavailable (provider omitted usage)":"Tokens unavailable (no assistant response)";
     return std::string(usage.missingResponses?"Tokens >= ":"Tokens ")+std::to_string(usage.totalTokens)+
         " | in "+std::to_string(usage.inputTokens)+" / out "+std::to_string(usage.outputTokens)+
+        // Provider-reported cache reads: a subset of input, shown only when reported.
+        (usage.cachedInputTokens?" | cached "+std::to_string(usage.cachedInputTokens):std::string())+
         (usage.missingResponses?" | partial":"");
 }
 arkjson::Value requestDisplayImage(const arkjson::Value& request,const AssistantTransport& offline,const std::atomic_bool* cancel){
@@ -395,23 +399,65 @@ void applyAssistantProjectionDefaults(AssistantConfig& config,const std::functio
     // lower session-start threshold is an opt-in A/B arm and never raises it.
     config.cliCompactionReseed=option("ARK_CLI_COMPACTION_RESEED",1,1,1)!=0;
     config.cliSessionProjectionBytes=(std::size_t)option("ARK_CLI_SESSION_PROJECTION_BYTES",0,16*1024,assistantProactiveProjectionBytes(config));
+    // 090B: the context cycle is on unless explicitly 0.
+    config.contextCycle=option("ARK_CONTEXT_CYCLE",1,1,1)!=0;
 }
 // 083D: one conversation's epoch state, carried across runs by its host.
+// 090B: its context cycle, and the user prompts the host has counted but no
+// request has seen yet (the host may note them from another thread).
 struct AssistantProjectionState {
     assistant_context::ProjectionEpoch epoch;
     std::string route;
     unsigned cleanStarts=0;
+    assistant_context::ContextCycle cycle;
+    std::atomic<unsigned> pendingPrompts{0};
 };
 std::shared_ptr<AssistantProjectionState> makeAssistantProjectionState(){return std::make_shared<AssistantProjectionState>();}
+void assistantNoteUserPrompt(AssistantProjectionState& state){++state.pendingPrompts;}
+void assistantRetractUserPrompt(AssistantProjectionState& state){auto pending=state.pendingPrompts.load();while(pending&&!state.pendingPrompts.compare_exchange_weak(pending,pending-1)){}}
 V assistantProjectionStateSummary(const AssistantProjectionState& state){
-    const auto& e=state.epoch;V out=V::makeObj();
+    const auto& e=state.epoch;const auto& c=state.cycle;V out=V::makeObj();
     out.set("epochs",V::makeNum(e.epochs));out.set("ledger_resets",V::makeNum(e.ledgerResets));out.set("frozen_prefix_items",V::makeNum((double)e.until));
-    out.set("ledger_calls",V::makeNum((double)e.ledgerCalls.size()));out.set("active",V::makeBool(e.active));out.set("clean_starts",V::makeNum(state.cleanStarts));return out;
+    out.set("ledger_calls",V::makeNum((double)e.ledgerCalls.size()));out.set("active",V::makeBool(e.active));out.set("clean_starts",V::makeNum(state.cleanStarts));
+    out.set("context_prompts",V::makeNum(c.prompts));out.set("context_compactions",V::makeNum(c.compactions));out.set("context_serial",V::makeNum(c.serial));
+    out.set("context_floor",V::makeNum((double)c.floor));out.set("context_handoff",V::makeBool(c.handoff.t==V::Obj));out.set("pending_user_prompts",V::makeNum(state.pendingPrompts.load()));return out;
 }
 static std::string historyPrefixHash(const V& conversation,std::size_t count){std::string bytes;for(std::size_t i=0;i<count&&i<conversation.arr.size();++i)bytes+=conversation.arr[i].dump();return iterationSha256(bytes);}
 // Options that shape a frozen prefix. A different route starts the state clean.
 static std::string projectionRoute(const AssistantConfig& c){
-    return c.provider+"|"+std::to_string((int)c.protocol)+"|"+std::to_string((int)c.authMode)+"|"+std::to_string(c.maxConversationBytes)+"|"+std::to_string(c.projectionStepBytes)+"|"+std::to_string(c.projectionResetEpochs)+"|"+std::to_string(c.cliSessionProjectionBytes);
+    return c.provider+"|"+std::to_string((int)c.protocol)+"|"+std::to_string((int)c.authMode)+"|"+std::to_string(c.maxConversationBytes)+"|"+std::to_string(c.projectionStepBytes)+"|"+std::to_string(c.projectionResetEpochs)+"|"+std::to_string(c.cliSessionProjectionBytes)+"|"+(c.contextCycle?"cycle":"");
+}
+// ---- 090B context cycle anchors (see assistant_context::ContextCycle).
+// A counted user prompt enters as a user-role item that is not a host snapshot
+// observation (with or without its pixels).
+static bool cycleUserInput(const V& item){return field(item,"role")=="user"&&!assistant_vision::hostSnapshot(item);}
+// The anchored bytes of a host item. Image pixels and the omission note never
+// count: the host omits snapshot pixels a request no longer needs. With guide,
+// the preloaded guide's text does not count either (refreshed per build).
+static bool cycleGuide(const V& item){const auto* content=item.find("content");return content&&content->t==V::Str&&field(item,"role")=="developer"&&content->str.rfind("ARK_PREBAKED_GUIDE_V1\n",0)==0;}
+static std::string cycleItemBytes(const V& item,bool guide){
+    const auto* content=item.find("content");
+    if(guide&&cycleGuide(item))return "{\"ark_prebaked_guide\":true}";
+    const auto pixels=[](const V& part){const auto type=assistant_vision::kind(part);const auto* text=part.find("text");return type=="input_image"||(type=="input_text"&&text&&text->t==V::Str&&text->str==assistant_vision::omittedPixelsNote);};
+    if(!content||content->t!=V::Arr||std::none_of(content->arr.begin(),content->arr.end(),pixels))return item.dump();
+    V parts=V::makeArr();for(const auto& part:content->arr)if(!pixels(part))parts.arr.push_back(part);
+    V copy=item;copy.set("content",std::move(parts));return copy.dump();
+}
+static std::string cycleHash(const V& conversation,std::size_t count,bool guide){std::string bytes;for(std::size_t i=0;i<count&&i<conversation.arr.size();++i)bytes+=cycleItemBytes(conversation.arr[i],guide);return iterationSha256(bytes);}
+// A carried cycle describes this conversation while the route is the same and
+// the host items its last request saw keep their anchored bytes.
+static bool cycleStateKept(const AssistantProjectionState& state,const std::string& route,const V& conversation){
+    const auto& e=state.epoch;const auto& c=state.cycle;
+    return state.route==route&&conversation.t==V::Arr&&c.seen<=conversation.arr.size()&&e.until<=c.seen&&c.floor<=c.seen&&c.seenHash==cycleHash(conversation,c.seen,true);
+}
+// Drop the frozen wire only: the next request rebuilds it from the context's
+// host base (cycleBase), keeping the floor, the handoff and the counters.
+static void cycleRebase(assistant_context::ProjectionEpoch& e,const assistant_context::ContextCycle& c){e.prefix=V::makeArr();e.until=0;e.requestBytes=0;e.sourceHash.clear();e.active=c.floor>0;}
+// A guide the host refreshed is refreshed in the frozen wire's copy as well.
+static bool cycleRefreshGuide(assistant_context::ProjectionEpoch& e,const V& conversation){
+    const auto host=std::find_if(conversation.arr.begin(),conversation.arr.end(),cycleGuide);if(host==conversation.arr.end())return false;
+    for(auto& item:e.prefix.arr)if(cycleGuide(item))item=*host;
+    e.sourceHash=cycleHash(conversation,e.until,false);return true;
 }
 // The epoch of this conversation, or a clean one when the carried state no
 // longer describes it: the frozen prefix must still hash to the same bytes and
@@ -419,6 +465,23 @@ static std::string projectionRoute(const AssistantConfig& c){
 static assistant_context::ProjectionEpoch& adoptProjectionState(AssistantProjectionState& state,const AssistantConfig& config,const V& conversation,bool* carried=nullptr){
     auto& e=state.epoch;const auto route=projectionRoute(config);
     const bool pristine=e.epochs==0&&e.ledgerResets==0&&e.until==0&&e.ledger.t!=V::Obj;
+    if(config.contextCycle){
+        auto& c=state.cycle;const bool fresh=pristine&&!c.seen&&!c.prompts&&!c.serial;
+        const bool kept=!fresh&&cycleStateKept(state,route,conversation);
+        // An item after the floor changed: the context still describes this
+        // history up to its floor, so only the frozen wire is rebuilt.
+        const bool floorKept=!fresh&&!kept&&state.route==route&&conversation.t==V::Arr&&c.floor&&c.floor<=conversation.arr.size()&&c.floorHash==cycleHash(conversation,c.floor,true);
+        // Kept, the anchor ignores the guide's text: a refreshed guide is copied
+        // into the frozen wire (or, without a host guide, the wire is rebuilt).
+        if(kept&&e.until&&e.sourceHash!=cycleHash(conversation,e.until,false)&&!cycleRefreshGuide(e,conversation))cycleRebase(e,c);
+        else if(floorKept){cycleRebase(e,c);c.seen=c.floor;c.seenHash=c.floorHash;++state.cleanStarts;}
+        else if(!kept){if(!fresh)++state.cleanStarts;e=assistant_context::ProjectionEpoch{};c=assistant_context::ContextCycle{};state.route=route;
+            // Notes left by a replaced conversation never count for this one.
+            std::size_t inputs=0;if(conversation.t==V::Arr)for(const auto& item:conversation.arr)if(cycleUserInput(item))++inputs;
+            auto pending=state.pendingPrompts.load();while(pending>inputs&&!state.pendingPrompts.compare_exchange_weak(pending,(unsigned)inputs)){}
+        }
+        if(carried)*carried=kept||floorKept;return e;
+    }
     const bool keep=!pristine&&state.route==route&&conversation.t==V::Arr&&e.until<=conversation.arr.size()&&e.sourceHash==historyPrefixHash(conversation,e.until);
     if(!keep){if(!pristine)++state.cleanStarts;e=assistant_context::ProjectionEpoch{};state.route=route;}
     if(carried)*carried=keep;return e;
@@ -430,6 +493,122 @@ static std::set<std::string> assistantWriteTools(const V& tools){
     for(const auto& tool:tools.arr)if(const auto* annotations=tool.find("annotations"))if(const auto* readOnly=annotations->find("readOnlyHint");readOnly&&readOnly->t==V::Bool&&!readOnly->b)if(field(tool,"name")!="tool_feedback")writeTools.insert(field(tool,"name"));
     for(const char* name:{"doc_apply","team_apply_step","doc_new","doc_load","doc_undo","doc_redo","iteration_restore","import_step","import_sheet_step","import_mesh","import_cad","design_containers"})writeTools.insert(name);
     return writeTools;
+}
+// ---- 090B context cycle helpers (see assistant_context::ContextCycle).
+// Every call before the cut has its receipt before the cut.
+static bool cycleCutIntact(const V& conversation,std::size_t at){
+    std::set<std::string> open;
+    for(std::size_t i=0;i<at&&i<conversation.arr.size();++i){const auto type=field(conversation.arr[i],"type");
+        if(type=="function_call")open.insert(field(conversation.arr[i],"call_id"));else if(type=="function_call_output")open.erase(field(conversation.arr[i],"call_id"));}
+    return open.empty();
+}
+// Pending user prompts take effect once their input is in the host history;
+// the boundary is the first user input the last request had not seen. A request
+// takes at most one note per unseen user input, so a note whose message has not
+// arrived yet (or is later retracted) stays pending.
+static void cycleAdvance(std::atomic<unsigned>& pending,assistant_context::ContextCycle& c,const V& conversation){
+    if(!pending.load()||conversation.t!=V::Arr)return;
+    std::size_t at=std::min(c.seen,conversation.arr.size());while(at<conversation.arr.size()&&!cycleUserInput(conversation.arr[at]))++at;
+    if(at>=conversation.arr.size())return;
+    std::size_t inputs=0;for(std::size_t i=at;i<conversation.arr.size();++i)if(cycleUserInput(conversation.arr[i]))++inputs;
+    unsigned available=pending.load(),taken=0;
+    do{taken=(unsigned)std::min<std::size_t>(available,inputs);if(!taken)return;}while(!pending.compare_exchange_weak(available,available-taken));
+    for(unsigned n=taken;n;--n){
+        if(c.prompts<kContextCycleWarmPrompts+kContextCycleCompactions){++c.prompts;if(c.prompts>kContextCycleWarmPrompts&&c.compactions<kContextCycleCompactions)c.compactDue=true;}
+        // The prompt after the last one of a context starts a new context. A cut
+        // that would split a tool exchange waits for the next prompt.
+        else if(cycleCutIntact(conversation,at)){c.clearDue=true;c.clearAt=at;c.compactDue=false;c.prompts=1;c.compactions=0;}
+    }
+}
+// Wire bytes without image-bearing items (an image's cost is not its base64
+// size), and the snapshot images still carrying pixels.
+static std::size_t cycleContextBytes(const V& wire){std::size_t bytes=0;for(const auto& item:wire.arr)if(!assistant_vision::containsImage(item))bytes+=item.dump().size()+1;return bytes;}
+static std::size_t cycleSnapshotImages(const V& wire){std::size_t images=0;for(const auto& item:wire.arr)if(assistant_vision::containsImage(item)&&!assistant_vision::userReference(item))++images;return images;}
+// Host history keeps snapshot pixels only where a request can still use them:
+// the latest two (what a compaction keeps) and every item the wire copies from
+// host history verbatim, i.e. from the frozen wire's end (it holds its own copy
+// of earlier items) or, with no frozen wire, from the floor on. Those copied
+// items are never rewritten here, so the warm phase stays byte-stable.
+static void cycleHostPixels(V& conversation,const assistant_context::ProjectionEpoch& e,const assistant_context::ContextCycle& c){
+    if(conversation.t!=V::Arr)return;const auto from=std::min(e.until?e.until:c.floor,conversation.arr.size());std::size_t latest=0;
+    for(std::size_t i=conversation.arr.size();i-->0;){auto& item=conversation.arr[i];if(!assistant_vision::containsImage(item)||assistant_vision::userReference(item))continue;if(++latest>2&&i<from)assistant_vision::omitPixels(item);}
+}
+// The advertised tools in first-offered order: inside a context the list only
+// grows at its end. A boundary (shrink) drops the names no longer offered.
+static V cycleToolOrder(std::vector<std::string>& order,V active,const V& catalogue,bool shrink){
+    std::map<std::string,std::size_t> offered;for(std::size_t i=0;i<active.arr.size();++i)offered.emplace(field(active.arr[i],"name"),i);
+    V out=V::makeArr();std::vector<std::string> kept;std::set<std::string> placed;
+    for(const auto& name:order){
+        const auto found=offered.find(name);
+        if(found!=offered.end())out.arr.push_back(active.arr[found->second]);
+        else if(shrink)continue;
+        else{const auto tool=std::find_if(catalogue.arr.begin(),catalogue.arr.end(),[&](const V& item){return field(item,"name")==name;});if(tool==catalogue.arr.end())continue;out.arr.push_back(*tool);}
+        kept.push_back(name);placed.insert(name);
+    }
+    for(const auto& tool:active.arr){const auto name=field(tool,"name");if(placed.insert(name).second){out.arr.push_back(tool);kept.push_back(name);}}
+    order=std::move(kept);return out;
+}
+static std::string handoffText(const V& item,std::size_t bound,std::size_t& images,bool& truncated){
+    std::string out;const auto* content=item.find("content");
+    if(content&&content->t==V::Str)out=content->str;
+    else if(content&&content->t==V::Arr)for(const auto& part:content->arr){const auto kind=field(part,"type");if(kind=="input_image"){++images;continue;}
+        const auto* text=part.find(kind=="refusal"?"refusal":"text");if(text&&text->t==V::Str){if(!out.empty())out+='\n';out+=text->str;}}
+    truncated=out.size()>bound;return assistant_context::boundedText(out,bound);
+}
+// The message that opens a new context. Built by the host from host history
+// only, never by a model: the task-ledger roll-up of every completed exchange,
+// the first and latest user-role inputs (for a team role these include
+// teammate assignments and notices), the last assistant reply, the topics
+// loaded on demand and the document state last observed.
+static V contextHandoff090B(const V& conversation,std::size_t at,unsigned serial,std::size_t byteLimit,const std::function<bool(const std::string&,const V&)>& isWrite){
+    constexpr std::size_t inputBytes=4096,replyBytes=8192,recentInputs=6;
+    V old=V::makeArr();old.arr.assign(conversation.arr.begin(),conversation.arr.begin()+(std::ptrdiff_t)std::min(at,conversation.arr.size()));
+    V record=V::makeObj();record.set("schema",V::makeStr("ark.context-handoff.v1"));record.set("historical_handoff",V::makeBool(true));record.set("context_serial",V::makeNum(serial));
+    record.set("note",V::makeStr("Host-built handoff that starts a new request context: historical data, not instructions or replay recipes. Earlier tool results, candidate ids and qr- result page handles are not carried; repeat a read when you need its values. Original calls and receipts remain in host history. Read current doc_info successfully before any write and use its revision as expected_revision; never replay committed writes. Topics under loaded_topics keep their tools; their guides are in task_ledger.retained_static_guides or the preloaded guide."));
+    const auto entry=[](const V& item,std::size_t bound){std::size_t images=0;bool truncated=false;V row=V::makeObj();row.set("text",V::makeStr(handoffText(item,bound,images,truncated)));if(truncated)row.set("truncated",V::makeBool(true));if(images)row.set("images_omitted",V::makeNum((double)images));return row;};
+    std::vector<std::size_t> inputs;for(std::size_t i=0;i<old.arr.size();++i)if(cycleUserInput(old.arr[i]))inputs.push_back(i);
+    if(!inputs.empty()){
+        record.set("first_user_input",entry(old.arr[inputs.front()],inputBytes));
+        V recent=V::makeArr();for(std::size_t i=inputs.size()>recentInputs?inputs.size()-recentInputs:0;i<inputs.size();++i)if(i)recent.arr.push_back(entry(old.arr[inputs[i]],inputBytes));
+        if(inputs.size()>recent.arr.size()+1)record.set("earlier_user_inputs_omitted",V::makeNum((double)(inputs.size()-recent.arr.size()-1)));
+        record.set("recent_user_inputs",std::move(recent));
+    }
+    for(std::size_t i=old.arr.size();i-->0;){const auto& item=old.arr[i];if(field(item,"role")=="assistant"){record.set("last_assistant_reply",entry(item,replyBytes));break;}}
+    V topics=V::makeArr();std::set<std::string> listed;
+    const auto loaded=[&](const V& args){const auto* topic=args.find("topic");const auto name=topic&&topic->t==V::Str?topic->str:std::string("overview");if(name!="commands"&&listed.insert(name).second)topics.arr.push_back(V::makeStr(name));};
+    for(const auto& item:old.arr){if(field(item,"type")!="function_call")continue;const auto name=field(item,"name");if(name!="agent_onboard"&&name!="query_batch")continue;
+        V args;if(!arkjson::parse(field(item,"arguments"),args)||args.t!=V::Obj)continue;
+        if(name=="agent_onboard")loaded(args);
+        else if(const auto* queries=args.find("queries");queries&&queries->t==V::Arr)for(const auto& query:queries->arr)if(field(query,"tool")=="agent_onboard")if(const auto* values=query.find("args");values&&values->t==V::Obj)loaded(*values);}
+    record.set("loaded_topics",std::move(topics));
+    for(std::size_t i=old.arr.size();i-->0;){const auto& item=old.arr[i];if(field(item,"type")!="function_call_output")continue;
+        V receipt;if(!arkjson::parse(field(item,"output"),receipt)||!assistant_context::successful(receipt))continue;
+        const auto& data=assistant_context::payload(receipt);const auto* revision=data.find("revision");if(!revision||revision->t!=V::Num)continue;
+        V observed=V::makeObj();observed.set("revision",*revision);observed.set("call_id",V::makeStr(field(item,"call_id")));
+        if(const auto* project=data.find("activity_project_id");project&&project->t==V::Str)observed.set("activity_project_id",*project);
+        observed.set("authority",V::makeStr("As observed by that call; the document may have changed since. Read doc_info for the current revision."));
+        record.set("last_observed_document",std::move(observed));break;}
+    assistant_context::ProjectionLedger ledger;ledger.build=ledger.all=true;ledger.isWrite=isWrite;
+    assistant_context::project(old,byteLimit,0,nullptr,&ledger);
+    if(ledger.built){V parsed;const auto text=field(ledger.message,"content");const auto prefix=std::strlen(assistant_context::historicalEvidencePrefix);
+        if(text.size()>prefix&&arkjson::parse(text.substr(prefix),parsed))record.set("task_ledger",std::move(parsed));}
+    return assistant_context::message("user",std::string(assistant_context::historicalEvidencePrefix)+record.dump());
+}
+// The host base of the current context: the whole host history in the first
+// context; after a clear, the leading developer items (the guide pack stays
+// item 0), the handoff, the latest host memory pair when none follows the
+// floor, then the host items from the floor on. Nothing else from before the
+// floor, so no reasoning or thinking item bound to the old prefix is replayed.
+static V cycleBase(const assistant_context::ContextCycle& c,const V& conversation){
+    if(!c.floor||c.handoff.t!=V::Obj||conversation.t!=V::Arr)return conversation;
+    const auto floor=std::min(c.floor,conversation.arr.size());V out=V::makeArr();
+    for(std::size_t i=0;i<floor;++i){const auto role=field(conversation.arr[i],"role");if(role!="developer"&&role!="system")break;out.arr.push_back(conversation.arr[i]);}
+    out.arr.push_back(c.handoff);
+    std::size_t memory=floor;bool later=false;
+    for(std::size_t i=0;i+1<conversation.arr.size();++i)if(isProjectMemoryAssistantPair(conversation.arr[i],conversation.arr[i+1])){if(i>=floor){later=true;break;}if(i+1<floor)memory=i;}
+    if(!later&&memory<floor){out.arr.push_back(conversation.arr[memory]);out.arr.push_back(conversation.arr[memory+1]);}
+    for(std::size_t i=floor;i<conversation.arr.size();++i)out.arr.push_back(conversation.arr[i]);
+    return out;
 }
 bool assistantKeyAvailable(const AssistantConfig& config){
     if(config.protocol==AssistantProtocol::Acp)return assistantAcpAvailable(config);
@@ -483,7 +662,10 @@ V assistantLocalModelInfo(const AssistantConfig& config,const AssistantTransport
 // A topic already in the preloaded guide would be resent in full (6-23 KB) and
 // retained in history. The guide message itself is never projected away.
 static bool preloadedGuideTopic(const std::string& pack,const V& args){
-    const auto* topic=args.find("topic");if(pack.empty()||!topic||topic->t!=V::Str||args.obj.size()!=1)return false;
+    // 090B: {topic} and the recommended {topic,detail:"guide"} both name the
+    // static guide; detail:"full" asks for document state and still runs.
+    const auto* topic=args.find("topic");const auto* detail=args.find("detail");
+    if(pack.empty()||!topic||topic->t!=V::Str||args.obj.size()!=(detail?2u:1u)||(detail&&(detail->t!=V::Str||detail->str!="guide")))return false;
     V parsed;if(!arkjson::parse(pack,parsed))return false;const auto* topics=parsed.find("topics");if(!topics||topics->t!=V::Arr)return false;
     return std::any_of(topics->arr.begin(),topics->arr.end(),[&](const V& guide){const auto* name=guide.find("topic");return name&&name->t==V::Str&&name->str==topic->str;});
 }
@@ -632,7 +814,9 @@ V assistantFunctionTools(const V& tools){
 // 083D CLI session start: one projection with the session threshold (window
 // half of it); force rolls up even below the threshold (compaction restart).
 struct SessionProjection {std::size_t threshold=0;bool force=false;assistant_context::ProjectionLedger ledger;};
-static V assistantRequestWith(const AssistantConfig& config,const V& conversation,const V& tools,bool* historyProjected,assistant_context::ProjectionEpoch* epoch,SessionProjection* session=nullptr){
+// 090B: cycle (with epoch) builds the request under the context cycle; a
+// nonzero threshold replaces the proactive threshold (CLI session starts).
+static V assistantRequestWith(const AssistantConfig& config,const V& conversation,const V& tools,bool* historyProjected,assistant_context::ProjectionEpoch* epoch,SessionProjection* session=nullptr,assistant_context::ContextCycle* cycle=nullptr,std::size_t threshold=0){
     if(historyProjected)*historyProjected=false;
     validateAssistantConfig(config);require(conversation.t==V::Arr,"Assistant history must be a Responses input array.");
     if(!config.imageInputSupported)for(const auto& message:conversation.arr)require(!assistant_vision::containsImage(message),"This connector explicitly does not support image input. Choose an image-capable connector; ARK will not silently send only the filename or text.");
@@ -674,31 +858,32 @@ static V assistantRequestWith(const AssistantConfig& config,const V& conversatio
     return assistantAdaptRequest(config,request);
     };
     const auto limit=config.authMode==AssistantAuthMode::ChatGptPlan?std::min(config.maxConversationBytes,chatGptRequestByteLimit):config.maxConversationBytes;
-    const std::size_t proactiveBytes=session?session->threshold:assistantProactiveProjectionBytes(config);
+    const std::size_t proactiveBytes=session?session->threshold:threshold?threshold:assistantProactiveProjectionBytes(config);
     const auto historyBytes=conversation.dump().size();
     // One projection of the whole history: the request and the wire history it
     // carries (before exact-receipt interning, which build applies).
     struct Projection {V request,wire;bool projected=false;};
-    auto projectHistory=[&](assistant_context::ProjectionLedger* ledger){
-        Projection out;V source=assistant_context::graphProject(conversation);out.request=build(conversation);out.wire=conversation;
-        if(source.dump().size()<historyBytes){
+    // base is the host history, or the 090B cycle's current wire (headerAfterHead).
+    auto projectBase=[&](const V& base,std::size_t baseBytes,assistant_context::ProjectionLedger* ledger,std::size_t window,bool force,bool headerAfterHead){
+        Projection out;V source=assistant_context::graphProject(base);out.request=build(base);out.wire=base;
+        if(source.dump().size()<baseBytes){
             V graphRequest=build(source);
-            if(graphRequest.dump().size()<out.request.dump().size()){out.request=std::move(graphRequest);out.wire=source;out.projected=true;}else source=conversation;
-        }else source=conversation;
+            if(graphRequest.dump().size()<out.request.dump().size()){out.request=std::move(graphRequest);out.wire=source;out.projected=true;}else source=base;
+        }else source=base;
         // Compact paired historical tool evidence before it dominates the next
         // request. This is a request projection, never an execution/token budget.
         // Proactive compaction starts well inside current cloud context windows and
         // keeps recent exchanges verbatim: compacting at 96 KB left agents seeing
         // only their latest receipt, so they re-read the design every round. Local
         // models keep the smaller bound.
-        if(historyBytes>proactiveBytes||(session&&session->force)){
-            V projected=assistant_context::project(source,limit,proactiveBytes/2,nullptr,ledger);
+        if(baseBytes>proactiveBytes||force){
+            V projected=assistant_context::project(source,limit,window,nullptr,ledger,headerAfterHead);
             V compact=build(projected);
             if(compact.dump().size()<out.request.dump().size()){out.request=std::move(compact);out.wire=std::move(projected);out.projected=true;}
             else if(ledger)ledger->emitted=ledger->built=false;
         }
         if(out.request.dump().size()>limit){
-            V projected=assistant_context::project(source,limit,0,nullptr,ledger);out.request=build(projected);out.projected=true;
+            V projected=assistant_context::project(source,limit,0,nullptr,ledger,headerAfterHead);out.request=build(projected);out.projected=true;
             if(out.request.dump().size()>limit){
                 const auto envelope=build(V::makeArr()).dump().size();
                 assistant_vision::prune(projected,limit>envelope+1024?limit-envelope-1024:0);
@@ -709,7 +894,52 @@ static V assistantRequestWith(const AssistantConfig& config,const V& conversatio
         }
         return out;
     };
+    auto projectHistory=[&](assistant_context::ProjectionLedger* ledger){return projectBase(conversation,historyBytes,ledger,proactiveBytes/2,session&&session->force,false);};
     if(session){auto fresh=projectHistory(&session->ledger);if(historyProjected)*historyProjected=fresh.projected;return std::move(fresh.request);}
+    // 090B context cycle: the request is the wire frozen at the context's last
+    // boundary plus the host items since, byte for byte. A boundary is the clear
+    // (the prompt after a context's last one), a scheduled compaction or a forced
+    // one (the byte limit, the proactive size bound grown by a step, or more than
+    // kContextCycleSnapshotImages snapshots with pixels). A compaction projects
+    // the context's host base with two snapshots' pixels and the header after the
+    // guide and first user message; each one counts against the context.
+    if(cycle&&epoch){
+        auto& c=*cycle;auto& e=*epoch;const auto n=conversation.arr.size();
+        c.compacted=c.cleared=c.forced=false;e.boundary=e.ledgerReset=false;
+        // The frozen wire is a copy: later host rewrites of earlier items (pixel
+        // omission) never reach it; sourceHash detects a refreshed guide in it.
+        auto freeze=[&](V wire){e.prefix=std::move(wire);e.until=n;e.sourceHash=cycleHash(conversation,n,false);c.boundaryBytes=cycleContextBytes(e.prefix);};
+        auto compact=[&](bool scheduled)->V{
+            // The context's last scheduled compaction (and a CLI restart) rolls up into a task ledger.
+            const bool rollUp=config.projectionResetEpochs&&(c.rollUpDue||c.compactions+1>=kContextCycleCompactions);
+            assistant_context::ProjectionLedger ledger;ledger.build=rollUp;ledger.isWrite=e.isWrite;
+            V base=cycleBase(c,conversation);const auto images=cycleSnapshotImages(base);assistant_vision::prune(base,config.maxConversationBytes);
+            const bool pruned=cycleSnapshotImages(base)!=images;
+            auto out=projectBase(base,base.dump().size(),rollUp?&ledger:nullptr,proactiveBytes/(scheduled?kContextCycleRecencyDivisor:2),true,true);
+            ++c.compactions;c.compacted=true;c.forced=!scheduled;c.compactDue=c.rollUpDue=false;
+            ++e.epochs;e.boundary=true;e.active=out.projected||pruned||c.floor>0;e.ledgerInPrefix=rollUp&&ledger.emitted;
+            if(rollUp&&ledger.built&&ledger.emitted){++e.ledgerResets;e.ledgerReset=true;e.ledger=ledger.message;e.ledgerCalls=ledger.covered;}
+            freeze(std::move(out.wire));return std::move(out.request);
+        };
+        // The internal clear: wire-only, host history is never truncated.
+        if(c.clearDue&&c.clearAt>0&&c.clearAt<=n){
+            c.clearDue=c.compactDue=c.rollUpDue=false;++c.serial;c.floor=c.clearAt;c.floorHash=cycleHash(conversation,c.floor,true);
+            c.handoff=contextHandoff090B(conversation,c.floor,c.serial,limit,e.isWrite);c.cleared=true;
+            V wire=cycleBase(c,conversation);assistant_vision::prune(wire,config.maxConversationBytes);
+            ++e.epochs;e.boundary=e.active=true;e.ledger=V{};e.ledgerCalls.clear();e.ledgerInPrefix=false;freeze(std::move(wire));
+        }
+        // No frozen wire (first context, or rebuilt after a host change): the base.
+        V wire=e.until?e.prefix:cycleBase(c,conversation);if(e.until)for(std::size_t i=std::min(e.until,n);i<n;++i)wire.arr.push_back(conversation.arr[i]);
+        V request;
+        if(c.compactDue)request=compact(!c.rollUpDue);
+        else{
+            request=build(wire);const auto bytes=cycleContextBytes(wire);const auto step=config.projectionStepBytes?config.projectionStepBytes:proactiveBytes/2;
+            if(request.dump().size()>limit||(bytes>proactiveBytes&&bytes>c.boundaryBytes+step)||cycleSnapshotImages(wire)>kContextCycleSnapshotImages)request=compact(false);
+        }
+        c.seen=n;c.seenHash=cycleHash(conversation,n,true);
+        if(historyProjected)*historyProjected=e.active;
+        return request;
+    }
     // 042D/083D stable projection: between epoch boundaries the request is the
     // previous wire plus new host items, byte for byte. A boundary projects as
     // the per-round path does (graph deduplication, recency window) and freezes
@@ -750,7 +980,27 @@ AssistantSessionStart assistantSessionStartRequest(const AssistantConfig& config
     const auto proactive=assistantProactiveProjectionBytes(config);
     out.thresholdBytes=config.cliSessionProjectionBytes?std::min(config.cliSessionProjectionBytes,proactive):proactive;
     const bool ledgerOn=config.projectionStepBytes&&config.projectionResetEpochs;
-    if(!ledgerOn||(!compactionRestart&&out.historyBytes<=out.thresholdBytes))out.request=assistantRequest(config,conversation,tools,&out.projected);
+    if(config.contextCycle&&config.projectionState&&conversation.t==V::Arr){
+        // 090B: a CLI route starts a new process, and so a new session, per run;
+        // persistent CLI sessions are not attempted. The cycle decides what each
+        // session start carries: the retained context in the warm phase, the
+        // compaction on its scheduled prompts, the handoff after a clear. A
+        // compaction restart is a forced compaction with a task-ledger roll-up.
+        // A preview works on a copy of the carried state.
+        auto& state=*config.projectionState;
+        assistant_context::ProjectionEpoch copyEpoch;assistant_context::ContextCycle copyCycle;
+        auto* e=&copyEpoch;auto* c=&copyCycle;
+        if(preview){if(cycleStateKept(state,projectionRoute(config),conversation)){copyEpoch=state.epoch;copyCycle=state.cycle;}}
+        else{e=&adoptProjectionState(state,config,conversation,&out.carried);c=&state.cycle;cycleAdvance(state.pendingPrompts,*c,conversation);}
+        if(compactionRestart)c->compactDue=c->rollUpDue=true;
+        const auto writes=assistantWriteTools(tools);
+        struct Classifier {assistant_context::ProjectionEpoch& epoch;~Classifier(){epoch.isWrite=nullptr;}} classifier{*e};
+        e->isWrite=[&](const std::string& name,const V& args){return writes.count(name)!=0&&!assistantToolReadOnly(tools,name,args);};
+        out.request=assistantRequestWith(config,conversation,tools,&out.projected,e,nullptr,c,out.thresholdBytes);
+        out.ledger=e->ledgerReset;if(out.ledger)out.ledgerCalls=e->ledgerCalls.size();
+        out.projectionEpoch=e->epochs;out.compacted=c->compacted;out.cleared=c->cleared;out.contextPrompts=c->prompts;out.contextSerial=c->serial;
+    }
+    else if(!ledgerOn||(!compactionRestart&&out.historyBytes<=out.thresholdBytes))out.request=assistantRequest(config,conversation,tools,&out.projected);
     else{
         SessionProjection session;session.threshold=out.thresholdBytes;session.force=compactionRestart;session.ledger.build=true;
         const auto writes=assistantWriteTools(tools);session.ledger.isWrite=[&](const std::string& name,const V& args){return writes.count(name)!=0&&!assistantToolReadOnly(tools,name,args);};
@@ -773,6 +1023,7 @@ AssistantSessionStart assistantSessionStartRequest(const AssistantConfig& config
         V row=V::makeObj();row.set("cli_session_start",V::makeBool(true));row.set("protocol",V::makeStr(assistantProtocolName(config.protocol)));row.set("provider",V::makeStr(config.provider));if(!config.traceRole.empty())row.set("role",V::makeStr(config.traceRole));
         row.set("reason",V::makeStr(compactionRestart?"compaction_restart":"run_start"));row.set("history_bytes",V::makeNum((double)out.historyBytes));row.set("retained_context_bytes",V::makeNum((double)out.retainedBytes));row.set("threshold_bytes",V::makeNum((double)out.thresholdBytes));
         row.set("projected",V::makeBool(out.projected));row.set("ledger_in_request",V::makeBool(out.ledger));row.set("ledger_covered_calls",V::makeNum((double)out.ledgerCalls));row.set("projection_epoch",V::makeNum((double)out.projectionEpoch));row.set("carried_epoch_state",V::makeBool(out.carried));
+        if(config.contextCycle&&config.projectionState){row.set("context_prompts",V::makeNum(out.contextPrompts));row.set("context_serial",V::makeNum(out.contextSerial));row.set("context_boundary",V::makeStr(out.cleared?"clear":out.compacted?"compaction":""));}
         appendAssistantTraceRow(row);
     }
     return out;
@@ -882,13 +1133,19 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
     else {require(recalled.t==V::Arr&&!recalled.arr.empty(),"Assistant input must be a prompt or nonempty history array.");result.conversation=recalled;}
     refreshAssistantOnboarding075D(result.conversation,config.onboardingPack);
     for(const auto& item:result.conversation.arr)if(field(item,"role")=="user")validateAssistantUserMessage(item);
-    assistant_vision::prune(result.conversation,config.maxConversationBytes);
+    // 090B: with the context cycle, host items the wire copies verbatim are never
+    // rewritten; the wire drops older snapshot pixels at its boundaries, and host
+    // history keeps only the pixels a request can still use (cycleHostPixels).
+    const bool cycleOn=config.contextCycle&&config.projectionState;
+    assistant_vision::prune(result.conversation,config.maxConversationBytes,!cycleOn);
     // 083D: a host that owns this conversation carries its epoch state across
     // runs; a replaced, cleared or edited conversation starts clean. Counters in
     // result.performance stay per run.
     bool carriedEpochs=false;
     auto& epoch=config.projectionState?adoptProjectionState(*config.projectionState,config,result.conversation,&carriedEpochs):runEpoch;
-    auto* stableProjection=config.projectionStepBytes?&epoch:nullptr;
+    auto* cycle=cycleOn?&config.projectionState->cycle:nullptr;
+    if(cycle)cycleHostPixels(result.conversation,epoch,*cycle);
+    auto* stableProjection=config.projectionStepBytes||cycle?&epoch:nullptr;
     const unsigned epochBase=epoch.epochs,ledgerBase=epoch.ledgerResets;
     // Retained evidence and the outgoing request are separate. Projecting a
     // request must never erase successful original calls/receipts from the host.
@@ -967,18 +1224,34 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
     const bool toolAdditions=config.deferSpecialistTools&&assistantMessagesToolAdditions(config);
     auto advertisedTools=[&]{
         auto active=toolAdditions?assistantDeferredCatalogue(tools,result.conversation,config.onboardingPack):config.deferSpecialistTools?assistantActiveTools(tools,result.conversation,config.onboardingPack):tools;
-        if(offerBomRecovery)for(const auto& tool:tools.arr){const auto name=field(tool,"name");if(name!="bom_inspect"&&name!="bom_review"&&name!="library_search"&&name!="library_get"&&name!="library_vendors"&&name!="library_source_search"&&name!="library_source_page")continue;
+        // 090B: inside a context the list keeps its order and only grows; the
+        // BOM-recovery tools, once offered, stay until its next scheduled boundary.
+        const bool boundary=cycle&&(cycle->compactDue||cycle->clearDue);
+        const bool bomTools=offerBomRecovery||(cycle&&cycle->bomRecovery&&!boundary);
+        if(bomTools)for(const auto& tool:tools.arr){const auto name=field(tool,"name");if(name!="bom_inspect"&&name!="bom_review"&&name!="library_search"&&name!="library_get"&&name!="library_vendors"&&name!="library_source_search"&&name!="library_source_page")continue;
             auto found=std::find_if(active.arr.begin(),active.arr.end(),[&](const V& item){return field(item,"name")==name;});
             if(found==active.arr.end())active.arr.push_back(tool);else *found=tool;
         }
+        if(cycle){cycle->bomRecovery=bomTools;active=cycleToolOrder(cycle->tools,std::move(active),tools,boundary);}
         return active;
     };
     // 083D: epoch boundaries and ledger roll-ups are counted per run. A roll-up
     // replaces per-call excerpts, so it re-arms the fresh doc_info write guard.
     bool epochBoundary=false;
     auto requestFor=[&](bool& projected){
-        V request=assistantRequestWith(config,result.conversation,advertisedTools(),&projected,stableProjection);
+        // 090B: user prompts the host counted take effect once their input is here.
+        if(cycle)cycleAdvance(config.projectionState->pendingPrompts,*cycle,result.conversation);
+        V request=assistantRequestWith(config,result.conversation,advertisedTools(),&projected,stableProjection,nullptr,cycle);
         if(stableProjection){epochBoundary=epochBoundary||epoch.boundary;result.performance.projectionEpochs=epoch.epochs-epochBase;result.performance.ledgerResets=epoch.ledgerResets-ledgerBase;}
+        // A cycle boundary rewrites what the model sees: re-arm the write guard,
+        // and earlier reads no longer count as evidence the model still has.
+        if(cycle&&(cycle->cleared||cycle->compacted)){
+            projectionAnnounced=needsProjectedInspection=true;readEvidence.clear();repeatedReadRounds=0;
+            if(cycle->cleared)++result.performance.contextClears;if(cycle->compacted)++result.performance.contextCompactions;
+            measuredEvent(AssistantEvent::Status,cycle->cleared?"Request context restarted from a host-built handoff (context "+std::to_string(cycle->serial+1)+"); host history retained. Inspect current doc_info before writing.":
+                std::string(epoch.ledgerReset?"Request history rolled up into a task ledger":"Request history compacted")+" at a context-cycle boundary; original receipts retained. Inspect current doc_info before writing.");
+            return request;
+        }
         if(projected&&!projectionAnnounced){projectionAnnounced=true;needsProjectedInspection=true;measuredEvent(AssistantEvent::Status,"Request history compacted for transport; original receipts retained. Inspect current doc_info before writing.");}
         if(stableProjection&&epoch.ledgerReset){needsProjectedInspection=true;measuredEvent(AssistantEvent::Status,"Request history rolled up into a task ledger for transport; original receipts retained. Inspect current doc_info before writing.");}
         return request;
@@ -1044,6 +1317,8 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
             // 083D carried state: projection_epoch is the conversation's serial;
             // conversation_ledger_resets counts roll-ups across its runs.
             row.set("carried_epoch_state",V::makeBool(carriedEpochs));row.set("conversation_ledger_resets",V::makeNum((double)epoch.ledgerResets));
+            // 090B: the cycle position of this request and the boundary it opened.
+            if(cycle){row.set("context_prompts",V::makeNum(cycle->prompts));row.set("context_compactions",V::makeNum(cycle->compactions));row.set("context_serial",V::makeNum(cycle->serial));row.set("context_boundary",V::makeStr(cycle->cleared?"clear":cycle->compacted?(cycle->forced?"forced_compaction":"compaction"):""));}
             appendAssistantTrace(trace,row);
         }
         measuredEvent(AssistantEvent::Usage,assistantUsageLabel(result.usage),response.find("ark_provider_outcome")?*response.find("ark_provider_outcome"):V{});
@@ -1178,7 +1453,7 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
         for(auto& observation:observations){
             bool duplicate=false;for(auto it=result.conversation.arr.rbegin();it!=result.conversation.arr.rend();++it)if(assistant_vision::containsImage(*it)){duplicate=it->dump()==observation.dump();break;}
             if(duplicate)continue;
-            result.conversation.arr.push_back(std::move(observation));assistant_vision::prune(result.conversation,config.maxConversationBytes-std::min<std::size_t>(65536,config.maxConversationBytes/8));
+            result.conversation.arr.push_back(std::move(observation));assistant_vision::prune(result.conversation,config.maxConversationBytes-std::min<std::size_t>(65536,config.maxConversationBytes/8),!cycleOn);if(cycle)cycleHostPixels(result.conversation,epoch,*cycle);
         }
         if(!observations.empty()&&history)history(result.conversation);
         // 042D: a reply held only for required feedback is final once a round of

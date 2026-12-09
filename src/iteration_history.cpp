@@ -252,12 +252,32 @@ std::string iterationSha256(const std::string& bytes){
 // four declared fields so saved histories stay readable by earlier builds.
 V iterationActor(const V& args){if(auto actor=args.find("actor")){V declared=*actor;if(declared.t==V::Obj)declared.obj.erase(std::remove_if(declared.obj.begin(),declared.obj.end(),[](const auto& field){return field.first=="run";}),declared.obj.end());validateActor(declared);return declared;}V actor=V::makeObj();actor.set("kind",V::makeStr("client"));actor.set("id",V::makeStr("unspecified"));return actor;}
 V iterationAuthoring(const Document& document){return documentValue(document,false,false);}
+// 090B: runs `first` here and `second` on a pool worker, or here as well when no
+// worker has taken it by the time `first` returns; a busy pool never delays the
+// commit. Both are pure functions of their own inputs. The first failure in
+// source order is rethrown, as in the serial code.
+template<class First,class Second> static void bothSides090B(First&& first,Second&& second){
+    struct Claim {std::atomic<bool> taken{false};std::mutex mutex;std::condition_variable finished;bool done=false;std::exception_ptr error;};
+    auto claim=std::make_shared<Claim>();
+    try{ThreadPool::get().submit([claim,&second]{
+        if(claim->taken.exchange(true))return;
+        try{second();}catch(...){claim->error=std::current_exception();}
+        {std::lock_guard<std::mutex> lock(claim->mutex);claim->done=true;}claim->finished.notify_one();});}
+    catch(...){} // could not queue: this thread runs both
+    std::exception_ptr firstError;try{first();}catch(...){firstError=std::current_exception();}
+    if(!claim->taken.exchange(true)){try{second();}catch(...){claim->error=std::current_exception();}}
+    else{std::unique_lock<std::mutex> lock(claim->mutex);claim->finished.wait(lock,[&]{return claim->done;});}
+    if(firstError)std::rethrow_exception(firstError);
+    if(claim->error)std::rethrow_exception(claim->error);
+}
 static bool appendTransition(Document& after,const Document& before,const std::string& tool,const V& args,const std::string& restoredFrom,bool skipUnchanged){
     OpenPhase084A compare("session.transaction_authoring_compare");
-    const V previous=iterationAuthoring(before),next=iterationAuthoring(after);
+    // 090B: the two authoring values, then their two digests, on two threads.
+    V previous,next;
+    bothSides090B([&]{previous=iterationAuthoring(before);},[&]{next=iterationAuthoring(after);});
     if(skipUnchanged&&restoredFrom.empty()&&sameSerializedValue(previous,next))return false;
-    const auto previousHash=iterationSha256(previous.dump());
-    const auto nextHash=iterationSha256(next.dump());
+    std::string previousHash,nextHash;
+    bothSides090B([&]{previousHash=iterationSha256(previous.dump());},[&]{nextHash=iterationSha256(next.dump());});
     compare.stop();
     V h=before.iterationHistory.t==V::Obj?before.iterationHistory:fresh(previous);
     if(need(h,"nodes").t!=V::Arr)throw std::runtime_error("Invalid history node storage");
@@ -371,7 +391,7 @@ V iterationCompact(const Document& source,size_t keepRecent,const V& receipt,con
     record.set("archived_branch_heads",V::makeNum(omittedHeads));record.set("policy",V::makeStr("head_ancestor_suffix_contiguous_undo_clear_redo"));
     V signedRecord=record;canonical(signedRecord);record.set("sha256",V::makeStr(iterationSha256(signedRecord.dump())));out.set("compaction",record);out.set("compacted",V::makeBool(true));return out;
 }
-bool iterationExpand(V& root,V& history,std::string& error){try{if(auto h=root.find("iteration_history")){if(!root.find("version")||(root.find("version")->num<27||root.find("version")->num>61))throw std::runtime_error("Iteration history requires a supported document version 27 or later");if(h->find("compaction")&&root.find("version")->num<50)throw std::runtime_error("Compacted history requires document version 50");history=*h;erase(root,"iteration_history");root=unpack(root,need(history,"blobs"));}else if(root.find("version")&&root.find("version")->num==27)throw std::runtime_error("Version 27 requires iteration history");return true;}catch(const std::exception& e){error=e.what();return false;}}
+bool iterationExpand(V& root,V& history,std::string& error){try{if(auto h=root.find("iteration_history")){if(!root.find("version")||(root.find("version")->num<27||root.find("version")->num>62))throw std::runtime_error("Iteration history requires a supported document version 27 or later");if(h->find("compaction")&&root.find("version")->num<50)throw std::runtime_error("Compacted history requires document version 50");history=*h;erase(root,"iteration_history");root=unpack(root,need(history,"blobs"));}else if(root.find("version")&&root.find("version")->num==27)throw std::runtime_error("Version 27 requires iteration history");return true;}catch(const std::exception& e){error=e.what();return false;}}
 bool iterationValidate(const Document& document,const V& h,std::string& error){
     try{if(h.t!=V::Obj||need(h,"schema").t!=V::Num||(need(h,"schema").num!=1&&need(h,"schema").num!=2))throw std::runtime_error("Unsupported iteration history schema");const V& blobs=need(h,"blobs"),nodes=need(h,"nodes");if(blobs.t!=V::Obj||nodes.t!=V::Arr)throw std::runtime_error("Invalid history blob/node storage");
         const auto index=indexedNodes(h);

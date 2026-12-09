@@ -399,7 +399,9 @@ transfer.set("binary_results",V::makeNum(static_cast<double>(counts.results)));
 transfer.set("binary_array_bytes",V::makeNum(static_cast<double>(counts.arrayBytes)));
 transfer.set("compact_results",V::makeNum(static_cast<double>(counts.compactResults)));
 result.set("native_mesh_transport",std::move(transfer));}
-{const auto memory=NativeDecodedCache070::info();result.set("native_memory_cache",memory);result.set("resource_policy",*memory.find("resource_policy"));}
+{const auto memory=NativeDecodedCache070::info();result.set("native_memory_cache",memory);result.set("resource_policy",*memory.find("resource_policy"));
+ // 090B: the host process' own commit/working set and optional soft budget, also inside resource_policy.
+ if(const auto* process=memory.find("resource_policy")->find("process_memory"))result.set("process_memory",*process);}
 result.set("native_body_cache",nativeBodyCacheInfo074B());
 {const auto admission=nativeAdmission078()->stats();V shared=V::makeObj();shared.set("schema",V::makeStr("ark.native-admission.078b.v1"));shared.set("active_threads",V::makeNum(admission.activeThreads));shared.set("active_requests",V::makeNum(admission.activeWorkers));shared.set("peak_threads",V::makeNum(admission.peakThreads));shared.set("peak_requests",V::makeNum(admission.peakWorkers));shared.set("waiting_requests",V::makeNum(admission.waiting));shared.set("waited_requests",V::makeNum(admission.waited));shared.set("cancelled_while_queued",V::makeNum(admission.cancelled));shared.set("scope",V::makeStr("Process-wide FIFO native CPU/RAM admission across concurrent sessions; running jobs retain their admitted budgets"));result.set("native_admission",std::move(shared));}
 #ifdef _WIN32
@@ -413,6 +415,7 @@ const char* mode=std::getenv("ARK_NATIVE_ONESHOT");result.set("worker_transport"
 result.set("worker_transport",V::makeStr("one_shot"));
 #endif
 return result;}
+size_t releaseNativeDecodedCache090B(size_t bytes) noexcept {return NativeDecodedCache070::release(bytes);}
 V exportNativeBrep(const std::string& brep,const std::string& path){V request=V::makeObj();request.set("operation",V::makeStr("export_brep"));request.set("brep_base64",V::makeStr(brep));request.set("path",V::makeStr(stepPath(path)));return nativeWorkerRequest(request);}
 V exportNotchStep(const V& request,const std::string& path){V work=V::makeObj();work.set("operation",V::makeStr("export_notch"));work.set("plan",planNotchedBlank(request));work.set("path",V::makeStr(stepPath(path)));return nativeWorkerRequest(work);}
 V importSourceTubeStep(const std::string& path){

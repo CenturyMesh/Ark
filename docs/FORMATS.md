@@ -1,4 +1,15 @@
-# Current source semantics — conditional format 60
+# Current source semantics — conditional format 62
+
+Source62 is selected only when a `mesh_edit` uses one of the 090B operations
+(`sculpt`, `subdivide`, `deform`, `mirror`, `relax`, `noise`, `solidify`; see
+[mesh sculpting](MESH_SCULPT_090B.md)) or a feature uses one of the 090B solid,
+surface or curve operations. Every other document keeps the format it had:
+source61 for a document with a `scan_mesh` measured reference, and the earlier
+rules below otherwise. A document relabelled below 62 rejects on load, and
+earlier runtimes reject source62 as a future format rather than ignoring the
+operation. History snapshots are read with the same rules.
+
+## Conditional format 60
 
 Source60 is selected only when an embedded parametric program binding declares
 a boolean (`"boolean":true`) or `choices` parameter, or a saved design variant

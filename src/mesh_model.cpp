@@ -412,6 +412,7 @@ double requiredNumber(const Feature& feature, const ExprEnv& env, const char* ke
 }
 
 #include "mesh_031b.inl"
+#include "mesh_sculpt_090b.inl"
 
 Mesh directEdit(Mesh mesh, const Feature& feature, const ExprEnv& env, V& operationReport) {
     const MeshReport before=analyzeMesh(mesh);
@@ -422,10 +423,11 @@ Mesh directEdit(Mesh mesh, const Feature& feature, const ExprEnv& env, V& operat
         throw std::runtime_error("Mesh selection topology changed; inspect the input mesh and select its current vertices or patch");
     const auto* op=feature.nativeSpec.find("op");
     if(op&&op->t==V::Str&&isAdvancedMeshEdit(op->str))return advancedMeshEdit(std::move(mesh),feature,env,operationReport);
+    if(op&&op->t==V::Str&&isSculptMeshEdit(op->str))return sculptMeshEdit(std::move(mesh),feature,env,operationReport);
     for(const auto& entry:feature.nativeSpec.obj)
         if(entry.first!="op"&&entry.first!="vertices"&&entry.first!="triangles"&&entry.first!="source_topology"&&entry.first!="require_closed")
             throw std::runtime_error("Unknown mesh_edit field: "+entry.first);
-    if(!op||op->t!=V::Str||(op->str!="displace"&&op->str!="extrude"))throw std::runtime_error("mesh_edit op must be displace or extrude");
+    if(!op||op->t!=V::Str||(op->str!="displace"&&op->str!="extrude"))throw std::runtime_error("mesh_edit op must be displace, extrude, remesh, simplify, fill_nonplanar, bridge, shrinkwrap, sculpt, subdivide, deform, mirror, relax, noise or solidify");
     bool requireClosed=before.closedOriented();
     if(const auto* flag=feature.nativeSpec.find("require_closed")){
         if(flag->t!=V::Bool)throw std::runtime_error("require_closed must be boolean");

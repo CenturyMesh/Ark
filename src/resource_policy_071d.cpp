@@ -2,8 +2,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -12,6 +14,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h> // 090B: counter types only; the kernel32 export is resolved at run time
 #else
 #include <unistd.h>
 #endif
@@ -27,6 +30,15 @@ std::optional<std::uint64_t> megabytes(const char* name,bool reject,std::vector<
     return static_cast<std::uint64_t>(parsed)*MiB;
 }
 std::uint64_t roundedMiB(std::uint64_t bytes){return bytes/MiB*MiB;}
+#ifdef __linux__
+// 090B: one "Key:  123 kB" row of /proc/self/status in bytes; zero when absent or malformed.
+std::uint64_t statusBytes090B(const std::string& status,const char* key){
+    const auto at=status.find(key);if(at==std::string::npos||(at&&status[at-1]!='\n'))return 0;
+    const char* digits=status.c_str()+at+std::strlen(key);char* tail=nullptr;errno=0;const auto kib=std::strtoull(digits,&tail,10);
+    if(errno||tail==digits||kib>std::numeric_limits<std::uint64_t>::max()/1024)return 0;
+    return std::uint64_t(kib)*1024;
+}
+#endif
 }
 ResourceHardware071D probeResourceHardware071D(){
     static const auto topology=[](){ResourceHardware071D result;result.logicalThreads=std::max(1u,std::thread::hardware_concurrency());
@@ -52,6 +64,20 @@ ResourceHardware071D probeResourceHardware071D(){
     if(result.totalRamBytes){std::ifstream meminfo("/proc/meminfo");const std::string text((std::istreambuf_iterator<char>(meminfo)),std::istreambuf_iterator<char>());if(const auto bytes=memAvailableBytes071D(text))result.availableRamBytes=std::min(*bytes,result.totalRamBytes);}
 #endif
 #endif
+    // 090B: this process' own footprint, for receipts and the optional soft budget.
+    // Unknown stays zero; no policy value depends on it unless a budget is set.
+#ifdef _WIN32
+    {using MemoryQuery=BOOL(WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
+        static const auto query=reinterpret_cast<MemoryQuery>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetProcessMemoryInfo"));
+        PROCESS_MEMORY_COUNTERS_EX counters{};counters.cb=sizeof counters;
+        if(query&&query(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&counters),sizeof counters)){
+            result.processCommitBytes=counters.PrivateUsage;result.processWorkingSetBytes=counters.WorkingSetSize;
+            result.processPeakCommitBytes=counters.PeakPagefileUsage;result.processPeakWorkingSetBytes=counters.PeakWorkingSetSize;}}
+#elif defined(__linux__)
+    {std::ifstream status("/proc/self/status");const std::string text((std::istreambuf_iterator<char>(status)),std::istreambuf_iterator<char>());
+        result.processWorkingSetBytes=statusBytes090B(text,"VmRSS:");result.processCommitBytes=result.processWorkingSetBytes+statusBytes090B(text,"VmSwap:");
+        result.processPeakWorkingSetBytes=statusBytes090B(text,"VmHWM:");}
+#endif
     return result;
 }
 std::optional<std::uint64_t> memAvailableBytes071D(const std::string& meminfo){
@@ -72,12 +98,13 @@ ResourceOverrides071D resourceOverrides071D(){
     if(std::getenv("ARK_NATIVE_THREADS"))result.nativeThreads=strictThreads("ARK_NATIVE_THREADS",64);
     result.decodedCacheBytes=megabytes("ARK_NATIVE_MEMORY_CACHE_MAX_MB",false,result.warnings);
     result.payloadBytes=megabytes("ARK_FEATURE_PAYLOAD_MAX_MB",true,result.warnings);
+    result.processBudgetBytes=megabytes("ARK_PROCESS_MEMORY_MAX_MB",false,result.warnings); // 090B soft budget; invalid values are ignored with a warning
     if(const char* enabled=std::getenv("ARK_NATIVE_RESULT_CACHE");enabled&&std::string(enabled)=="0")result.nativeCacheEnabled=false;
     return result;
 }
 ResourcePolicy071D selectResourcePolicy071D(const ResourceHardware071D& hardware,const ResourceOverrides071D& overrides,std::size_t eligible,std::uint64_t retained,std::size_t width){
     auto threads=[](const std::optional<unsigned>& value,const char* name){if(value&&(*value<1||*value>64))throw std::runtime_error(std::string(name)+" has an invalid thread budget");};threads(overrides.cpuThreads,"ARK_CPU_THREADS");threads(overrides.featureWorkers,"ARK_FEATURE_THREADS");threads(overrides.nativeThreads,"ARK_NATIVE_THREADS");
-    if((overrides.decodedCacheBytes&&*overrides.decodedCacheBytes>65536ull*MiB)||(overrides.payloadBytes&&*overrides.payloadBytes>65536ull*MiB))throw std::runtime_error("Resource memory override exceeds 65536 MiB");
+    if((overrides.decodedCacheBytes&&*overrides.decodedCacheBytes>65536ull*MiB)||(overrides.payloadBytes&&*overrides.payloadBytes>65536ull*MiB)||(overrides.processBudgetBytes&&*overrides.processBudgetBytes>65536ull*MiB))throw std::runtime_error("Resource memory override exceeds 65536 MiB");
     ResourcePolicy071D result;result.hardware=hardware;result.eligibleTasks=eligible;result.estimatedParallelWidth=width;result.warnings=overrides.warnings;
     const unsigned logical=std::max(1u,hardware.logicalThreads);result.physicalCoresKnown=hardware.physicalCores>0&&hardware.physicalCores<=logical;
     result.memoryKnown=hardware.totalRamBytes>0&&hardware.availableRamBytes<=hardware.totalRamBytes;
@@ -111,6 +138,24 @@ ResourcePolicy071D selectResourcePolicy071D(const ResourceHardware071D& hardware
         if(result.decodedPressureLimited)result.reasons.push_back("available_memory_limits_decoded_ram");
         if(result.payloadPressureLimited)result.reasons.push_back("available_memory_limits_payload_admission");
     }else result.reasons.push_back("memory_telemetry_unavailable_fixed_fallbacks");
+    // 090B: optional soft budget for this process' private commit. Over it, the
+    // decoded cache does not grow and gives back the outstanding overage once;
+    // payload admission (the body memo target) is the nominal target minus the
+    // overage. No budget, no change.
+    result.processOverride=overrides.processBudgetBytes.has_value();
+    if(overrides.processBudgetBytes&&*overrides.processBudgetBytes){
+        result.processBudgetBytes=*overrides.processBudgetBytes;
+        if(!hardware.processCommitBytes)result.reasons.push_back("process_memory_telemetry_unavailable_budget_not_applied");
+        else if(hardware.processCommitBytes>result.processBudgetBytes){
+            const auto over=hardware.processCommitBytes-result.processBudgetBytes;result.processOverBudgetBytes=over;result.processPressureLimited=true;
+            // Hysteresis: what was already released against this overage is not released again.
+            result.processReleasedBytes=std::min(hardware.processBudgetReleasedBytes,over);result.processOutstandingBytes=over-result.processReleasedBytes;
+            // Exact bytes, no MiB rounding: repeated samples of one overage never drift the decoded tier down.
+            const auto outstanding=result.processOutstandingBytes;result.decodedLimitBytes=std::min(result.decodedLimitBytes,retained>outstanding?retained-outstanding:0);
+            result.payloadLimitBytes=result.payloadLimitBytes>over?roundedMiB(result.payloadLimitBytes-over):0;
+            result.reasons.push_back("process_memory_budget_limits_decoded_ram");result.reasons.push_back("process_memory_budget_limits_payload_admission");
+        }
+    }
     if(!overrides.nativeCacheEnabled){result.decodedLimitBytes=0;result.reasons.push_back("native_result_cache_disabled");}
     else if(!result.decodedTargetBytes)result.reasons.push_back("decoded_ram_disabled_by_override");
     if(!result.payloadLimitBytes){result.featureWorkers=1;result.reasons.push_back("no_parallel_payload_allowance_owner_fallback");}
@@ -124,7 +169,24 @@ ResourcePolicy071D selectResourcePolicy071D(const ResourceHardware071D& hardware
     result.decodedEntryLimit=static_cast<size_t>(std::clamp<std::uint64_t>(result.decodedLimitBytes/(2ull*MiB),128,4096));
     return result;
 }
-ResourcePolicy071D currentResourcePolicy071D(std::size_t eligible,std::uint64_t retained,std::size_t width){return selectResourcePolicy071D(probeResourceHardware071D(),resourceOverrides071D(),eligible,retained,width);}
+std::uint64_t settleProcessBudget090B(ProcessBudgetLedger090B& ledger,std::uint64_t commit,std::uint64_t budget){
+    // No budget, no telemetry or under budget: the overage episode ends.
+    if(!budget||!commit||commit<=budget){ledger={commit,0};return 0;}
+    // A falling commit already reflects that much of what was released.
+    if(commit<ledger.lastCommitBytes)ledger.releasedBytes-=std::min(ledger.releasedBytes,ledger.lastCommitBytes-commit);
+    ledger.lastCommitBytes=commit;ledger.releasedBytes=std::min(ledger.releasedBytes,commit-budget);return ledger.releasedBytes;
+}
+void creditProcessBudget090B(ProcessBudgetLedger090B& ledger,std::uint64_t released){ledger.releasedBytes=released>std::numeric_limits<std::uint64_t>::max()-ledger.releasedBytes?std::numeric_limits<std::uint64_t>::max():ledger.releasedBytes+released;}
+namespace {
+std::mutex processBudgetMutex090B;ProcessBudgetLedger090B processBudgetLedger090B;
+}
+void creditProcessBudgetRelease090B(std::uint64_t released) noexcept {try{std::lock_guard lock(processBudgetMutex090B);creditProcessBudget090B(processBudgetLedger090B,released);}catch(...){}}
+ResourcePolicy071D currentResourcePolicy071D(std::size_t eligible,std::uint64_t retained,std::size_t width){
+    auto hardware=probeResourceHardware071D();const auto overrides=resourceOverrides071D();
+    // 090B: one process-wide ledger, so every consumer sees one release per overage.
+    {std::lock_guard lock(processBudgetMutex090B);hardware.processBudgetReleasedBytes=settleProcessBudget090B(processBudgetLedger090B,hardware.processCommitBytes,overrides.processBudgetBytes.value_or(0));}
+    return selectResourcePolicy071D(hardware,overrides,eligible,retained,width);
+}
 arkjson::Value resourcePolicyReceipt071D(const ResourcePolicy071D& p){
     using V=arkjson::Value;V out=V::makeObj(),hardware=V::makeObj(),reasons=V::makeArr(),warnings=V::makeArr();
     out.set("schema",V::makeStr("ark.resource-policy.071d.v1"));
@@ -138,6 +200,15 @@ arkjson::Value resourcePolicyReceipt071D(const ResourcePolicy071D& p){
     out.set("decoded_override",V::makeBool(p.decodedOverride));out.set("payload_override",V::makeBool(p.payloadOverride));out.set("feature_override",V::makeBool(p.featureOverride));
     out.set("decoded_pressure_limited",V::makeBool(p.decodedPressureLimited));out.set("payload_pressure_limited",V::makeBool(p.payloadPressureLimited));out.set("workers_pressure_limited",V::makeBool(p.workersPressureLimited));
     for(const auto& reason:p.reasons)reasons.arr.push_back(V::makeStr(reason));for(const auto& warning:p.warnings)warnings.arr.push_back(V::makeStr(warning));out.set("reasons",reasons);out.set("warnings",warnings);
+    // 090B: this process' own footprint and the optional soft budget.
+    V process=V::makeObj();process.set("known",V::makeBool(p.hardware.processCommitBytes>0||p.hardware.processWorkingSetBytes>0));
+    process.set("commit_bytes",V::makeNum(double(p.hardware.processCommitBytes)));process.set("working_set_bytes",V::makeNum(double(p.hardware.processWorkingSetBytes)));
+    process.set("peak_commit_bytes",V::makeNum(double(p.hardware.processPeakCommitBytes)));process.set("peak_working_set_bytes",V::makeNum(double(p.hardware.processPeakWorkingSetBytes)));
+    process.set("budget_bytes",p.processBudgetBytes?V::makeNum(double(p.processBudgetBytes)):V{});process.set("budget_override",V::makeBool(p.processOverride));
+    process.set("over_budget_bytes",V::makeNum(double(p.processOverBudgetBytes)));process.set("pressure_limited",V::makeBool(p.processPressureLimited));
+    process.set("released_bytes",V::makeNum(double(p.processReleasedBytes)));process.set("outstanding_bytes",V::makeNum(double(p.processOutstandingBytes)));
+    process.set("scope",V::makeStr("This process only, sampled at use: private commit and working set. Native worker processes and GPU memory are separate. ARK_PROCESS_MEMORY_MAX_MB is a soft budget for optional caches, never a hard limit."));
+    out.set("process_memory",process);
     out.set("allocation",V::makeStr("Demand-only ceilings; no RAM reservation. Pressure is sampled at use. Per-recompute worker admission, not a global CPU or process-RAM guarantee."));return out;
 }
 }

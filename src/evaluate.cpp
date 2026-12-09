@@ -76,12 +76,14 @@ static bool explicitDependencies(const Feature& f){
         // These producers read only declared input bodies/topology and resolved
         // scalar expressions. Source/target hash guards still run on any changed
         // input generation; the generic named/occurrence veto above still applies.
-        static const std::set<std::string> edits{"extract_face","trim_plane","trim_wire","repair","untrim","extend","mutual_trim","deform_poles","match_boundary","multi_trim","extend_trimmed"};
+        static const std::set<std::string> edits{"extract_face","trim_plane","trim_wire","repair","untrim","extend","mutual_trim","deform_poles","match_boundary","multi_trim","extend_trimmed","to_bspline","refine","split"};
         return edits.count(operation->str)!=0;
     }
     if(f.type!=FeatureType::NativeSolid)return false;
     std::string op=f.get("op");if(op.empty())if(auto value=f.nativeSpec.find("op"))op=value->str;
-    static const std::set<std::string> pure{"box","sphere","cylinder","cone","torus","union","cut","common","hole","fillet","chamfer","transform","linear_pattern","circular_pattern","mirror","shell","draft","split_plane","curve_pattern","hole_pattern","vertex_pull","rib","gusset","mount_pad","boss","screw_support","nut_seat","lid_lip","lid_groove","split_surface","split_tool"};return pure.count(op)!=0;
+    static const std::set<std::string> pure{"box","sphere","cylinder","cone","torus","union","cut","common","hole","fillet","chamfer","transform","linear_pattern","circular_pattern","mirror","shell","draft","split_plane","curve_pattern","hole_pattern","vertex_pull","rib","gusset","mount_pad","boss","screw_support","nut_seat","lid_lip","lid_groove","split_surface","split_tool",
+        // 090B: explicit input bodies and scalar expressions only (sketch-based taper/revolve ops stay serial).
+        "wedge","frustum","polygon_prism","scale","scale_xyz","unify_faces","defeature","fragments","grid_pattern","push_pull","pipe","pipe_cut","cap_surface"};return pure.count(op)!=0;
 }
 struct NativeBudgetScope {int previous;explicit NativeBudgetScope(unsigned budget):previous(setNativeThreadBudget((int)budget)){}~NativeBudgetScope(){setNativeThreadBudget(previous);}};
 struct OuterParallelScope {bool previous;explicit OuterParallelScope(bool value):previous(setOuterParallelRegion(value)){}~OuterParallelScope(){setOuterParallelRegion(previous);}};

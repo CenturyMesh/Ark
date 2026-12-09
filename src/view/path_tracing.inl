@@ -86,6 +86,9 @@ struct PathTraceState {
  int width=0,height=0,samples=0,triangleCount=0,nodeCount=0;bool attempted=false,ready=false,active=false;
  std::uint64_t sceneKey=0,cameraKey=0;Vec3 origin;std::string reason;
  double buildMs=0,lastSubmitMs=0;std::vector<TraceTriangle> triangles;std::vector<TraceNode> nodes;
+ // 090B: triangles/nodes are staging for one scene upload. sceneHeld/accumHeld say
+ // whether the GPU scene buffers and accumulation textures currently hold storage.
+ bool sceneHeld=false,accumHeld=false;
 };
 static PathTraceState g_trace;
 static void traceHash(std::uint64_t& key,const void* data,size_t size){auto* bytes=(const unsigned char*)data;for(size_t i=0;i<size;++i){key^=bytes[i];key*=1099511628211ull;}}
@@ -119,6 +122,8 @@ static int buildTraceNode(int first,int count){
  int left=buildTraceNode(first,half),right=buildTraceNode(first+half,count-half);g_trace.nodes[(size_t)index].left=left;g_trace.nodes[(size_t)index].right=right;return index;
 }
 static bool rebuildTraceScene(std::uint64_t sceneKey){
+ // 090B: the CPU scene leaves on every return path; counts stay for diagnostics.
+ struct ReleaseStaging090B {~ReleaseStaging090B(){std::vector<TraceTriangle>().swap(g_trace.triangles);std::vector<TraceNode>().swap(g_trace.nodes);}} releaseStaging090B;
  auto start=std::chrono::steady_clock::now();g_trace.triangles.clear();g_trace.nodes.clear();g_trace.samples=0;g_trace.sceneKey=sceneKey;g_trace.reason.clear();
  g_trace.origin=g_sceneBounds.valid()?g_sceneBounds.center():Vec3{};
  auto srgb=[](double v){return v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4);};
@@ -156,6 +161,7 @@ static bool rebuildTraceScene(std::uint64_t sceneKey){
  }
  // Internal nodes use negative right child; leaf .w is the positive count.
  glBindBuffer(GL_TEXTURE_BUFFER,g_trace.nodeBuffer);glBufferData(GL_TEXTURE_BUFFER,(GLsizeiptr)(data.size()*sizeof(float)),data.data(),GL_STATIC_DRAW);glBindTexture(GL_TEXTURE_BUFFER,g_trace.nodeTexture);glTexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32F,g_trace.nodeBuffer);glBindTexture(GL_TEXTURE_BUFFER,0);glBindBuffer(GL_TEXTURE_BUFFER,0);
+ g_trace.sceneHeld=true;
  g_trace.buildMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
  if(GLenum error=glGetError()){char detail[96];std::snprintf(detail,sizeof detail,"GPU scene upload failed (OpenGL 0x%X)",(unsigned)error);g_trace.reason=detail;return false;}
  return true;
@@ -166,8 +172,18 @@ static std::uint64_t traceSceneKey(){
  return key;
 }
 static constexpr int kTraceSampleLimit=4096;
+// 090B: switched off, the tracer keeps only its programs and object names. The
+// scene buffers and accumulation textures are orphaned and rebuilt when it returns.
+static void releasePathTraceStorage090B(){
+ if(!g_trace.ready||(!g_trace.sceneHeld&&!g_trace.accumHeld))return;
+ for(GLuint buffer:{g_trace.triangleBuffer,g_trace.nodeBuffer}){glBindBuffer(GL_TEXTURE_BUFFER,buffer);glBufferData(GL_TEXTURE_BUFFER,0,nullptr,GL_STATIC_DRAW);}
+ glBindBuffer(GL_TEXTURE_BUFFER,0);
+ for(GLuint texture:g_trace.accum){glBindTexture(GL_TEXTURE_2D,texture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,1,1,0,GL_RGBA,GL_FLOAT,nullptr);}
+ glBindTexture(GL_TEXTURE_2D,0);
+ g_trace.sceneHeld=g_trace.accumHeld=false;g_trace.sceneKey=0;g_trace.cameraKey=0;g_trace.samples=0;
+}
 static bool drawPathTracing(const Mat4& projection,const Vec3& eye){
- g_trace.active=false;if(!g_pathTracing)return false;if(wireframe){g_trace.reason="Wireframe uses raster display";g_trace.sceneKey=0;g_trace.samples=0;return false;}
+ g_trace.active=false;if(!g_pathTracing){releasePathTraceStorage090B();return false;}if(wireframe){g_trace.reason="Wireframe uses raster display";g_trace.sceneKey=0;g_trace.samples=0;return false;}
  // The raster scene already retains per-part meshes and applies instance
  // matrices. Do not flatten every triangle and rebuild the ray BVH at pointer
  // frequency. Resume progressive lighting once the rigid pose is committed.
@@ -175,7 +191,7 @@ static bool drawPathTracing(const Mat4& projection,const Vec3& eye){
  if(g_trace.reason=="Wireframe uses raster display")g_trace.reason.clear();if(!initializePathTracer())return false;
  const auto sceneKey=traceSceneKey();if(sceneKey!=g_trace.sceneKey){if(!rebuildTraceScene(sceneKey))return false;}else if(!g_trace.reason.empty())return false;
  int width=std::max(1,viewW),height=std::max(1,viewH);double scale=std::min({1.,1600./width,std::sqrt(1200000./((double)width*height))});width=std::max(1,(int)std::lround(width*scale));height=std::max(1,(int)std::lround(height*scale));
- if(width!=g_trace.width||height!=g_trace.height){g_trace.width=width;g_trace.height=height;g_trace.samples=0;for(GLuint texture:g_trace.accum){glBindTexture(GL_TEXTURE_2D,texture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}}
+ if(width!=g_trace.width||height!=g_trace.height||!g_trace.accumHeld){g_trace.width=width;g_trace.height=height;g_trace.samples=0;g_trace.accumHeld=true;for(GLuint texture:g_trace.accum){glBindTexture(GL_TEXTURE_2D,texture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}}
  CameraFrame frame=cameraFrame(yaw,pitch,cameraRoll);Vec3 relativeEye=eye-g_trace.origin;
  std::uint64_t cameraKey=1469598103934665603ull;for(double v:{relativeEye.x,relativeEye.y,relativeEye.z,yaw,pitch,cameraRoll}){float stable=(float)v;traceHashValue(cameraKey,stable);}for(double v:projection.m){float stable=(float)v;traceHashValue(cameraKey,stable);}traceHashValue(cameraKey,g_cameraOrtho);
  if(cameraKey!=g_trace.cameraKey){g_trace.cameraKey=cameraKey;g_trace.samples=0;}

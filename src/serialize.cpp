@@ -522,6 +522,28 @@ bool extrusionFeaturesRequire58(const Document& document){
     return false;
 }
 
+// 090B: the mesh sculpt edits and the solid, surface and curve operations added
+// in that iteration are the only version-62 recipes. A document without them
+// keeps the format it had.
+bool modeling090BRequires62(const Document& document){
+    static const std::set<std::string> meshOps{"sculpt","subdivide","deform","mirror","relax","noise","solidify"};
+    static const std::set<std::string> nativeOps{ // "type/op" pairs
+        "native_solid/wedge","native_solid/frustum","native_solid/polygon_prism","native_solid/taper_extrude","native_solid/pipe","native_solid/cap_surface",
+        "native_solid/scale","native_solid/scale_xyz","native_solid/revolve_cut","native_solid/revolve_boss","native_solid/unify_faces","native_solid/defeature",
+        "native_solid/fragments","native_solid/grid_pattern","native_solid/push_pull","native_solid/pipe_cut",
+        "bspline_surface/interpolate","surface_edit/to_bspline","surface_edit/refine","surface_edit/split",
+        "curve/iso_curve","curve/edge_curve","curve/boundary_curve","curve/intersect","curve/project_normal","curve/offset_curve"};
+    for(const auto& feature:document.features){
+        // The recipe's op; a native_solid evaluates its retained parameter op first.
+        const auto* named=feature.nativeSpec.find("op");
+        std::string op=named&&named->t==Value::Str?named->str:feature.get("op");
+        if(feature.type==FeatureType::NativeSolid&&!feature.get("op").empty())op=feature.get("op");
+        if(feature.type==FeatureType::MeshEdit){if(meshOps.count(op))return true;continue;}
+        if(isNativeFeature(feature.type)&&nativeOps.count(featureTypeName(feature.type)+std::string("/")+op))return true;
+    }
+    return false;
+}
+
 bool geometryFeaturesRequire59(const Document& document){
     for(const auto& feature:document.features){const auto& native=feature.nativeSpec;
         if(feature.type==FeatureType::NativeSolid&&(featureOperation(feature)=="reference_anchor"||featureOperation(feature)=="body_select"))return true;
@@ -710,6 +732,7 @@ static Value buildDocumentValue(const Document& doc,bool includeAudit,bool inclu
     if(parametricProgramsRequire60(doc))r.set("version",Value::makeNum(60));
     // 089E: an embedded measured scan reference is the only version-61 recipe.
     for(const auto& feature:doc.features)if(feature.type==FeatureType::ScanMesh){r.set("version",Value::makeNum(61));break;}
+    if(modeling090BRequires62(doc))r.set("version",Value::makeNum(62));
     if(includeAudit&&includeHistory)iterationPersist(r,doc);
     canonicalDocumentKeys(r);
     return r;
@@ -741,7 +764,7 @@ size_t documentPersistenceSize(const Document& doc){auto value=buildDocumentValu
 static bool documentFromValue(Value& v,Document& doc,std::string* err,bool trustedBindings=false){
     auto fail=[&](const std::string& m){ if(err)*err=m; return false; };
     if(v.t!=Value::Obj) return fail("root must be object");
-    if(auto ver=v.find("version"); ver && (ver->t!=Value::Num || !std::isfinite(ver->num)||ver->num!=std::floor(ver->num)||ver->num<1||ver->num>61))
+    if(auto ver=v.find("version"); ver && (ver->t!=Value::Num || !std::isfinite(ver->num)||ver->num!=std::floor(ver->num)||ver->num<1||ver->num>62))
         return fail("unsupported document version");
     Value history;std::string historyError;{OpenPhase084A phase("load.authoring.sub_iteration_expand");if(!iterationExpand(v,history,historyError))return fail(historyError);}
     if(const auto* nodes=v.find("assembly");nodes&&nodes->t==Value::Arr)for(const auto& node:nodes->arr)if(const auto* pattern=node.find("pattern");pattern&&pattern->find("carry_frame")){
@@ -1028,6 +1051,7 @@ static bool documentFromValue(Value& v,Document& doc,std::string* err,bool trust
     if(profileRegions046BNeedsVersion48(nd)){const auto* version=v.find("version");if(!version||version->num<48)return fail("046B profile region selections (native.regions) require document version 48");}
     if(geometryFeaturesRequire59(nd)){const auto* version=v.find("version");if(!version||version->num<59)return fail("074B region, multibody, advanced surface and fillet recipes require document version 59");}
     if(parametricProgramsRequire60(nd)){const auto* version=v.find("version");if(!version||version->num<60)return fail("Boolean, choice and text-choice program parameters and text variant values require document version 60");}
+    if(modeling090BRequires62(nd)){const auto* version=v.find("version");if(!version||version->num<62)return fail("090B mesh sculpt edits and the 090B solid, surface and curve operations require document version 62");}
     if(extrusionFeaturesRequire58(nd)){const auto* version=v.find("version");if(!version||version->num<58)return fail("073B extrusion start offset, thin walls and region surfaces require document version 58");}
     if(motionReceiptsRequireDocumentVersion49(nd)){const auto* version=v.find("version");if(!version||version->num<49)return fail("049A baked motion receipts (frames_sha256, frames as derived data) require document version 49");}
     try{validateAppearanceAuthoring024B(nd,false);}catch(const std::exception& error){return fail(error.what());}

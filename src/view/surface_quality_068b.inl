@@ -36,9 +36,9 @@ static void drawSurfaceQuality068B(){
     if(!currentDisplay()){state.active=false;state.candidate.clear();return;}
     static GLuint vao=0,vbo=0;if(!vao){glGenVertexArrays(1,&vao);glGenBuffers(1,&vbo);}
     glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);
-    const auto matrix=cameraProjection()*cameraView();float vp[16];for(int i=0;i<16;++i)vp[i]=(float)matrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,vp);
+    const auto matrix=cameraProjection()*cameraView();float vp[16];for(int i=0;i<16;++i)vp[i]=(float)matrix.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(pSketch,"vp"),1,GL_FALSE,vp);
     glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,vbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
-    auto draw=[&](const std::vector<float>& data,GLenum mode,float r,float g,float b,float a){if(data.empty())return;glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(data.size()*sizeof(float)),data.data(),GL_DYNAMIC_DRAW);glUniform4f(glGetUniformLocation(pSketch,"tint"),r,g,b,a);glDrawArrays(mode,0,(GLsizei)(data.size()/3));};
+    auto draw=[&](const std::vector<float>& data,GLenum mode,float r,float g,float b,float a){if(data.empty())return;glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(data.size()*sizeof(float)),data.data(),GL_DYNAMIC_DRAW);glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),r,g,b,a);glDrawArrays(mode,0,(GLsizei)(data.size()/3));};
     if(state.mode<2&&state.n>=3){
         std::array<std::vector<float>,32> groups;const auto eye=camEye();const double pi=std::acos(-1.);
         struct ColoredPoint {Vec3 point;double value;};

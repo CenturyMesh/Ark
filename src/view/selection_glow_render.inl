@@ -27,7 +27,7 @@ static void drawSelectedFaceGlow(const SurfaceFrame& frame){
     glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);
     GLfloat identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
-    glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,identity);
+    glUniformMatrix4fv(UNIFORM_ONCE_090B(pSketch,"vp"),1,GL_FALSE,identity);
     glBindVertexArray(gpu.vao);glBindBuffer(GL_ARRAY_BUFFER,gpu.vbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
     const auto camera=cameraProjection()*cameraView();
     Vec3 halo{1,.69,.25};
@@ -36,7 +36,7 @@ static void drawSelectedFaceGlow(const SurfaceFrame& frame){
         if(look.emissionIntensity>0)halo=look.emissionColor;
     }
     const float widths[]={17,11,6,2.4f},alpha[]={.055f,.10f,.22f,.97f};
-    const GLint tint=glGetUniformLocation(pSketch,"tint");
+    const GLint tint=UNIFORM_ONCE_090B(pSketch,"tint");
     auto color=[&](int pass){glUniform4f(tint,static_cast<float>(halo.x),static_cast<float>(halo.y),static_cast<float>(halo.z),alpha[pass]);};
     const bool reusable=body&&faces.empty();
     if(!(reusable && gpu.valid && gpu.boundary==g_bodyGlowBoundaryBuilds &&

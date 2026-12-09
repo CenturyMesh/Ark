@@ -133,7 +133,10 @@ ThreadPool::ThreadPool() {
         });
 }
 ThreadPool::~ThreadPool() {
-    stop_ = true;
+    // 090B: publish stop under the queue lock. A worker that has just found the
+    // queue empty is then either still before its check or already waiting, so
+    // the notification below cannot fall between the two and leave join() blocked.
+    { std::lock_guard<std::mutex> lk(mu_); stop_ = true; }
     cv_work_.notify_all();
     for (auto& t : workers_) if (t.joinable()) t.join();
 }

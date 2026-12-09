@@ -173,7 +173,7 @@ static void bakedMotionMarkerColor(const std::string& status,float& r,float& g,f
 template<class Rect,class Button>static void drawBakedMotionsPanel(Rect rect,Button button,POINT pointer,std::string& hint){
     auto& p=g_bakedMotions;if(!p.open)return;refreshBakedMotions();
     const float x0=(float)(viewX+viewW),y0=(float)viewY,w=(float)bakedMotionsDockWidth(),h=(float)(winH-32-viewY);if(w<200||h<200)return;
-    const GLint lineAB=glGetUniformLocation(pUI,"lineAB");const float left=x0+14,inner=w-28;
+    const GLint lineAB=UNIFORM_ONCE_090B(pUI,"lineAB");const float left=x0+14,inner=w-28;
     auto muted=[&](const std::string& text,float x,float y,float scale,float width){textOut(fitText(text,scale,width),x,y,scale,.55f,.66f,.74f);};
     rect(x0,y0,w,h,0,.063f,.065f,.071f,1,.248f,.259f,.28f,.9f,1);rect(x0,y0,2,h,0,.45f,.469f,.507f,.55f,0,0,0,0,0);
     textOut("BAKED MOTIONS",left,y0+13,.74f,.875f,.911f,.941f);const std::string count=std::to_string(p.rows.size())+(p.rows.size()==1?" motion":" motions");

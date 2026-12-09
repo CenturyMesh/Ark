@@ -36,6 +36,10 @@ NativePayload nativeDisplayTessellation(const arkjson::Value& request);
 arkjson::Value nativeBooleanSequenceRequest(const arkjson::Value& request);
 arkjson::Value nativeModelRequest(const arkjson::Value& request);
 arkjson::Value nativeKernelInfo();
+// 090B: releases least recently used decoded native results until `bytes`
+// accounted bytes left the process-wide RAM tier; returns the bytes released.
+// The authenticated disk cache is untouched. Thread-safe.
+size_t releaseNativeDecodedCache090B(size_t bytes) noexcept;
 // Opt the calling process out of Windows EcoQoS execution-speed throttling
 // (native workers are opted out when started). No effect elsewhere.
 void disableProcessPowerThrottling();

@@ -4,8 +4,10 @@
 #include "ark/iteration_history.hpp"
 #include "ark/usage.hpp"
 #include "../src/assistant_context.hpp"
+#include <chrono>
 #include <future>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 namespace {
 using namespace ark;using V=arkjson::Value;int checks=0;
@@ -213,5 +215,29 @@ void graphRequests(){
     for(size_t i=0;i<history.arr.size();++i)check(run.conversation.arr[i].dump()==history.arr[i].dump(),"graph continuation keeps every original host message and receipt");
     std::cout<<"GRAPH_DEDUP original_history_bytes="<<original.size()<<" projected_history_bytes="<<projected.dump().size()<<" provider_request_bytes="<<request.dump().size()<<" calls=7 paid_model_calls=0\n";
 }
+// 090B: the index and its pages must stay usable on a project with thousands
+// of objects. The counts are exact; the time is printed as evidence and only
+// bounded loosely, so a slow machine does not turn it into a flaky test.
+void largeGraph090B(){
+    AgentSession s;s.suppressFailureCapture();s.suppressIterationHistory();const int count=4000;
+    const auto empty=accepted(s.call("context_graph",json(R"({"depth":0,"limit":1})")));const double baseNodes=field(empty,"total_nodes").num,baseEdges=field(empty,"total_edges").num;
+    for(int i=0;i<count;++i){Parameter parameter;parameter.name="p"+std::to_string(i);parameter.expr=i?"p"+std::to_string(i-1)+"+p"+std::to_string(i/2):"1";parameter.value=1;s.document.params.push_back(parameter);}
+    // p0 has no reference; p1 names p0 twice and p2 names p1 twice (one edge each); every later one names two distinct parameters.
+    const double edges=baseEdges+2+2.0*(count-3);
+    auto time=[](auto&& action){const auto start=std::chrono::steady_clock::now();auto value=action();return std::make_pair(std::move(value),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());};
+    const auto built=time([&]{return accepted(s.call("context_graph",json(R"({"keys":["params:p2000"],"depth":1,"limit":64})")));});
+    const auto& first=built.first;{const std::string why="large graph indexes every parameter and reference exactly once: nodes "+std::to_string(field(first,"total_nodes").num)+" edges "+std::to_string(field(first,"total_edges").num);check(!field(first,"index_reused").b&&field(first,"total_nodes").num==baseNodes+count&&field(first,"total_edges").num==edges,why.c_str());}
+    // p2000 uses p1999 and p1000, and is used by p2001, p4000 (absent) and p4001 (absent): three neighbours.
+    check(field(field(first,"page"),"neighborhood_nodes").num==4&&node(first,"params:p1999")&&node(first,"params:p1000")&&node(first,"params:p2001"),"large graph page holds the exact neighbourhood");
+    check(field(field(first,"page"),"incident_edges").num==field(field(first,"page"),"returned_edges").num&&field(field(first,"page"),"dangling_edges_ignored").num==0,"large graph page reports every incident edge of its slice");
+    const auto paged=time([&]{V last;for(int i=0;i<20;++i)last=accepted(s.call("context_graph",json(R"({"keys":["params:p)"+std::to_string(100+i*150)+R"("],"depth":2,"limit":64})")));return last;});
+    check(field(paged.first,"index_reused").b&&field(field(paged.first,"page"),"node_slice_size").num>4,"repeated pages reuse the index");
+    double matched=0;std::set<std::string> keys;
+    const auto walked=time([&]{auto page=accepted(s.call("context_graph",json(R"({"query":"p3","depth":0,"limit":64})")));matched=field(field(page,"page"),"matched_roots").num;size_t seen=0,calls=1;for(;;){for(const auto& row:field(page,"nodes").arr){keys.insert(field(row,"key").str);++seen;}if(field(page,"next_call").isNull()||calls>=400)break;page=accepted(s.call("context_graph",field(page,"next_call")));++calls;}return V::makeNum((double)seen);});
+    const size_t expected=(size_t)matched;
+    check(matched>1000&&walked.first.num==matched&&keys.size()==expected,"a continued query walk returns every matching node exactly once");
+    std::cout<<"GRAPH_SCALE nodes="<<count<<" edges="<<(size_t)edges<<" build_and_first_page_ms="<<built.second<<" twenty_depth2_pages_ms="<<paged.second<<" query_walk_nodes="<<expected<<" query_walk_ms="<<walked.second<<'\n';
+    check(built.second<20000&&paged.second<20000&&walked.second<60000,"large graph stays within its loose time bound");
 }
-int main(){try{preciseStamp();parallelStamps();bisectorGraph();projectGraph();programGraph();pagedGraph078B();directedEdgePages078B();auditedPaging078B();graphRequests();std::cout<<checks<<" context graph checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+}
+int main(){try{preciseStamp();parallelStamps();bisectorGraph();projectGraph();programGraph();pagedGraph078B();directedEdgePages078B();auditedPaging078B();graphRequests();largeGraph090B();std::cout<<checks<<" context graph checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

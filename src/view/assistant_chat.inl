@@ -274,6 +274,38 @@ static std::string panelKey(){
     const AgentTeamRoleSnapshot* role=(size_t)agent<g_teamSnapshot.roles.size()?&g_teamSnapshot.roles[(size_t)agent]:nullptr;if(!role)return "none";
     const auto& text=role->reasoning;return std::to_string(text.size())+"/"+std::to_string(role->reasoningTurn)+"/"+std::to_string((int)role->state)+"/"+std::to_string(role->turns)+"/"+text.substr(text.size()>32?text.size()-32:0);
 }
+// 090B: the visible conversation is bounded. Past the row or text limit the
+// oldest rows leave this view, down to three quarters, behind one marker row;
+// the provider conversation, the drawing and its activity record are unchanged.
+// Reasoning notes keep the newest kChatNoteLimit090B bytes; their rows stay.
+static constexpr size_t kChatRowLimit090B=1000,kChatKeepRows090B=16,kChatTextLimit090B=16u*1024u*1024u,kChatNoteLimit090B=8u*1024u*1024u;
+static constexpr const char* chatReleasedPrefix090B="Earlier conversation left this view to bound memory: ";
+static size_t g_chatReleasedRows090B=0;
+static void trimChatLog090B(){
+    if(chatDockRunning()||g_chatLog.empty())return;
+    auto noteBytes=[](const ChatReasoningNote& note){return note.role.capacity()+note.row.capacity()+note.text.capacity()+note.empty.capacity();};
+    size_t notes=0;for(const auto& item:g_chatReasoningNotes)notes+=noteBytes(item.second);
+    bool changed=false;while(g_chatReasoningNotes.size()>1&&notes>kChatNoteLimit090B){notes-=noteBytes(g_chatReasoningNotes.begin()->second);g_chatReasoningNotes.erase(g_chatReasoningNotes.begin());changed=true;}
+    const size_t marker=g_chatLog.front().first=="Action"&&g_chatLog.front().second.rfind(chatReleasedPrefix090B,0)==0?1:0;
+    size_t text=0;for(const auto& row:g_chatLog)text+=row.first.capacity()+row.second.capacity();
+    size_t start=marker;
+    if(g_chatLog.size()-marker>kChatRowLimit090B||text>kChatTextLimit090B)
+        while(g_chatLog.size()-start>kChatKeepRows090B&&(g_chatLog.size()-start>kChatRowLimit090B*3/4||text>kChatTextLimit090B*3/4)){text-=g_chatLog[start].first.capacity()+g_chatLog[start].second.capacity();++start;}
+    if(start>marker){
+        // Rows [marker,start) leave; row i>=start moves to i-shift and row 0 becomes the marker.
+        const size_t shift=start-1;g_chatReleasedRows090B=(marker?g_chatReleasedRows090B:0)+start-marker; // a cleared conversation counts afresh
+        std::map<size_t,ChatReasoningNote> kept;for(auto& item:g_chatReasoningNotes)if(item.first>=start)kept.emplace(item.first-shift,std::move(item.second));g_chatReasoningNotes=std::move(kept);
+        g_chatDockSeenRows=g_chatDockSeenRows>=start?g_chatDockSeenRows-shift:std::min<size_t>(g_chatDockSeenRows,1);
+        g_chatLog.erase(g_chatLog.begin()+1,g_chatLog.begin()+(std::ptrdiff_t)start);
+        g_chatLog.front()={"Action",chatReleasedPrefix090B+std::to_string(g_chatReleasedRows090B)+" earlier messages. The drawing, its history and the agent conversation are unchanged."};
+        // Bubbles and the cached copy shift with their rows; sync() then rewrites only row 0.
+        for(size_t i=1;i<std::min(start,bubbles.size());++i){if(bubbles[i].edit)DestroyWindow(bubbles[i].edit);if(bubbles[i].thought)DestroyWindow(bubbles[i].thought);}
+        if(bubbles.size()>1)bubbles.erase(bubbles.begin()+1,bubbles.begin()+(std::ptrdiff_t)std::min(start,bubbles.size()));
+        if(cached.size()>1)cached.erase(cached.begin()+1,cached.begin()+(std::ptrdiff_t)std::min(start,cached.size()));
+        changed=true;
+    }
+    if(changed)++g_chatReasoningSerial;
+}
 static void sync(bool force=false){
     if(!g_assistantDockOpen||g_toolsOpen||g_chatDockRail||!g_window){if(window)ShowWindow(window,SW_HIDE);return;}
     if(g_headless&&!testing)return;

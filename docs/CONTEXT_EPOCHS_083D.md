@@ -11,6 +11,11 @@ Geometric authority, `expected_revision`, atomic publication and explicit
 rejections are unchanged. Nothing here adds a turn or token budget, and a
 roll-up never stops, shortens or caps a run.
 
+From 090B the context cycle (Studio default; `ARK_CONTEXT_CYCLE=0` turns it
+off) decides what the requests of a conversation with carried state contain
+between user prompts, in place of the epochs described here. See
+[iterations/090B.md](iterations/090B.md).
+
 Scope: every agent connector. The HTTP `runAssistant` path (Responses, Chat
 Completions and Messages) builds epochs per request. The host that owns a
 conversation carries its epoch state across runs. Claude Code and ACP sessions

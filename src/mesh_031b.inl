@@ -69,12 +69,18 @@ V meshSelfCheck(const Mesh& mesh){
     if(mesh.triCount()>kOperationTriangles)throw std::runtime_error("Self-intersection diagnosis accepts at most 12000 triangles");
     struct Box{Vec3 low,high;size_t triangle;};std::vector<Box> boxes;
     for(size_t t=0;t<mesh.triCount();++t){Box box{at(mesh,mesh.idx[3*t]),at(mesh,mesh.idx[3*t]),t};for(int i=1;i<3;++i){const Vec3 p=at(mesh,mesh.idx[3*t+i]);box.low={std::min(box.low.x,p.x),std::min(box.low.y,p.y),std::min(box.low.z,p.z)};box.high={std::max(box.high.x,p.x),std::max(box.high.y,p.y),std::max(box.high.z,p.z)};}boxes.push_back(box);}
-    std::sort(boxes.begin(),boxes.end(),[](const Box& a,const Box& b){return a.low.x==b.low.x?a.triangle<b.triangle:a.low.x<b.low.x;});
+    // 090B: sweep along the longest axis of the mesh. Sweeping on x alone made a
+    // column along z or a sheet in a yz plane test about n^2/2 box pairs. The
+    // set of candidate pairs is the same on every axis.
+    AABB extent;for(const auto& box:boxes){extent.grow(box.low);extent.grow(box.high);}
+    const Vec3 span=extent.mx-extent.mn;const int sweep=span.x>=span.y&&span.x>=span.z?0:span.y>=span.z?1:2,u=(sweep+1)%3,w=(sweep+2)%3;
+    auto c=[](const Vec3& p,int axis){return axis==0?p.x:axis==1?p.y:p.z;};
+    std::sort(boxes.begin(),boxes.end(),[&](const Box& a,const Box& b){return c(a.low,sweep)==c(b.low,sweep)?a.triangle<b.triangle:c(a.low,sweep)<c(b.low,sweep);});
     size_t candidates=0,contacts=0;V examples=V::makeArr();
     for(size_t i=0;i<boxes.size();++i)for(size_t j=i+1;j<boxes.size();++j){
         const auto& a=boxes[i];const auto& b=boxes[j];
-        if(b.low.x>a.high.x+meshContactTolerance)break;
-        if(b.low.y>a.high.y+meshContactTolerance||a.low.y>b.high.y+meshContactTolerance||b.low.z>a.high.z+meshContactTolerance||a.low.z>b.high.z+meshContactTolerance)continue;
+        if(c(b.low,sweep)>c(a.high,sweep)+meshContactTolerance)break;
+        if(c(b.low,u)>c(a.high,u)+meshContactTolerance||c(a.low,u)>c(b.high,u)+meshContactTolerance||c(b.low,w)>c(a.high,w)+meshContactTolerance||c(a.low,w)>c(b.high,w)+meshContactTolerance)continue;
         if(++candidates>1000000)throw std::runtime_error("Self-intersection diagnosis exceeds 1000000 candidate pairs; no partial result published");
         if(meshPairCrosses(mesh,a.triangle,b.triangle)){
             ++contacts;if(examples.arr.size()<32){V row=V::makeObj();row.set("triangle_a",number((double)std::min(a.triangle,b.triangle)));row.set("triangle_b",number((double)std::max(a.triangle,b.triangle)));examples.arr.push_back(std::move(row));}

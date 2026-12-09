@@ -21,18 +21,18 @@ static double emissionLevel030(const Appearance& a,double seconds){
     return a.emissionIntensity*(a.emissionEffect=="pulse"?.5-.5*std::cos(cycle*6.283185307179586):a.emissionEffect=="blink"?(cycle-std::floor(cycle)<.5?1.:0.):1.);
 }
 static void setEmission030(const Appearance& a){
-    glUniform3f(glGetUniformLocation(pSolid,"emissionColor"),(float)a.emissionColor.x,(float)a.emissionColor.y,(float)a.emissionColor.z);
+    glUniform3f(UNIFORM_ONCE_090B(pSolid,"emissionColor"),(float)a.emissionColor.x,(float)a.emissionColor.y,(float)a.emissionColor.z);
     const auto bound=boundEmissionFactor(g_mediaEmissionFeature);
     if(!bound&&a.emissionIntensity>0&&(a.emissionEffect=="pulse"||a.emissionEffect=="blink"))g_studioClockVisual=true;
-    glUniform1f(glGetUniformLocation(pSolid,"emissionIntensity"),(float)(bound?a.emissionIntensity * *bound:emissionLevel030(a,GetTickCount64()*.001)));
-    glUniform1f(glGetUniformLocation(pSolid,"emissionBloom"),(float)a.bloom);glUniform1f(glGetUniformLocation(pSolid,"emissionGlow"),(float)a.glow);
+    glUniform1f(UNIFORM_ONCE_090B(pSolid,"emissionIntensity"),(float)(bound?a.emissionIntensity * *bound:emissionLevel030(a,GetTickCount64()*.001)));
+    glUniform1f(UNIFORM_ONCE_090B(pSolid,"emissionBloom"),(float)a.bloom);glUniform1f(UNIFORM_ONCE_090B(pSolid,"emissionGlow"),(float)a.glow);
 }
 static void setSurfaceAppearance024(const Appearance& a){
     setEmission030(a);
     glUniform3f(suColor,(float)a.baseColor.x,(float)a.baseColor.y,(float)a.baseColor.z);
-    glUniform1f(glGetUniformLocation(pSolid,"metallic"),(float)a.metallic);glUniform1f(glGetUniformLocation(pSolid,"roughness"),(float)a.roughness);glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)a.opacity);
-    glUniform2f(glGetUniformLocation(pSolid,"textureScale"),(float)(a.textureScaleU/100.),(float)(a.textureScaleV/100.));
-    GLuint texture=materialTexture044B(a);setPatternUniforms044B(a);glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),texture?1.f:0.f);glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE0);
+    glUniform1f(UNIFORM_ONCE_090B(pSolid,"metallic"),(float)a.metallic);glUniform1f(UNIFORM_ONCE_090B(pSolid,"roughness"),(float)a.roughness);glUniform1f(UNIFORM_ONCE_090B(pSolid,"opacity"),(float)a.opacity);
+    glUniform2f(UNIFORM_ONCE_090B(pSolid,"textureScale"),(float)(a.textureScaleU/100.),(float)(a.textureScaleV/100.));
+    GLuint texture=materialTexture044B(a);setPatternUniforms044B(a);glUniform1f(UNIFORM_ONCE_090B(pSolid,"hasTexture"),texture?1.f:0.f);glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE0);
 }
 static bool drawFaceAppearances024(size_t instance,const Feature* feature){
     if(!feature||feature->faceAppearances.empty())return false;
@@ -49,23 +49,23 @@ static void drawBodyStamps024(size_t instance,const Feature* feature){
     for(const auto& stamp:g_doc.stamps){if(stamp.feature!=feature->id)continue;
         const auto projector=resolvedStampProjector(g_doc,stamp);const GLuint texture=stampTexture044B(stamp);if(!texture)continue;
         changed=true;glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(GL_FALSE);glPolygonOffset(-1.f,-1.f);
-        glUniform1f(glGetUniformLocation(pSolid,"stampMode"),1.f);glUniform1f(glGetUniformLocation(pSolid,"stampFrontOnly"),projector.frontOnly?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"stampDepth"),(float)projector.depth);
-        auto vector=[&](const char* name,Vec3 v){glUniform3f(glGetUniformLocation(pSolid,name),(float)v.x,(float)v.y,(float)v.z);};vector("stampOrigin",projector.origin);vector("stampU",projector.uAxis);vector("stampV",projector.vAxis);vector("stampNormal",projector.normal);
-        glUniform2f(glGetUniformLocation(pSolid,"stampSize"),(float)projector.width,(float)projector.height);glUniform3f(suColor,1,1,1);glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)(projector.opacity*resolvedAppearance(g_doc,*feature).opacity));
+        glUniform1f(UNIFORM_ONCE_090B(pSolid,"stampMode"),1.f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"stampFrontOnly"),projector.frontOnly?1.f:0.f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"stampDepth"),(float)projector.depth);
+        auto vector=[&](GLint location,Vec3 v){glUniform3f(location,(float)v.x,(float)v.y,(float)v.z);};vector(UNIFORM_ONCE_090B(pSolid,"stampOrigin"),projector.origin);vector(UNIFORM_ONCE_090B(pSolid,"stampU"),projector.uAxis);vector(UNIFORM_ONCE_090B(pSolid,"stampV"),projector.vAxis);vector(UNIFORM_ONCE_090B(pSolid,"stampNormal"),projector.normal);
+        glUniform2f(UNIFORM_ONCE_090B(pSolid,"stampSize"),(float)projector.width,(float)projector.height);glUniform3f(suColor,1,1,1);glUniform1f(UNIFORM_ONCE_090B(pSolid,"opacity"),(float)(projector.opacity*resolvedAppearance(g_doc,*feature).opacity));
         glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE0);
-        std::set<size_t> drawn;for(const auto& name:stamp.faces)for(size_t face=0;face<pick.faces.size();++face)if(faceReferenceMatches(pick,face,name)&&drawn.insert(face).second){auto look=resolvedAppearance(g_doc,*feature);for(const auto& region:feature->faceAppearances)if(faceReferenceMatches(pick,face,region.face)){look=resolvedFaceAppearance(g_doc,*feature,region.face);break;}setSurfaceAppearance024(look);glUniform3f(suColor,1,1,1);glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)(projector.opacity*look.opacity));glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE0);const auto span=pick.faces[face];if(span.second>0)glDrawElements(GL_TRIANGLES,span.second*3,GL_UNSIGNED_INT,(void*)((size_t)span.first*3*sizeof(unsigned)));}
+        std::set<size_t> drawn;for(const auto& name:stamp.faces)for(size_t face=0;face<pick.faces.size();++face)if(faceReferenceMatches(pick,face,name)&&drawn.insert(face).second){auto look=resolvedAppearance(g_doc,*feature);for(const auto& region:feature->faceAppearances)if(faceReferenceMatches(pick,face,region.face)){look=resolvedFaceAppearance(g_doc,*feature,region.face);break;}setSurfaceAppearance024(look);glUniform3f(suColor,1,1,1);glUniform1f(UNIFORM_ONCE_090B(pSolid,"opacity"),(float)(projector.opacity*look.opacity));glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,texture);glActiveTexture(GL_TEXTURE0);const auto span=pick.faces[face];if(span.second>0)glDrawElements(GL_TRIANGLES,span.second*3,GL_UNSIGNED_INT,(void*)((size_t)span.first*3*sizeof(unsigned)));}
     }
-    if(changed){glUniform1f(glGetUniformLocation(pSolid,"stampMode"),0);setSurfaceAppearance024(resolvedAppearance(g_doc,*feature));}
+    if(changed){glUniform1f(UNIFORM_ONCE_090B(pSolid,"stampMode"),0);setSurfaceAppearance024(resolvedAppearance(g_doc,*feature));}
 }
 static void drawPlaneStamps024(const GLfloat* vp){
     if(g_doc.stamps.empty()||!pCanvas)return;
     StampDisplayState024 priorState;
-    glUseProgram(pCanvas);glUniformMatrix4fv(glGetUniformLocation(pCanvas,"vp"),1,GL_FALSE,vp);glUniform1i(glGetUniformLocation(pCanvas,"img"),0);glUniform1f(glGetUniformLocation(pCanvas,"live"),1);
+    glUseProgram(pCanvas);glUniformMatrix4fv(UNIFORM_ONCE_090B(pCanvas,"vp"),1,GL_FALSE,vp);glUniform1i(UNIFORM_ONCE_090B(pCanvas,"img"),0);glUniform1f(UNIFORM_ONCE_090B(pCanvas,"live"),1);
     glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glEnable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(-1.f,-1.f);glActiveTexture(GL_TEXTURE0);glBindVertexArray(canvasVao);
     for(const auto& stamp:g_doc.stamps){if(stamp.feature||!stampGeometryAvailable024B(g_doc,stamp))continue;const auto p=resolvedStampProjector(g_doc,stamp);GLuint texture=stampTexture044B(stamp);if(!texture)continue;
         if(p.frontOnly){glEnable(GL_CULL_FACE);glCullFace(GL_BACK);}else glDisable(GL_CULL_FACE);
         Mat4 model=Mat4::identity();const Vec3 origin=p.origin-p.uAxis*(p.width*.5)-p.vAxis*(p.height*.5);for(int axis=0;axis<3;++axis){const Vec3 v=axis==0?p.uAxis*p.width:axis==1?p.vAxis*p.height:p.normal;model.m[axis*4]=v.x;model.m[axis*4+1]=v.y;model.m[axis*4+2]=v.z;}model.m[12]=origin.x;model.m[13]=origin.y;model.m[14]=origin.z;
-        GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)model.m[i];glUniformMatrix4fv(glGetUniformLocation(pCanvas,"model"),1,GL_FALSE,matrix);glUniform1f(glGetUniformLocation(pCanvas,"opacity"),(float)p.opacity);glBindTexture(GL_TEXTURE_2D,texture);glDrawArrays(GL_TRIANGLES,0,6);
+        GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)model.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(pCanvas,"model"),1,GL_FALSE,matrix);glUniform1f(UNIFORM_ONCE_090B(pCanvas,"opacity"),(float)p.opacity);glBindTexture(GL_TEXTURE_2D,texture);glDrawArrays(GL_TRIANGLES,0,6);
     }
     glBindTexture(GL_TEXTURE_2D,0);
 }

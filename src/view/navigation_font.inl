@@ -23,8 +23,8 @@ void main(){o=vec4(.035,.075,.12,texture(atlas,tile.xy+uv*tile.zw).r);})");
 }
 static void paintNavigationLabels(const Mat4& vp,Vec3 direction,int){
     buildNavigationFont();g_navigationLabelBounds={};glUseProgram(g_navigationLabelProgram);
-    GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)vp.m[i];glUniformMatrix4fv(glGetUniformLocation(g_navigationLabelProgram,"vp"),1,GL_FALSE,matrix);
-    glUniform1i(glGetUniformLocation(g_navigationLabelProgram,"atlas"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,g_navigationLabelTexture);glBindVertexArray(quadVao);
+    GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)vp.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(g_navigationLabelProgram,"vp"),1,GL_FALSE,matrix);
+    glUniform1i(UNIFORM_ONCE_090B(g_navigationLabelProgram,"atlas"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,g_navigationLabelTexture);glBindVertexArray(quadVao);
     // The named views use +Y for Top and +Z for Front. Labels are attached to
     // these exact planes, including orbit/roll; no screen-space label can drift
     // onto a different face. Local bases match the named-view camera frames.
@@ -36,8 +36,8 @@ static void paintNavigationLabels(const Mat4& vp,Vec3 direction,int){
         float left=(float)g_cubeS,top=(float)g_cubeS,rightEdge=0,bottom=0;
         for(float dx:{-.5f,.5f})for(float dy:{-.5f,.5f}){Vec3 clip=vp.transformPoint(f.center+right*(dx*width)+up*(dy*height));float x=(float)((clip.x+1)*.5*g_cubeS),y=(float)((1-clip.y)*.5*g_cubeS);left=std::min(left,x);top=std::min(top,y);rightEdge=std::max(rightEdge,x);bottom=std::max(bottom,y);}
         g_navigationLabelBounds[face]={(LONG)std::floor(g_cubeX+left),(LONG)std::floor(g_cubeY+top),(LONG)std::ceil(g_cubeX+rightEdge),(LONG)std::ceil(g_cubeY+bottom)};
-        auto vector=[&](const char* name,Vec3 value){glUniform3f(glGetUniformLocation(g_navigationLabelProgram,name),(float)value.x,(float)value.y,(float)value.z);};
-        vector("center",f.center);vector("right",right);vector("up",up);glUniform2f(glGetUniformLocation(g_navigationLabelProgram,"size"),width,height);
-        glUniform4f(glGetUniformLocation(g_navigationLabelProgram,"tile"),label.x/1024.f,label.y/256.f,label.width/1024.f,label.height/256.f);glDrawArrays(GL_TRIANGLES,0,6);
+        auto vector=[&](GLint location,Vec3 value){glUniform3f(location,(float)value.x,(float)value.y,(float)value.z);};
+        vector(UNIFORM_ONCE_090B(g_navigationLabelProgram,"center"),f.center);vector(UNIFORM_ONCE_090B(g_navigationLabelProgram,"right"),right);vector(UNIFORM_ONCE_090B(g_navigationLabelProgram,"up"),up);glUniform2f(UNIFORM_ONCE_090B(g_navigationLabelProgram,"size"),width,height);
+        glUniform4f(UNIFORM_ONCE_090B(g_navigationLabelProgram,"tile"),label.x/1024.f,label.y/256.f,label.width/1024.f,label.height/256.f);glDrawArrays(GL_TRIANGLES,0,6);
     }
 }

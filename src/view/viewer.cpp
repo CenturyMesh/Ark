@@ -106,6 +106,7 @@ typedef ptrdiff_t GLsizeiptr;
 #include "occurrence_pick_index.hpp"
 #include "ark/display_tessellation.hpp"
 #include "ark/resource_policy_071d.hpp"
+#include "ark/native_body_cache_074b.hpp" // 090B memory tick
 #include "ark/mesh_model.hpp"
 #include "ark/notch.hpp"
 #include "ark/source_tube.hpp"
@@ -247,6 +248,10 @@ typedef void (APIENTRY *PFNGLTEXBUFFERPROC)(GLenum,GLenum,GLuint);
 #define DECL(T,N) static T N=nullptr;
 GLFUNCS(DECL)
 #undef DECL
+// 090B: one driver lookup per call site and program; later frames reuse the
+// location. The name is a string literal; another program id resolves again.
+static unsigned long long g_uniformResolutions090B=0; // driver lookups made through the macro below
+#define UNIFORM_ONCE_090B(program,name) ([](GLuint owner)->GLint{static GLuint resolvedFor=~GLuint(0);static GLint location=-1;if(resolvedFor!=owner){location=glGetUniformLocation(owner,name);resolvedFor=owner;++g_uniformResolutions090B;}return location;}(program))
 
 typedef BOOL (WINAPI *WGLCHOOSEPFARB)(HDC,const int*,const FLOAT*,UINT,int*,UINT*);
 typedef HGLRC (WINAPI *WGLCREATECTXATTRIBS)(HDC,HGLRC,const int*);
@@ -1053,19 +1058,28 @@ in vec2 uv;out vec4 o;uniform sampler2D image;uniform bool topDown;void main(){o
 #include "gpu_mesh_cache_056c.inl"
 struct GPULines { GLuint vao=0,vbo=0; int verts=0; };
 static std::vector<GPULines> g_edgeLines;
-static void uploadEdges(size_t part){
+// 090B: the visible edge polylines as screen-width quads. A pure function of the
+// pick data, so scene preparation builds it off the UI thread; same bytes, same order.
+static std::vector<float> edgeQuadVertices090B(const PartPick& pick){
+    std::vector<float> data;
+    const float corners[6][2]={{0,-1},{1,-1},{1,1},{0,-1},{1,1},{0,1}};
+    for(size_t edge=0;edge<pick.edges.size();++edge){
+        if(edge<pick.edgeVisible.size()&&!pick.edgeVisible[edge])continue;
+        const auto& poly=pick.edges[edge];if(poly.size()<2)continue;
+        for(size_t k=1;k<poly.size();++k){Vec3 a=poly[k-1],b=poly[k];if((b-a).lensq()<1e-20)continue;
+            for(auto& corner:corners)data.insert(data.end(),{(float)a.x,(float)a.y,(float)a.z,(float)b.x,(float)b.y,(float)b.z,corner[0],corner[1]});}
+    }
+    return data;
+}
+// prepared is edgeQuadVertices090B of this part's pick data; null builds it here.
+static void uploadEdges(size_t part,const std::vector<float>* prepared=nullptr){
     if(part>=g_edgeLines.size())g_edgeLines.resize(part+1);
     auto& lines=g_edgeLines[part];
     if(!lines.vao)glGenVertexArrays(1,&lines.vao);
     if(!lines.vbo)glGenBuffers(1,&lines.vbo);
-    std::vector<float> data;
-    const float corners[6][2]={{0,-1},{1,-1},{1,1},{0,-1},{1,1},{0,1}};
-    if(part<g_partPicks.size())for(size_t edge=0;edge<g_partPicks[part].edges.size();++edge){
-        if(edge<g_partPicks[part].edgeVisible.size()&&!g_partPicks[part].edgeVisible[edge])continue;
-        const auto& poly=g_partPicks[part].edges[edge];if(poly.size()<2)continue;
-        for(size_t k=1;k<poly.size();++k){Vec3 a=poly[k-1],b=poly[k];if((b-a).lensq()<1e-20)continue;
-            for(auto& corner:corners)data.insert(data.end(),{(float)a.x,(float)a.y,(float)a.z,(float)b.x,(float)b.y,(float)b.z,corner[0],corner[1]});}
-    }
+    std::vector<float> built;
+    if(!prepared){if(part<g_partPicks.size())built=edgeQuadVertices090B(g_partPicks[part]);prepared=&built;}
+    const std::vector<float>& data=*prepared;
     glBindVertexArray(lines.vao);glBindBuffer(GL_ARRAY_BUFFER,lines.vbo);
     glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(data.size()*sizeof(float)),data.empty()?nullptr:data.data(),GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,32,nullptr);
@@ -1169,8 +1183,9 @@ static void resetSelectedBodyGlow088();
 static void resetScreenDetail088();
 static void screenDetailPoseChanged088();
 static void bindScreenDetail088();
+static void releaseMeshPointerOverlay090B(); // 090B: Edge-overlay buffers, mesh adjacency and projected edges
 static void rebuildScene(bool evaluate=false){
-    resetOccurrencePicking();resetScreenDetail088();resetSelectedBodyGlow088();
+    resetOccurrencePicking();resetScreenDetail088();resetSelectedBodyGlow088();releaseMeshPointerOverlay090B();
     g_displayMeshAllocationError078.clear();
     restoreMotionCables054B();
     const auto sceneStarted=std::chrono::steady_clock::now();g_sceneRebuiltParts=0;g_sceneReusedParts=0;
@@ -1234,7 +1249,7 @@ static void rebuildScene(bool evaluate=false){
             if(auto* f=g_doc.find(body->id);f&&f->type==FeatureType::Tube){arkjson::Value a=arkjson::Value::makeObj();a.set("id",arkjson::Value::makeNum((double)body->id));auto r=g_session.call("tube_inspect",a);if(!r.find("isError")->b)g_tubeInfo[body->id]=*r.find("structuredContent");}
             if(plan.prepared){
                 g_reports.push_back(std::move(plan.prepared->report));
-                g_bvhs.push_back(std::move(plan.prepared->bvh));
+                g_bvhs.push_back(std::move(*plan.prepared->bvh));
             }else{
                 g_reports.push_back(analyzeMesh(g_cpuMeshes.back()));
                 g_bvhs.emplace_back(g_cpuMeshes.back());
@@ -1262,7 +1277,8 @@ static void rebuildScene(bool evaluate=false){
             // placement order changes.
             if(i>=g_meshes.size()){if(prior<oldGpu.size()){g_meshes.push_back(oldGpu[prior]);oldGpu[prior]={};}else g_meshes.emplace_back();}
             if(prior<oldEdges.size()){if(i>=g_edgeLines.size())g_edgeLines.resize(i+1);g_edgeLines[i]=oldEdges[prior];oldEdges[prior]={};}
-            const bool uploaded=uploadMesh(g_meshes[i],g_cpuMeshes.back());uploadEdges(i);part=parts.emplace(placement.feature,i).first;
+            // 090B: a prepared definition carries its display identity and edge quads; GL calls stay here, in placement order.
+            const bool uploaded=uploadMesh(g_meshes[i],g_cpuMeshes.back(),MeshUploadUse::Scene,plan.prepared?&plan.prepared->identity:nullptr);uploadEdges(i,plan.prepared?&plan.prepared->edges:nullptr);part=parts.emplace(placement.feature,i).first;
             // A retained old handle after allocation failure is not a display
             // of this new body. Do not admit it into unchanged-scene reuse.
             g_scenePartCache.push_back({body->id,uploaded&&plan.stable&&evaluated!=g_doc.evaluationCache.end()?evaluated->second.body:std::shared_ptr<const Body>{},g_meshes[i].serial,nativeOwner,body->nativeData.ownerIdentity()!=nullptr});
@@ -3455,7 +3471,13 @@ static void sendAssistant(const std::string& explicitPrompt="",const AssistantTr
     std::string prompt=explicitPrompt;
     if(prompt.empty()&&g_chatInput){int n=GetWindowTextLengthW(g_chatInput);std::vector<wchar_t> buffer(n+1);GetWindowTextW(g_chatInput,buffer.data(),n+1);int size=WideCharToMultiByte(CP_UTF8,0,buffer.data(),n,nullptr,0,nullptr,nullptr);prompt.resize(size);WideCharToMultiByte(CP_UTF8,0,buffer.data(),n,prompt.data(),size,nullptr,nullptr);}
     if(!queuedMessage&&prompt.find_first_not_of(" \r\n\t")==std::string::npos&&(!explicitPrompt.empty()||g_pendingAssistantImages.empty()))return;const std::string visiblePrompt=queuedMessage?queuedVisible:explicitPrompt.empty()?assistantImageVisiblePrompt(prompt):prompt;if(!queuedMessage&&!attachPendingObjectContext(prompt))return;using V=arkjson::Value;V user=queuedMessage?*queuedMessage:explicitPrompt.empty()?pendingAssistantImageMessage(prompt):assistantUserMessage(prompt);
-    if(g_chatBusy){queueActiveAssistantSteering(user,visiblePrompt,explicitPrompt.empty()&&!queuedMessage);return;}validateAssistantConfig(g_assistantConfig);
+    // 090B: steering counts as a user prompt when the running run's inbox accepts
+    // it (noted first, so the worker cannot see it uncounted); deferred steering
+    // counts when its own run starts below, rejected steering not at all.
+    if(g_chatBusy){auto& cycle=*g_assistantProjectionState;assistantNoteUserPrompt(cycle);const auto deferred=g_deferredAssistantSteering.size();bool inbox=false;
+        try{inbox=queueActiveAssistantSteering(user,visiblePrompt,explicitPrompt.empty()&&!queuedMessage)&&g_deferredAssistantSteering.size()==deferred;}catch(...){assistantRetractUserPrompt(cycle);throw;}
+        if(!inbox)assistantRetractUserPrompt(cycle);return;}
+    validateAssistantConfig(g_assistantConfig);
     if(g_conversation.arr.empty()&&!transport&&g_assistantConfig.provider!="ollama"&&g_assistantConfig.authMode!=AssistantAuthMode::CliAccount)refreshPricing();
     if(g_assistantWorker.joinable())g_assistantWorker.join();
     const bool continuing=queuedMessage||(!g_singleGoal.empty()&&!g_conversation.arr.empty()&&assistantResumeRequest(visiblePrompt));
@@ -3466,6 +3488,8 @@ static void sendAssistant(const std::string& explicitPrompt="",const AssistantTr
     if(!queuedMessage){if(!continuing)g_singleGoal=visiblePrompt;g_pendingObjectTarget.reset();}if(!queuedMessage)g_chatLog.push_back({"You",visiblePrompt});g_chatScroll=0;g_assistantReasoningRun.clear();g_assistantRunStarted=true;++g_chatReasoningSerial;g_chatBusy=true;g_assistantResponseFinished=g_assistantResponseError=false;g_assistantFeedbackPending=0;g_assistantStatus="Working...";g_assistantUsageRun={};g_assistantPerformanceRun={};g_assistantUsageRunCounted=false;g_assistantReceiptId=newUsageReceiptId();g_assistantReceiptModel=g_assistantConfig.model;g_currentUsageReceipt.reset();g_pendingUsageReceipt.reset();g_assistantCancel=std::make_shared<std::atomic_bool>(false);auto cancel=g_assistantCancel;auto config=g_assistantConfig;if(!transport)config.onboardingPack=agentInteractiveOnboardingPack();config.memoryPrefetch=!transport;config.deferSpecialistTools=!transport;applyAgentRequestOptions(config);config.projectionState=g_assistantProjectionState;auto schema=compactAuthoringPreviewTools(AgentSession::tools());if(g_chatInput&&!queuedMessage)SetWindowTextW(g_chatInput,L"");
     auto epoch=g_documentEpoch;auto revision=std::make_shared<std::atomic<u64>>(g_session.revision);
     auto steering=std::make_shared<AssistantSteering>(config,schema,input);g_assistantSteering=steering;g_assistantSteeringEpoch=epoch;g_assistantSteeringTransport=transport;
+    // 090B: the run's user prompt (new, resumed or deferred steering) counts once for the context cycle.
+    assistantNoteUserPrompt(*g_assistantProjectionState);
     g_assistantWorker=std::thread([config,input,schema,cancel,transport,epoch,revision,steering,runId=newUsageReceiptId()]{
         V retainedHistory=input;auto executor=[cancel,epoch,revision,steering,runId](const std::string& name,const V& args){
             auto promise=std::make_shared<std::promise<V>>();auto future=promise->get_future();auto request=std::make_unique<UiToolRequest>();request->tool=name;request->args=args;request->cancel=cancel;request->epoch=epoch;request->revision=revision;request->runId=runId;request->steering=steering;request->steeringVersion=steering->requestVersion();request->complete=[promise](V result){promise->set_value(std::move(result));};postTool(std::move(request));
@@ -5092,8 +5116,8 @@ static void drawManualSketchPreview(){
     auto& drawing=g_sketchDrawing;if(!drawing.active||drawing.stale)return;
     if(!drawingCurrent()){drawing.stale=true;drawing.lines.clear();drawing.fill.clear();g_status="Sketch draft is stale / Esc and restart from current revision";return;}
     if(!g_drawingVao){glGenVertexArrays(1,&g_drawingVao);glGenBuffers(1,&g_drawingVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);
-    auto vp=cameraProjection()*cameraView();GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)vp.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,matrix);glBindVertexArray(g_drawingVao);glBindBuffer(GL_ARRAY_BUFFER,g_drawingVbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
-    auto draw=[&](const std::vector<float>& vertices,GLenum mode,float alpha,float size){if(vertices.empty())return;glUniform4f(glGetUniformLocation(pSketch,"tint"),.20f,.91f,.98f,alpha);glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(vertices.size()*sizeof(float)),vertices.data(),GL_DYNAMIC_DRAW);glLineWidth(size);glPointSize(size);glDrawArrays(mode,0,(GLsizei)vertices.size()/3);};
+    auto vp=cameraProjection()*cameraView();GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)vp.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(pSketch,"vp"),1,GL_FALSE,matrix);glBindVertexArray(g_drawingVao);glBindBuffer(GL_ARRAY_BUFFER,g_drawingVbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
+    auto draw=[&](const std::vector<float>& vertices,GLenum mode,float alpha,float size){if(vertices.empty())return;glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.20f,.91f,.98f,alpha);glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(vertices.size()*sizeof(float)),vertices.data(),GL_DYNAMIC_DRAW);glLineWidth(size);glPointSize(size);glDrawArrays(mode,0,(GLsizei)vertices.size()/3);};
     if(g_grid){
         double spacing=sketchDrawingGridSpacing(),halfH=std::max(2.,dist*std::tan(35*K_PI/360.)),radius=halfH*std::max(1.,(double)viewW/std::max(viewH,1))*2.8;int halfLines=std::clamp((int)std::ceil(radius/spacing),8,110);auto center=drawing.frame.inverted().transformPoint(target);double cx=std::round(center.x/spacing)*spacing,cy=std::round(center.y/spacing)*spacing,span=halfLines*spacing;std::vector<float> minor,major,axes;
         auto segment=[&](Vec2 a,Vec2 b,double coordinate){auto& vertices=std::abs(coordinate)<spacing*.1?axes:std::fmod(std::abs(std::round(coordinate/spacing)),5.)<.1?major:minor;for(auto point:{a,b}){auto world=drawing.frame.transformPoint({point.x,point.y,0});vertices.insert(vertices.end(),{(float)world.x,(float)world.y,(float)world.z});}};
@@ -5104,18 +5128,18 @@ static void drawManualSketchPreview(){
     float pulse=(float)(.5+.5*std::sin(GetTickCount64()*.004));draw(drawing.points,GL_POINTS,.12f,15+3*pulse);draw(drawing.points,GL_POINTS,.95f,5);glPointSize(1);glLineWidth(1);glViewport(0,0,winW,winH);
 }
 static void drawDraftSketches(){
-    if(g_draftViews.empty()&&(!g_showSketches||g_committedRoleSketches.empty()))return;if(!g_draftVao){glGenVertexArrays(1,&g_draftVao);glGenBuffers(1,&g_draftVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();float transform[16];for(int i=0;i<16;++i)transform[i]=(float)matrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,transform);glBindVertexArray(g_draftVao);glBindBuffer(GL_ARRAY_BUFFER,g_draftVbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(2.f);
-    auto draw=[&](const DraftSketchView& sketch){if(sketch.lines.empty())return;bool designer=sketch.role=="designer";auto tint=[&](float alpha){glUniform4f(glGetUniformLocation(pSketch,"tint"),designer?.58f:.20f,designer?.76f:.91f,1.f,alpha);};auto buffer=[&](const std::vector<float>& vertices,GLenum mode){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(vertices.size()*sizeof(float)),vertices.data(),GL_DYNAMIC_DRAW);glDrawArrays(mode,0,(GLsizei)vertices.size()/3);};if(!sketch.committed){tint(.085f);buffer(sketch.fill,GL_TRIANGLES);glLineWidth(6);tint(.12f);buffer(sketch.lines,GL_LINES);glPointSize((float)(13+2*std::sin(GetTickCount64()*.004)));tint(.18f);buffer(sketch.points,GL_POINTS);glPointSize(5);tint(.95f);buffer(sketch.points,GL_POINTS);}glLineWidth(sketch.committed?2.f:1.6f);tint(sketch.committed?1.f:.86f);buffer(sketch.lines,GL_LINES);};if(g_showSketches)for(const auto& entry:g_committedRoleSketches)draw(entry.second);for(const auto& entry:g_draftViews)draw(entry.second);glPointSize(1);glLineWidth(1.f);glViewport(0,0,winW,winH);
+    if(g_draftViews.empty()&&(!g_showSketches||g_committedRoleSketches.empty()))return;if(!g_draftVao){glGenVertexArrays(1,&g_draftVao);glGenBuffers(1,&g_draftVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();float transform[16];for(int i=0;i<16;++i)transform[i]=(float)matrix.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(pSketch,"vp"),1,GL_FALSE,transform);glBindVertexArray(g_draftVao);glBindBuffer(GL_ARRAY_BUFFER,g_draftVbo);glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(2.f);
+    auto draw=[&](const DraftSketchView& sketch){if(sketch.lines.empty())return;bool designer=sketch.role=="designer";auto tint=[&](float alpha){glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),designer?.58f:.20f,designer?.76f:.91f,1.f,alpha);};auto buffer=[&](const std::vector<float>& vertices,GLenum mode){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(vertices.size()*sizeof(float)),vertices.data(),GL_DYNAMIC_DRAW);glDrawArrays(mode,0,(GLsizei)vertices.size()/3);};if(!sketch.committed){tint(.085f);buffer(sketch.fill,GL_TRIANGLES);glLineWidth(6);tint(.12f);buffer(sketch.lines,GL_LINES);glPointSize((float)(13+2*std::sin(GetTickCount64()*.004)));tint(.18f);buffer(sketch.points,GL_POINTS);glPointSize(5);tint(.95f);buffer(sketch.points,GL_POINTS);}glLineWidth(sketch.committed?2.f:1.6f);tint(sketch.committed?1.f:.86f);buffer(sketch.lines,GL_LINES);};if(g_showSketches)for(const auto& entry:g_committedRoleSketches)draw(entry.second);for(const auto& entry:g_draftViews)draw(entry.second);glPointSize(1);glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
 static void drawProjectionPreview(){
-    if(!g_projectionPreview.active||g_projectionPreview.lines.empty())return;if(!g_projectionVao){glGenVertexArrays(1,&g_projectionVao);glGenBuffers(1,&g_projectionVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();GLfloat transform[16];for(int i=0;i<16;++i)transform[i]=(GLfloat)matrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,transform);glUniform4f(glGetUniformLocation(pSketch,"tint"),.20f,.96f,.86f,.94f);glBindVertexArray(g_projectionVao);glBindBuffer(GL_ARRAY_BUFFER,g_projectionVbo);if(g_projectionGpuDirty){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_projectionPreview.lines.size()*sizeof(float)),g_projectionPreview.lines.data(),GL_DYNAMIC_DRAW);g_projectionGpuDirty=false;}glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(3.f);glDrawArrays(GL_LINES,0,(GLsizei)g_projectionPreview.lines.size()/3);glLineWidth(1.f);glViewport(0,0,winW,winH);
+    if(!g_projectionPreview.active||g_projectionPreview.lines.empty())return;if(!g_projectionVao){glGenVertexArrays(1,&g_projectionVao);glGenBuffers(1,&g_projectionVbo);}glViewport(viewX,winH-viewY-viewH,viewW,viewH);glDisable(GL_DEPTH_TEST);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glUseProgram(pSketch);auto matrix=cameraProjection()*cameraView();GLfloat transform[16];for(int i=0;i<16;++i)transform[i]=(GLfloat)matrix.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(pSketch,"vp"),1,GL_FALSE,transform);glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.20f,.96f,.86f,.94f);glBindVertexArray(g_projectionVao);glBindBuffer(GL_ARRAY_BUFFER,g_projectionVbo);if(g_projectionGpuDirty){glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_projectionPreview.lines.size()*sizeof(float)),g_projectionPreview.lines.data(),GL_DYNAMIC_DRAW);g_projectionGpuDirty=false;}glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);glLineWidth(3.f);glDrawArrays(GL_LINES,0,(GLsizei)g_projectionPreview.lines.size()/3);glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
 static GLint suVp,suModel,suOutline,suColor,suEye,suSel,suHard,suModels,suInstanced,suVertexColor=-1;
 static GLint guView,guProj,guModel,guHard,guModels,guInstanced,auProj,auFocal,auOrtho,auRadius,auBias,cuOrigin,euVp,euModel;
 static GLint uuVp,uuRc,uuRad,uuFill,uuBorder,uuBW,uuGlyph,uuDuo;
 static GLuint quadVao,gridVao,gridVbo,textVao,textVbo,gFbo=0,gGeomTex=0,gAoTex=0,gDepthTex=0,gCubeVao=0,gCubeVbo=0,gCompassVao=0,gCompassVbo=0;
 static void drawAssistantAttachmentThumbnail(const AssistantImageAttachment& attachment,float x,float y,float w,float h){
-    if(attachment.thumbnailRGBA.empty()||!attachment.thumbnailWidth||!attachment.thumbnailHeight)return;static GLuint texture=0;static std::vector<unsigned char> uploaded;static unsigned uploadedW=0,uploadedH=0;if(!texture)glGenTextures(1,&texture);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);if(uploaded!=attachment.thumbnailRGBA||uploadedW!=attachment.thumbnailWidth||uploadedH!=attachment.thumbnailHeight){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,(GLsizei)attachment.thumbnailWidth,(GLsizei)attachment.thumbnailHeight,0,GL_RGBA,GL_UNSIGNED_BYTE,attachment.thumbnailRGBA.data());glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);uploaded=attachment.thumbnailRGBA;uploadedW=attachment.thumbnailWidth;uploadedH=attachment.thumbnailHeight;}float scale=std::min(w/attachment.thumbnailWidth,h/attachment.thumbnailHeight),width=attachment.thumbnailWidth*scale,height=attachment.thumbnailHeight*scale;glUseProgram(pImage);glUniform1i(glGetUniformLocation(pImage,"topDown"),1);glUniform2f(glGetUniformLocation(pImage,"vp"),(float)winW,(float)winH);glUniform4f(glGetUniformLocation(pImage,"rc"),x+(w-width)*.5f,y+(h-height)*.5f,width,height);glUniform1i(glGetUniformLocation(pImage,"image"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);
+    if(attachment.thumbnailRGBA.empty()||!attachment.thumbnailWidth||!attachment.thumbnailHeight)return;static GLuint texture=0;static std::vector<unsigned char> uploaded;static unsigned uploadedW=0,uploadedH=0;if(!texture)glGenTextures(1,&texture);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);if(uploaded!=attachment.thumbnailRGBA||uploadedW!=attachment.thumbnailWidth||uploadedH!=attachment.thumbnailHeight){glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,(GLsizei)attachment.thumbnailWidth,(GLsizei)attachment.thumbnailHeight,0,GL_RGBA,GL_UNSIGNED_BYTE,attachment.thumbnailRGBA.data());glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);uploaded=attachment.thumbnailRGBA;uploadedW=attachment.thumbnailWidth;uploadedH=attachment.thumbnailHeight;}float scale=std::min(w/attachment.thumbnailWidth,h/attachment.thumbnailHeight),width=attachment.thumbnailWidth*scale,height=attachment.thumbnailHeight*scale;glUseProgram(pImage);glUniform1i(UNIFORM_ONCE_090B(pImage,"topDown"),1);glUniform2f(UNIFORM_ONCE_090B(pImage,"vp"),(float)winW,(float)winH);glUniform4f(UNIFORM_ONCE_090B(pImage,"rc"),x+(w-width)*.5f,y+(h-height)*.5f,width,height);glUniform1i(UNIFORM_ONCE_090B(pImage,"image"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);
 }
 struct CubeTriangle{Vec3 a,b,c,normal;int face=-1,facet=-1;};
 struct CubeHit{bool hit=false;int face=-1;Vec3 normal{};int facet=-1;};
@@ -5170,21 +5194,27 @@ static GLuint materialTexture(const std::string& path){
 #include "surface_frame.inl"
 #include "screen_detail_088a.inl"
 #include "selection_glow_render.inl"
+#include "geometry_pass_090b.inl"
 static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye,bool transparentOnly=false,bool selectionOverlay=false,const ShadowDepthProgram088* shadow=nullptr){
+    // 090B: depth passes are recorded and issued by geometry_pass_090b.inl; below, geometry is false.
+    if(geometry){GeometryPass090B pass;recordGeometryPass090B(frame,view,proj,shadow,pass);issueGeometryPass090B(pass,shadow);return;}
     const GLint modelLoc=shadow?shadow->model:geometry?guModel:suModel;
     const GLint hardLoc=shadow?-1:geometry?guHard:suHard;
     auto setHard=[&](float value){if(hardLoc>=0)glUniform1f(hardLoc,value);};
-    if(shadow)glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+    // 090B: the fill mode is constant for a pass; nothing inside the loop changes it.
+    glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
     if(geometry){
         GLfloat vm[16],pm[16];for(int i=0;i<16;++i){vm[i]=static_cast<GLfloat>(view.m[i]);pm[i]=static_cast<GLfloat>(proj.m[i]);}
         glUseProgram(shadow?shadow->id:pGeom);
         glUniformMatrix4fv(shadow?shadow->view:guView,1,GL_FALSE,vm);
         glUniformMatrix4fv(shadow?shadow->proj:guProj,1,GL_FALSE,pm);
-        if(!shadow){glUniform1f(glGetUniformLocation(pGeom,"depthFar"),(float)g_projectionFar);glUniform1f(glGetUniformLocation(pGeom,"cameraOrtho"),g_cameraOrtho?1.f:0.f);}
+        if(!shadow){glUniform1f(UNIFORM_ONCE_090B(pGeom,"depthFar"),(float)g_projectionFar);glUniform1f(UNIFORM_ONCE_090B(pGeom,"cameraOrtho"),g_cameraOrtho?1.f:0.f);}
     }
-    else{glUseProgram(pSolid);glUniform1f(glGetUniformLocation(pSolid,"emissionOnly"),g_emissionPass?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"cameraOrtho"),g_cameraOrtho?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"selectionOverlay"),selectionOverlay?1.f:0.f);glUniform1f(glGetUniformLocation(pSolid,"satin"),g_satin?1.f:0.f);glUniformMatrix4fv(suVp,1,GL_FALSE,vpT);glUniform3f(suEye,(float)eye.x,(float)eye.y,(float)eye.z);glUniform1i(glGetUniformLocation(pSolid,"surfaceTexture"),2);
-        auto basis=cameraFrame(yaw,pitch,cameraRoll);auto setBasis=[&](const char* name,Vec3 v){glUniform3f(glGetUniformLocation(pSolid,name),(float)v.x,(float)v.y,(float)v.z);};
-        setBasis("studioRight",basis.right);setBasis("studioUp",basis.up);setBasis("studioBack",basis.outward);bindKeyShadow064();}
+    else{glUseProgram(pSolid);glUniform1f(UNIFORM_ONCE_090B(pSolid,"emissionOnly"),g_emissionPass?1.f:0.f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"cameraOrtho"),g_cameraOrtho?1.f:0.f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"selectionOverlay"),selectionOverlay?1.f:0.f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"satin"),g_satin?1.f:0.f);glUniformMatrix4fv(suVp,1,GL_FALSE,vpT);glUniform3f(suEye,(float)eye.x,(float)eye.y,(float)eye.z);glUniform1i(UNIFORM_ONCE_090B(pSolid,"surfaceTexture"),2);
+        auto basis=cameraFrame(yaw,pitch,cameraRoll);auto setBasis=[&](GLint location,Vec3 v){glUniform3f(location,(float)v.x,(float)v.y,(float)v.z);};
+        setBasis(UNIFORM_ONCE_090B(pSolid,"studioRight"),basis.right);setBasis(UNIFORM_ONCE_090B(pSolid,"studioUp"),basis.up);setBasis(UNIFORM_ONCE_090B(pSolid,"studioBack"),basis.outward);bindKeyShadow064();
+        // 090B: zero for every draw of the pass. Nothing sets a non-zero outline; stamps restore stampMode themselves.
+        glUniform1f(suOutline,0.f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"stampMode"),0);}
     if(!wireframe){glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,1.f);}else glDisable(GL_POLYGON_OFFSET_FILL);
     auto setModel=[&](const Mat4& world){GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)world.m[k];glUniformMatrix4fv(modelLoc,1,GL_FALSE,m);};
     const auto& order=transparentOnly ? frame.transparent : frame.opaque;
@@ -5207,15 +5237,14 @@ static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& vie
             feature->faceAppearances.empty() && g_doc.stamps.empty() && g_picked.empty();
         const bool defaultMaterial=plain && feature->material.empty() && feature->appearance.isNull();
         if(!geometry && !(defaultMaterial && defaultMaterialBound)){
-            glUniform1f(glGetUniformLocation(pSolid,"stampMode"),0);
             const auto& a=partMaterial.appearance;setEmission030(a);
             glUniform3f(suColor,(float)a.baseColor.x,(float)a.baseColor.y,(float)a.baseColor.z);
-            glUniform1f(glGetUniformLocation(pSolid,"metallic"),(float)a.metallic);
-            glUniform1f(glGetUniformLocation(pSolid,"roughness"),(float)a.roughness);
-            glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)a.opacity);
-            glUniform2f(glGetUniformLocation(pSolid,"textureScale"),(float)(a.textureScaleU/100.),(float)(a.textureScaleV/100.));
+            glUniform1f(UNIFORM_ONCE_090B(pSolid,"metallic"),(float)a.metallic);
+            glUniform1f(UNIFORM_ONCE_090B(pSolid,"roughness"),(float)a.roughness);
+            glUniform1f(UNIFORM_ONCE_090B(pSolid,"opacity"),(float)a.opacity);
+            glUniform2f(UNIFORM_ONCE_090B(pSolid,"textureScale"),(float)(a.textureScaleU/100.),(float)(a.textureScaleV/100.));
             GLuint tex=materialTexture044B(a);setPatternUniforms044B(a);
-            glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),tex?1.f:0.f);
+            glUniform1f(UNIFORM_ONCE_090B(pSolid,"hasTexture"),tex?1.f:0.f);
             glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,tex);glActiveTexture(GL_TEXTURE0);
         }
         defaultMaterialBound=defaultMaterial;
@@ -5227,15 +5256,15 @@ static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& vie
         if(sectionActive062()){
             auto found=g_section062.parts.find(i);if(found==g_section062.parts.end())continue;auto& p=found->second;
             if(!geometry&&suVertexColor>=0)glUniform1f(suVertexColor,0.f); // section buffers carry no colour channel
-            setModel(Mat4::identity());setHard(0.f);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
-            if(!geometry){glUniform1f(suOutline,0);glUniform1f(suSel,0);}
+            setModel(Mat4::identity());setHard(0.f);
+            if(!geometry)glUniform1f(suSel,0);
             if(p.gpu.count){glBindVertexArray(p.gpu.vao);glDrawElements(GL_TRIANGLES,p.gpu.count*3,GL_UNSIGNED_INT,nullptr);}
-            if(!geometry&&p.cap.count&&!g_emissionPass){glUniform3f(suColor,.97f,.62f,.26f);glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"metallic"),0);glUniform1f(glGetUniformLocation(pSolid,"roughness"),.8f);glUniform1f(glGetUniformLocation(pSolid,"sectionCap"),1);glPolygonOffset(-2,-2);glBindVertexArray(p.cap.vao);glDrawElements(GL_TRIANGLES,p.cap.count*3,GL_UNSIGNED_INT,nullptr);glUniform1f(glGetUniformLocation(pSolid,"sectionCap"),0);glPolygonOffset(1,1);}
+            if(!geometry&&p.cap.count&&!g_emissionPass){glUniform3f(suColor,.97f,.62f,.26f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"hasTexture"),0);clearPatternUniforms044B();glUniform1f(UNIFORM_ONCE_090B(pSolid,"metallic"),0);glUniform1f(UNIFORM_ONCE_090B(pSolid,"roughness"),.8f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"sectionCap"),1);glPolygonOffset(-2,-2);glBindVertexArray(p.cap.vao);glDrawElements(GL_TRIANGLES,p.cap.count*3,GL_UNSIGNED_INT,nullptr);glUniform1f(UNIFORM_ONCE_090B(pSolid,"sectionCap"),0);glPolygonOffset(1,1);}
             continue;
         }
         if(auto* f=feature;f&&f->type==FeatureType::SourceTube){
             auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);double progress=(int)i==selBody?g_foldProgress:0.;updateSourceHinges(cache,progress);
-            setHard(0.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
+            setHard(0.f);if(!geometry)glUniform1f(suSel,(int)i==selBody?1.f:0.f);
             auto drawPart=[&](const GPUMesh& mesh,const Mat4& world){if(!mesh.count)return;setModel(world);glBindVertexArray(mesh.vao);glDrawElements(GL_TRIANGLES,mesh.count*3,GL_UNSIGNED_INT,nullptr);};
             for(size_t k=0;k<cache.preview.rigid.size();++k)drawPart(cache.rigidGpu[k],g_instanceWorld[i]*matrices[k]);
             for(size_t k=0;k<cache.preview.bends.size();++k)drawPart(progress>0?cache.hingeGpu[k]:cache.flatHingeGpu[k],g_instanceWorld[i]*matrices[k]);
@@ -5243,28 +5272,28 @@ static void drawSurfaces(const SurfaceFrame& frame,bool geometry,const Mat4& vie
         }
         if(auto* f=feature;f&&f->type==FeatureType::NotchedTube){
             auto& cache=g_notchViews.at(f->id);auto transforms=displayedNotchTransforms(i);
-            setHard(wireframe?0.f:1.f);if(!geometry){glUniform1f(suOutline,0.f);glUniform1f(suSel,(int)i==selBody?1.f:0.f);}if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
+            setHard(wireframe?0.f:1.f);if(!geometry)glUniform1f(suSel,(int)i==selBody?1.f:0.f);
             for(size_t segment=0;segment<transforms.size();++segment){setModel(g_instanceWorld[i]*transforms[segment]);glBindVertexArray(cache.gpu[segment].vao);glDrawElements(GL_TRIANGLES,cache.gpu[segment].count*3,GL_UNSIGNED_INT,nullptr);}
             continue;
         }
         if(auto* f=feature;f&&f->type==FeatureType::Suspension){
             auto found=g_suspViews.find(f->id);if(found==g_suspViews.end())continue;
-            setHard(0.f);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);
-            if(!geometry){glUniform1f(suSel,i==(size_t)selBody?1.f:i==(size_t)hoverBody?.3f:0.f);glUniform1f(suOutline,0.f);
-                glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0.f);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"opacity"),(float)partMaterial.appearance.opacity);}
+            setHard(0.f);
+            if(!geometry){glUniform1f(suSel,i==(size_t)selBody?1.f:i==(size_t)hoverBody?.3f:0.f);
+                glUniform1f(UNIFORM_ONCE_090B(pSolid,"hasTexture"),0.f);clearPatternUniforms044B();glUniform1f(UNIFORM_ONCE_090B(pSolid,"opacity"),(float)partMaterial.appearance.opacity);}
             auto& cache=found->second;
             for(size_t part=0;part<cache.preview.parts.size()&&part<cache.gpu.size();++part){
                 const auto& item=cache.preview.parts[part];if(!geometry){glUniform3f(suColor,(float)item.color.x,(float)item.color.y,(float)item.color.z);
-                    glUniform1f(glGetUniformLocation(pSolid,"metallic"),item.name.find("tyre")!=std::string::npos?0.f:.24f);
-                    glUniform1f(glGetUniformLocation(pSolid,"roughness"),item.name.find("tyre")!=std::string::npos?.86f:.43f);}
+                    glUniform1f(UNIFORM_ONCE_090B(pSolid,"metallic"),item.name.find("tyre")!=std::string::npos?0.f:.24f);
+                    glUniform1f(UNIFORM_ONCE_090B(pSolid,"roughness"),item.name.find("tyre")!=std::string::npos?.86f:.43f);}
                 setModel(g_instanceWorld[i]*item.pose);glBindVertexArray(cache.gpu[part].vao);glDrawElements(GL_TRIANGLES,cache.gpu[part].count*3,GL_UNSIGNED_INT,nullptr);
             }
             continue;
         }
         auto* materialFeature=feature;setHard(materialFeature&&(materialFeature->type==FeatureType::Extrude||materialFeature->type==FeatureType::SketchCut)&&!wireframe?1.f:0.f);
         const auto& gm=drawing;if(!gm.count)continue;setModel(g_instanceWorld[i]);
-        if(!geometry){float sel=bodySelected062(i)?1.f:i==(size_t)hoverBody?.3f:0.f;glUniform1f(suSel,sel);glUniform1f(suOutline,0.f);}
-        glBindVertexArray(gm.vao);if(!shadow)glPolygonMode(GL_FRONT_AND_BACK,!geometry&&wireframe?GL_LINE:GL_FILL);if(geometry||wireframe||selectionOverlay||!drawFaceAppearances024(i,materialFeature))glDrawElements(GL_TRIANGLES,gm.count*3,GL_UNSIGNED_INT,nullptr);
+        if(!geometry){float sel=bodySelected062(i)?1.f:i==(size_t)hoverBody?.3f:0.f;glUniform1f(suSel,sel);}
+        glBindVertexArray(gm.vao);if(geometry||wireframe||selectionOverlay||!drawFaceAppearances024(i,materialFeature))glDrawElements(GL_TRIANGLES,gm.count*3,GL_UNSIGNED_INT,nullptr);
         if(!geometry&&!wireframe&&!selectionOverlay&&!g_emissionPass)drawBodyStamps024(i,materialFeature);
         if(!geometry&&!wireframe&&!g_emissionPass&&!g_picked.empty()&&g_instancePart[i]<g_partPicks.size()){glUniform3f(suColor,.93f,.58f,.26f);glUniform1f(suSel,1.f);glPolygonOffset(-1.f,-1.f);
             auto& pick=g_partPicks[g_instancePart[i]];
@@ -5282,6 +5311,7 @@ static bool ensureOcclusionTargets(int w,int h){
     if(!glGenFramebuffers||!glBindFramebuffer||!glFramebufferTexture2D||!glCheckFramebufferStatus||!glDeleteFramebuffers)return false;
     if(gOccReady&&gOccW==w&&gOccH==h)return true;
     if(!gOccReady&&gOccTriedW==w&&gOccTriedH==h)return false;
+    ++g_occlusionTargets090B; // 090B: new textures hold no retained pass
     if(gFbo){glDeleteFramebuffers(1,&gFbo);gFbo=0;}if(gGeomTex){glDeleteTextures(1,&gGeomTex);gGeomTex=0;}if(gAoTex){glDeleteTextures(1,&gAoTex);gAoTex=0;}if(gDepthTex){glDeleteTextures(1,&gDepthTex);gDepthTex=0;}
     auto tex=[&](GLuint& id,GLint internal,GLenum format,GLenum type){glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);glTexImage2D(GL_TEXTURE_2D,0,internal,w,h,0,format,type,nullptr);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);};
     // Linear view depth in alpha must not be half precision: its quantization
@@ -5292,24 +5322,39 @@ static bool ensureOcclusionTargets(int w,int h){
     if(!gOccReady)while(glGetError()!=GL_NO_ERROR){}
     return gOccReady;
 }
-static void applyOcclusion(const SurfaceFrame& frame,const Mat4& view,const Mat4& proj,const GLfloat vpT[16],const Vec3& eye){
+static void applyOcclusion(const SurfaceFrame& frame,const Mat4& view,const Mat4& proj){
     if((g_occlusionMode==0&&!g_showEdges)||wireframe||viewW<2||viewH<2||!ensureOcclusionTargets(viewW,viewH))return;
     glBindFramebuffer(GL_FRAMEBUFFER,gFbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gGeomTex,0);
-    glViewport(0,0,viewW,viewH);glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glClearColor(0.f,0.f,1.f,1.f);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-    drawSurfaces(frame,true,view,proj,vpT,eye);
+    glViewport(0,0,viewW,viewH);glDisable(GL_BLEND);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glClearColor(0.f,0.f,1.f,1.f);
+    // 090B: a stationary frame keeps the normal/depth texture it already holds.
+    if(drawRetainedGeometryPass090B(frame,view,proj,nullptr,g_normalDepthRecord090B,{g_occlusionTargets090B,gGeomTex,gDepthTex},GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT))++g_gbufferGeneration090B;
     if(g_occlusionMode==0||g_trace.active){bindViewportOutput059();glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);return;}
-    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gAoTex,0);glDisable(GL_DEPTH_TEST);glUseProgram(pAo);
-    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);glUniform1i(glGetUniformLocation(pAo,"gbuf"),0);glUniform2f(glGetUniformLocation(pAo,"res"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pAo,"depthFar"),(float)g_projectionFar);
-    GLfloat pm[16];for(int i=0;i<16;++i)pm[i]=(GLfloat)proj.m[i];glUniformMatrix4fv(auProj,1,GL_FALSE,pm);glUniform2f(auFocal,(float)proj.m[0],(float)proj.m[5]);glUniform1f(auOrtho,g_cameraOrtho?1.f:0.f);
+    GLfloat pm[16];for(int i=0;i<16;++i)pm[i]=(GLfloat)proj.m[i];
     double radius=g_sceneBounds.valid()?clamp(g_sceneBounds.diagonal()*0.018,1.,12.0):4.0;
     radius*=g_occlusionRadius*(g_occlusionMode==1?.48:g_occlusionMode==3?1.5:1.);
-    glUniform1f(auRadius,(float)radius);glUniform1f(auBias,(float)(radius*0.055));glUniform1i(glGetUniformLocation(pAo,"mode"),g_occlusionMode);
-    glUniform1f(glGetUniformLocation(pAo,"contactShadows"),g_contactShadowStrength);
+    // 090B: the occlusion texture is a function of the normal/depth texture it
+    // was computed from and of these uniforms; the pass inherits the state above.
+    static std::vector<std::uint64_t> retainedOcclusion;
+    std::vector<std::uint64_t> occlusion{g_gbufferGeneration090B,static_cast<std::uint32_t>(viewW),static_cast<std::uint32_t>(viewH),floatBits090B((float)g_projectionFar),
+        floatBits090B((float)proj.m[0]),floatBits090B((float)proj.m[5]),floatBits090B(g_cameraOrtho?1.f:0.f),floatBits090B((float)radius),floatBits090B((float)(radius*0.055)),
+        static_cast<std::uint32_t>(g_occlusionMode),floatBits090B(g_contactShadowStrength)};
+    for(GLfloat value:pm)occlusion.push_back(floatBits090B(value));
+    glDisable(GL_DEPTH_TEST);
+    if(g_retainGeometryPasses090B&&occlusion==retainedOcclusion)++g_occlusionReused090B;
+    else{
+    retainedOcclusion.clear();
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,gAoTex,0);glUseProgram(pAo);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);glUniform1i(UNIFORM_ONCE_090B(pAo,"gbuf"),0);glUniform2f(UNIFORM_ONCE_090B(pAo,"res"),(float)viewW,(float)viewH);glUniform1f(UNIFORM_ONCE_090B(pAo,"depthFar"),(float)g_projectionFar);
+    glUniformMatrix4fv(auProj,1,GL_FALSE,pm);glUniform2f(auFocal,(float)proj.m[0],(float)proj.m[5]);glUniform1f(auOrtho,g_cameraOrtho?1.f:0.f);
+    glUniform1f(auRadius,(float)radius);glUniform1f(auBias,(float)(radius*0.055));glUniform1i(UNIFORM_ONCE_090B(pAo,"mode"),g_occlusionMode);
+    glUniform1f(UNIFORM_ONCE_090B(pAo,"contactShadows"),g_contactShadowStrength);
     glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);
+    retainedOcclusion=std::move(occlusion);
+    }
     bindViewportOutput059();glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);glBlendFunc(GL_DST_COLOR,GL_ZERO);glUseProgram(pCompose);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gAoTex);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,gGeomTex);
-    glUniform1i(glGetUniformLocation(pCompose,"ao"),0);glUniform1i(glGetUniformLocation(pCompose,"gbuf"),1);glUniform1f(glGetUniformLocation(pCompose,"strength"),g_occlusionStrength);glUniform2f(glGetUniformLocation(pCompose,"res"),(float)viewW,(float)viewH);glUniform2f(cuOrigin,(float)viewX,(float)(winH-viewY-viewH));
-    glUniform1f(glGetUniformLocation(pCompose,"shadowStrength"),0.f);glUniform1f(glGetUniformLocation(pCompose,"depthFar"),(float)g_projectionFar);glUniform1f(glGetUniformLocation(pCompose,"radius"),(float)radius);
+    glUniform1i(UNIFORM_ONCE_090B(pCompose,"ao"),0);glUniform1i(UNIFORM_ONCE_090B(pCompose,"gbuf"),1);glUniform1f(UNIFORM_ONCE_090B(pCompose,"strength"),g_occlusionStrength);glUniform2f(UNIFORM_ONCE_090B(pCompose,"res"),(float)viewW,(float)viewH);glUniform2f(cuOrigin,(float)viewX,(float)(winH-viewY-viewH));
+    glUniform1f(UNIFORM_ONCE_090B(pCompose,"shadowStrength"),0.f);glUniform1f(UNIFORM_ONCE_090B(pCompose,"depthFar"),(float)g_projectionFar);glUniform1f(UNIFORM_ONCE_090B(pCompose,"radius"),(float)radius);
     glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);glActiveTexture(GL_TEXTURE0);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 }
 #include "viewport_quality_056c.inl"
@@ -5318,12 +5363,12 @@ static void applyOcclusion(const SurfaceFrame& frame,const Mat4& view,const Mat4
 static void drawFeatureEdges(const SurfaceFrame& frame,const GLfloat vpT[16]){
     glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(GL_FALSE);
     if(gOccReady&&gOccW==viewW&&gOccH==viewH){glDisable(GL_DEPTH_TEST);glUseProgram(pContour);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,gGeomTex);
-        glUniform1i(glGetUniformLocation(pContour,"gbuf"),0);glUniform2f(glGetUniformLocation(pContour,"res"),(float)viewW,(float)viewH);glUniform2f(glGetUniformLocation(pContour,"origin"),(float)viewX,(float)(winH-viewY-viewH));glUniform1f(glGetUniformLocation(pContour,"depthFar"),(float)g_projectionFar);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);}
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glUseProgram(pFeatureEdge);glUniformMatrix4fv(glGetUniformLocation(pFeatureEdge,"vp"),1,GL_FALSE,vpT);
-    glUniform2f(glGetUniformLocation(pFeatureEdge,"viewport"),(float)viewW,(float)viewH);glUniform1f(glGetUniformLocation(pFeatureEdge,"width"),1.22f*editorDpi()/96.f);
+        glUniform1i(UNIFORM_ONCE_090B(pContour,"gbuf"),0);glUniform2f(UNIFORM_ONCE_090B(pContour,"res"),(float)viewW,(float)viewH);glUniform2f(UNIFORM_ONCE_090B(pContour,"origin"),(float)viewX,(float)(winH-viewY-viewH));glUniform1f(UNIFORM_ONCE_090B(pContour,"depthFar"),(float)g_projectionFar);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);}
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glUseProgram(pFeatureEdge);glUniformMatrix4fv(UNIFORM_ONCE_090B(pFeatureEdge,"vp"),1,GL_FALSE,vpT);
+    glUniform2f(UNIFORM_ONCE_090B(pFeatureEdge,"viewport"),(float)viewW,(float)viewH);glUniform1f(UNIFORM_ONCE_090B(pFeatureEdge,"width"),1.22f*editorDpi()/96.f);
     for(size_t i:frame.opaque){if(sectionActive062())break;
         if(auto* feature=frame.parts[g_instancePart[i]].feature;feature&&(feature->type==FeatureType::NotchedTube||feature->type==FeatureType::SourceTube))continue;
-        size_t part=g_instancePart[i];if(part>=g_edgeLines.size()||g_edgeLines[part].verts<6)continue;GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)g_instanceWorld[i].m[k];glUniformMatrix4fv(glGetUniformLocation(pFeatureEdge,"model"),1,GL_FALSE,m);glBindVertexArray(g_edgeLines[part].vao);glDrawArrays(GL_TRIANGLES,0,g_edgeLines[part].verts);}
+        size_t part=g_instancePart[i];if(part>=g_edgeLines.size()||g_edgeLines[part].verts<6)continue;GLfloat m[16];for(int k=0;k<16;++k)m[k]=(GLfloat)g_instanceWorld[i].m[k];glUniformMatrix4fv(UNIFORM_ONCE_090B(pFeatureEdge,"model"),1,GL_FALSE,m);glBindVertexArray(g_edgeLines[part].vao);glDrawArrays(GL_TRIANGLES,0,g_edgeLines[part].verts);}
     glDepthMask(GL_TRUE);
 }
 #include "navigation_widget.inl"
@@ -5336,7 +5381,7 @@ static void paintCompass(int x,int y,int width,int height){
     glUniformMatrix4fv(euVp,1,GL_FALSE,matrix);glUniformMatrix4fv(euModel,1,GL_FALSE,identity);
     glBindVertexArray(gCompassVao);glLineWidth(3.f);
     static const float colors[3][3]={{1.f,.38f,.34f},{.45f,.87f,.60f},{.45f,.69f,1.f}};
-    for(int axis=0;axis<3;++axis){glUniform3f(glGetUniformLocation(pEdge,"color"),colors[axis][0],colors[axis][1],colors[axis][2]);glDrawArrays(GL_LINES,axis*2,2);}
+    for(int axis=0;axis<3;++axis){glUniform3f(UNIFORM_ONCE_090B(pEdge,"color"),colors[axis][0],colors[axis][1],colors[axis][2]);glDrawArrays(GL_LINES,axis*2,2);}
     glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
 static std::array<Vec3,3> compassDirections(){
@@ -5369,7 +5414,7 @@ static void paintNavigationTriad(int x,int y,int size){
     static const GLfloat identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     glEnable(GL_SCISSOR_TEST);glScissor(x,winH-y-size,size,size);glViewport(x,winH-y-size,size,size);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
     glUseProgram(pSolid);setEmission030(Appearance{});glUniformMatrix4fv(suVp,1,GL_FALSE,matrix);glUniformMatrix4fv(suModel,1,GL_FALSE,identity);glUniform3f(suEye,(float)eye.x,(float)eye.y,(float)eye.z);glUniform1f(suHard,0);glUniform1f(suOutline,0);glUniform1f(suSel,0);
-    glUniform1f(glGetUniformLocation(pSolid,"satin"),1);glUniform1f(glGetUniformLocation(pSolid,"opacity"),1);glUniform1f(glGetUniformLocation(pSolid,"hasTexture"),0);clearPatternUniforms044B();glUniform1f(glGetUniformLocation(pSolid,"metallic"),.38f);glUniform1f(glGetUniformLocation(pSolid,"roughness"),.22f);
+    glUniform1f(UNIFORM_ONCE_090B(pSolid,"satin"),1);glUniform1f(UNIFORM_ONCE_090B(pSolid,"opacity"),1);glUniform1f(UNIFORM_ONCE_090B(pSolid,"hasTexture"),0);clearPatternUniforms044B();glUniform1f(UNIFORM_ONCE_090B(pSolid,"metallic"),.38f);glUniform1f(UNIFORM_ONCE_090B(pSolid,"roughness"),.22f);
     static const float colors[][3]={{1.f,.32f,.28f},{.28f,.92f,.51f},{.29f,.62f,1.f}};
     glBindVertexArray(g_triadVao);for(int part=0;part<3;++part){glUniform3f(suColor,colors[part][0],colors[part][1],colors[part][2]);glDrawArrays(GL_TRIANGLES,g_triadRanges[part].first,g_triadRanges[part].second);}
     glDisable(GL_DEPTH_TEST);glViewport(0,0,winW,winH);
@@ -5391,7 +5436,7 @@ static void paintCartesianTriad(int x,int y,int size){
     std::array<int,3> order={0,1,2};std::sort(order.begin(),order.end(),[&](int a,int b){return axes[a].z<axes[b].z;});
     for(int axis:order){float dx=(float)axes[axis].x*.65f,dy=(float)axes[axis].y*.65f;float length=std::hypot(dx,dy),ux=length>.001f?dx/length:1,uy=length>.001f?dy/length:0;
         float vertices[]={-dx*.32f,-dy*.32f,0,0,0,0, 0,0,0,dx,dy,0, dx,dy,0,dx-ux*.12f-uy*.06f,dy-uy*.12f+ux*.06f,0, dx,dy,0,dx-ux*.12f+uy*.06f,dy-uy*.12f-ux*.06f,0};
-        glBufferData(GL_ARRAY_BUFFER,sizeof vertices,vertices,GL_DYNAMIC_DRAW);glUniform3f(glGetUniformLocation(pEdge,"color"),colors[axis][0],colors[axis][1],colors[axis][2]);glLineWidth(2.5f);glDrawArrays(GL_LINES,0,8);
+        glBufferData(GL_ARRAY_BUFFER,sizeof vertices,vertices,GL_DYNAMIC_DRAW);glUniform3f(UNIFORM_ONCE_090B(pEdge,"color"),colors[axis][0],colors[axis][1],colors[axis][2]);glLineWidth(2.5f);glDrawArrays(GL_LINES,0,8);
     }
     glLineWidth(1.f);glViewport(0,0,winW,winH);
 }
@@ -5523,7 +5568,7 @@ static GLuint canvasTexture(const std::string& path, bool interfaceResource){
 static void drawCanvases(const GLfloat* vpT){
     if(!pCanvas||!canvasVao||g_doc.canvases.empty())return;
     glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.f,1.f);
-    glUseProgram(pCanvas);glUniformMatrix4fv(glGetUniformLocation(pCanvas,"vp"),1,GL_FALSE,vpT);glUniform1i(glGetUniformLocation(pCanvas,"img"),0);
+    glUseProgram(pCanvas);glUniformMatrix4fv(UNIFORM_ONCE_090B(pCanvas,"vp"),1,GL_FALSE,vpT);glUniform1i(UNIFORM_ONCE_090B(pCanvas,"img"),0);
     glActiveTexture(GL_TEXTURE0);glBindVertexArray(canvasVao);
     ExprEnv env=g_doc.buildEnv();
     for(const auto& canvas:g_doc.canvases){
@@ -5533,9 +5578,9 @@ static void drawCanvases(const GLfloat* vpT){
         try{model=resolvePlane(g_doc,canvas.plane)*Mat4::scale(width,height,1);}catch(...){continue;}
         GLfloat matrix[16];for(int i=0;i<16;++i)matrix[i]=(GLfloat)model.m[i];
         GLuint tex=canvas.asset.empty()?canvasTexture(canvas.path):stampAssetTexture(canvas.asset);bool live=tex&&tex!=g_canvasMissing;
-        glUniformMatrix4fv(glGetUniformLocation(pCanvas,"model"),1,GL_FALSE,matrix);
-        glUniform1f(glGetUniformLocation(pCanvas,"opacity"),(float)clamp(canvas.opacity,0.,1.));
-        glUniform1f(glGetUniformLocation(pCanvas,"live"),live?1.f:0.f);
+        glUniformMatrix4fv(UNIFORM_ONCE_090B(pCanvas,"model"),1,GL_FALSE,matrix);
+        glUniform1f(UNIFORM_ONCE_090B(pCanvas,"opacity"),(float)clamp(canvas.opacity,0.,1.));
+        glUniform1f(UNIFORM_ONCE_090B(pCanvas,"live"),live?1.f:0.f);
         glBindTexture(GL_TEXTURE_2D,live?tex:g_canvasMissing);
         glDrawArrays(GL_TRIANGLES,0,6);
     }
@@ -5570,7 +5615,7 @@ static Mat4 drawViewportScene059(bool interactive){
     glViewport(viewX,winH-viewY-viewH,viewW,viewH);
     glDisable(GL_DEPTH_TEST);glBindVertexArray(quadVao);
     glUseProgram(pBg);
-    glUniform2f(glGetUniformLocation(pBg,"res"),(float)winW,(float)winH);glUniform1f(glGetUniformLocation(pBg,"lightBackground"),g_whiteBackground?2.f:g_lightBackground?1.f:0.f);
+    glUniform2f(UNIFORM_ONCE_090B(pBg,"res"),(float)winW,(float)winH);glUniform1f(UNIFORM_ONCE_090B(pBg,"lightBackground"),g_whiteBackground?2.f:g_lightBackground?1.f:0.f);
     glDrawArrays(GL_TRIANGLES,0,3);
 
     Vec3 eye=camEye();
@@ -5580,12 +5625,15 @@ static Mat4 drawViewportScene059(bool interactive){
     SurfaceFrame frame(eye);
     updateScreenDetail088(frame,eye);
     renderKeyShadow064(frame);
+    // 090B: submit each heavy pass as it is recorded (see g_flushScenePasses090B). With no
+    // per-frame uniform lookup left, nothing else hands them to the GPU before the frame ends.
+    if(g_flushScenePasses090B>1)glFlush();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 
     glUseProgram(pShadow);
-    glUniformMatrix4fv(glGetUniformLocation(pShadow,"vp"),1,GL_FALSE,vpT);
-    glUniform1f(glGetUniformLocation(pShadow,"strength"),g_lightBackground?.18f:.36f);
+    glUniformMatrix4fv(UNIFORM_ONCE_090B(pShadow,"vp"),1,GL_FALSE,vpT);
+    glUniform1f(UNIFORM_ONCE_090B(pShadow,"strength"),g_lightBackground?.18f:.36f);
     glBindVertexArray(quadVao);
     // The backdrop is not a receiving surface. Ground cues belong to the
     // visible world grid (Y=0); per-part minimum-Y planes produced floating
@@ -5597,16 +5645,16 @@ static Mat4 drawViewportScene059(bool interactive){
         if(auto* f=feature;f&&f->type==FeatureType::SourceTube){b=AABB{};auto& cache=g_sourceViews.at(f->id);auto matrices=displayedSourceTransforms(i);for(size_t k=0;k<cache.preview.rigid.size();++k)b.grow(cache.rigidBounds[k].transformed(g_instanceWorld[i]*matrices[k]));}
         if(!b.valid()||b.mn.y<-.1)continue;
         Vec3 e=b.extent(),c=b.center();
-        glUniform1f(glGetUniformLocation(pShadow,"strength"),(g_lightBackground?.18f:.36f)*(float)std::exp(-b.mn.y/std::max(1.,b.diagonal()*.2)));
-        glUniform3f(glGetUniformLocation(pShadow,"ctr"),(float)c.x,0.f,(float)c.z);
-        glUniform2f(glGetUniformLocation(pShadow,"rad"),(float)e.x*.62f+1,(float)e.z*.62f+1);
+        glUniform1f(UNIFORM_ONCE_090B(pShadow,"strength"),(g_lightBackground?.18f:.36f)*(float)std::exp(-b.mn.y/std::max(1.,b.diagonal()*.2)));
+        glUniform3f(UNIFORM_ONCE_090B(pShadow,"ctr"),(float)c.x,0.f,(float)c.z);
+        glUniform2f(UNIFORM_ONCE_090B(pShadow,"rad"),(float)e.x*.62f+1,(float)e.z*.62f+1);
         glDrawArrays(GL_TRIANGLES,0,6);
     }
 
     updateAdaptiveGrid();glUseProgram(pGrid);
     Mat4 gridMatrix=vp*Mat4::translation({g_adaptiveGrid.centerX,0,g_adaptiveGrid.centerZ});GLfloat gridTransform[16];for(int i=0;i<16;++i)gridTransform[i]=(GLfloat)gridMatrix.m[i];
-    glUniformMatrix4fv(glGetUniformLocation(pGrid,"vp"),1,GL_FALSE,gridTransform);glUniform1f(glGetUniformLocation(pGrid,"fadeRadius"),(float)g_adaptiveGrid.radius);
-    glUniform1f(glGetUniformLocation(pGrid,"lightBackground"),g_lightBackground?1.f:0.f);
+    glUniformMatrix4fv(UNIFORM_ONCE_090B(pGrid,"vp"),1,GL_FALSE,gridTransform);glUniform1f(UNIFORM_ONCE_090B(pGrid,"fadeRadius"),(float)g_adaptiveGrid.radius);
+    glUniform1f(UNIFORM_ONCE_090B(pGrid,"lightBackground"),g_lightBackground?1.f:0.f);
     glBindVertexArray(gridVao);
     if(g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode)glDrawArrays(GL_LINES,0,gridCount);
 
@@ -5614,30 +5662,33 @@ static Mat4 drawViewportScene059(bool interactive){
     glDepthFunc(GL_LEQUAL);
     drawCanvases(vpT);
     drawSurfaces(frame,false,view,proj,vpT,eye);
+    if(g_flushScenePasses090B>1)glFlush();
     if(sectionActive062())g_trace.active=false;else drawPathTracing(proj,eye);
     if(g_trace.active){glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,false,true);glDepthMask(GL_TRUE);}
-    applyOcclusion(frame,view,proj,vpT,eye);
+    applyOcclusion(frame,view,proj);
     if(g_showEdges&&!wireframe)drawFeatureEdges(frame,vpT);
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     drawSurfaces(frame,false,view,proj,vpT,eye,true);
     drawPlaneStamps024(vpT);
     drawEmission030(frame,view,proj,vpT,eye);drawRubberPreview059(vpT,eye);drawManufacturingPreview060();applyViewportAntialiasing056();if(interactive)captureVisualizeScene();
     glDepthMask(GL_TRUE);
+    // 090B: the GPU runs the scene passes while this thread builds the overlays and the UI.
+    if(g_flushScenePasses090B>0)glFlush();
 
     if((g_showSketches&&!g_sketchLines.empty())||(g_showDatumPlanes&&!g_datumLines.empty())||!g_selectionLines.empty()||!g_selectionFaceFill.empty()){
-        glDisable(GL_DEPTH_TEST);glUseProgram(pSketch);glUniformMatrix4fv(glGetUniformLocation(pSketch,"vp"),1,GL_FALSE,vpT);glBindVertexArray(sketchVao);glBindBuffer(GL_ARRAY_BUFFER,sketchVbo);
+        glDisable(GL_DEPTH_TEST);glUseProgram(pSketch);glUniformMatrix4fv(UNIFORM_ONCE_090B(pSketch,"vp"),1,GL_FALSE,vpT);glBindVertexArray(sketchVao);glBindBuffer(GL_ARRAY_BUFFER,sketchVbo);
         if(g_sketchGpuDirty){std::vector<float> buffers=g_sketchLines;buffers.insert(buffers.end(),g_sketchPoints.begin(),g_sketchPoints.end());buffers.insert(buffers.end(),g_constraintHighlightLines.begin(),g_constraintHighlightLines.end());buffers.insert(buffers.end(),g_datumLines.begin(),g_datumLines.end());buffers.insert(buffers.end(),g_selectionLines.begin(),g_selectionLines.end());buffers.insert(buffers.end(),g_sketchFill.begin(),g_sketchFill.end());buffers.insert(buffers.end(),g_datumFill.begin(),g_datumFill.end());buffers.insert(buffers.end(),g_selectionFaceFill.begin(),g_selectionFaceFill.end());glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(buffers.size()*sizeof(float)),buffers.empty()?nullptr:buffers.data(),GL_DYNAMIC_DRAW);g_sketchGpuDirty=false;}
         GLint fillOffset=(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size()+g_datumLines.size()+g_selectionLines.size())/3;
         glEnable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);
-        if(g_showSketches){glUniform4f(glGetUniformLocation(pSketch,"tint"),.20,.57,.92,.17);glDrawArrays(GL_TRIANGLES,fillOffset,(GLsizei)g_sketchFill.size()/3);}
-        if(g_showDatumPlanes){glUniform4f(glGetUniformLocation(pSketch,"tint"),.30,.68,.60,.07);glDrawArrays(GL_TRIANGLES,fillOffset+(GLint)g_sketchFill.size()/3,(GLsizei)g_datumFill.size()/3);}
-        glUniform4f(glGetUniformLocation(pSketch,"tint"),1.,.57,.16,.34);glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(-1.f,-1.f);glDrawArrays(GL_TRIANGLES,fillOffset+(GLint)(g_sketchFill.size()+g_datumFill.size())/3,(GLsizei)g_selectionFaceFill.size()/3);glDisable(GL_POLYGON_OFFSET_FILL);
+        if(g_showSketches){glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.20,.57,.92,.17);glDrawArrays(GL_TRIANGLES,fillOffset,(GLsizei)g_sketchFill.size()/3);}
+        if(g_showDatumPlanes){glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.30,.68,.60,.07);glDrawArrays(GL_TRIANGLES,fillOffset+(GLint)g_sketchFill.size()/3,(GLsizei)g_datumFill.size()/3);}
+        glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),1.,.57,.16,.34);glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(-1.f,-1.f);glDrawArrays(GL_TRIANGLES,fillOffset+(GLint)(g_sketchFill.size()+g_datumFill.size())/3,(GLsizei)g_selectionFaceFill.size()/3);glDisable(GL_POLYGON_OFFSET_FILL);
         glDepthMask(GL_TRUE);glDisable(GL_DEPTH_TEST);
-        if(g_showSketches){glUniform4f(glGetUniformLocation(pSketch,"tint"),.62,.77,.98,.85);if(!g_sketchDrawing.active||!g_activeSketch.empty())glDrawArrays(GL_LINES,0,(GLsizei)g_sketchLines.size()/3);
+        if(g_showSketches){glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.62,.77,.98,.85);if(!g_sketchDrawing.active||!g_activeSketch.empty())glDrawArrays(GL_LINES,0,(GLsizei)g_sketchLines.size()/3);
             if(!g_sketchPoints.empty()){glPointSize(6);glDrawArrays(GL_POINTS,(GLint)g_sketchLines.size()/3,(GLsizei)g_sketchPoints.size()/3);glPointSize(1);}
-            glUniform4f(glGetUniformLocation(pSketch,"tint"),1.,.66,.22,1.);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size())/3,(GLsizei)g_constraintHighlightLines.size()/3);}
-        if(g_showDatumPlanes){glUniform4f(glGetUniformLocation(pSketch,"tint"),.55,.77,.68,.48);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size())/3,(GLsizei)g_datumLines.size()/3);}
-        if(!g_selectionLines.empty()){glLineWidth(2.5f);glUniform4f(glGetUniformLocation(pSketch,"tint"),.97,.62,.28,1.);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size()+g_datumLines.size())/3,(GLsizei)g_selectionLines.size()/3);glLineWidth(1.f);}
+            glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),1.,.66,.22,1.);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size())/3,(GLsizei)g_constraintHighlightLines.size()/3);}
+        if(g_showDatumPlanes){glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.55,.77,.68,.48);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size())/3,(GLsizei)g_datumLines.size()/3);}
+        if(!g_selectionLines.empty()){glLineWidth(2.5f);glUniform4f(UNIFORM_ONCE_090B(pSketch,"tint"),.97,.62,.28,1.);glDrawArrays(GL_LINES,(GLint)(g_sketchLines.size()+g_sketchPoints.size()+g_constraintHighlightLines.size()+g_datumLines.size())/3,(GLsizei)g_selectionLines.size()/3);glLineWidth(1.f);}
     }
     if(!sectionActive062()){if(interactive){if(g_measure.mode==4)smartHover062(g_pointerX,g_pointerY);else updateSelectionHover(g_pointerX,g_pointerY);}drawMeshPointerEdges();drawSelectedFaceGlow(frame);drawSelectedReferenceEdges();drawSelectionHover();}drawDraftSketches();drawProjectionPreview();drawManualSketchPreview();drawSketchEditPreview();drawDirectAuthoringPreview();drawCableGuide035();drawSurfaceEdit059();drawSurfaceQuality068B();drawSurfaceOffset068B();drawDesignReview067();
     return vp;
@@ -5710,14 +5761,14 @@ static void drawFrame(HDC hdc){
                 const float extent=std::max({x1-x0,y1-y0,.05f});fit=fits.emplace(id,std::array<float,3>{(x0+x1)*.5f,(y0+y1)*.5f,(iconFill-.08f)/extent}).first;}
             const float cx=fit->second[0],cy=fit->second[1],k=fit->second[2];auto map=[&](float v,float c){return ((v-c)*k+.5f)*size;};
             glUniform1i(uuGlyph,500);glUniform4f(uuRc,x,y,size,size);glUniform1f(uuBW,std::max(1.5f,size*.06f));
-            glUniform4f(uuFill,c*.96f,c*.98f,std::min(c*1.01f,1.f),1);glBindVertexArray(quadVao);auto lineAB=glGetUniformLocation(pUI,"lineAB");
+            glUniform4f(uuFill,c*.96f,c*.98f,std::min(c*1.01f,1.f),1);glBindVertexArray(quadVao);auto lineAB=UNIFORM_ONCE_090B(pUI,"lineAB");
             for(const auto& stroke:*vector){glUniform4f(lineAB,map(stroke.ax,cx),map(stroke.ay,cy),map(stroke.bx,cx),map(stroke.by,cy));glDrawArrays(GL_TRIANGLES,0,6);}
             glUniform1i(uuGlyph,0);return;
         }
         auto badge=[&]{bool edit=id==127||id==122||id==125||id==395||id==398;bool remove=id==123||id==126||id==396||id==399;if(!edit&&!remove)return;float bs=size*.47f,bx=x+size-bs,by=y+size-bs;tone(bx-1,by-1,bs+2,bs+2,3,th::field);glUniform1i(uuGlyph,remove?487:486);glUniform4f(uuRc,bx,by,bs,bs);glUniform4f(uuFill,remove?.96f:.91f,remove?.39f:.79f,remove?.34f:.46f,1);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUniform1i(uuGlyph,0);};
         int icon=atlasIcon(id);static GLuint atlases[4]{};
         if(icon>=0){auto& atlas=atlases[icon/16];int cell=icon%16;if(!atlas){auto path=toolAtlasPath(icon/16);if(!path.empty()){auto encoded=path.u8string();atlas=canvasTexture(std::string(encoded.begin(),encoded.end()),true);if(atlas==g_canvasMissing)atlas=0;}}
-            if(atlas){glUseProgram(pIcons);glUniform2f(glGetUniformLocation(pIcons,"vp"),W,H);const float* bounds=g_atlasContent[icon];const float bw=bounds[2]-bounds[0],bh=bounds[3]-bounds[1],scale=size*iconFill/std::max({bw,bh,.05f});glUniform4f(glGetUniformLocation(pIcons,"rc"),x+(size-bw*scale)*.5f,y+(size-bh*scale)*.5f,bw*scale,bh*scale);glUniform4f(glGetUniformLocation(pIcons,"box"),bounds[0],bounds[1],bounds[2],bounds[3]);glUniform2f(glGetUniformLocation(pIcons,"tile"),(float)(cell%4),(float)(cell/4));glUniform1f(glGetUniformLocation(pIcons,"opacity"),std::clamp(c+.15f,0.f,1.f));glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,atlas);glUniform1i(glGetUniformLocation(pIcons,"atlas"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);badge();return;}}
+            if(atlas){glUseProgram(pIcons);glUniform2f(UNIFORM_ONCE_090B(pIcons,"vp"),W,H);const float* bounds=g_atlasContent[icon];const float bw=bounds[2]-bounds[0],bh=bounds[3]-bounds[1],scale=size*iconFill/std::max({bw,bh,.05f});glUniform4f(UNIFORM_ONCE_090B(pIcons,"rc"),x+(size-bw*scale)*.5f,y+(size-bh*scale)*.5f,bw*scale,bh*scale);glUniform4f(UNIFORM_ONCE_090B(pIcons,"box"),bounds[0],bounds[1],bounds[2],bounds[3]);glUniform2f(UNIFORM_ONCE_090B(pIcons,"tile"),(float)(cell%4),(float)(cell/4));glUniform1f(UNIFORM_ONCE_090B(pIcons,"opacity"),std::clamp(c+.15f,0.f,1.f));glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,atlas);glUniform1i(UNIFORM_ONCE_090B(pIcons,"atlas"),0);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);badge();return;}}
         glUniform1i(uuGlyph,id==579?22:id);glUniform4f(uuRc,x,y,size,size);
         glUniform4f(uuFill,c,c+.01f,c+.025f,1);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);
         glUniform1i(uuGlyph,0);
@@ -5746,7 +5797,7 @@ static void drawFrame(HDC hdc){
     }
     panel(0,0,W,52);panel(0,(float)viewY,(float)viewX,H-viewY-32);
     static GLuint wordmark=0;if(!wordmark){auto atlas=toolAtlasPath();if(!atlas.empty()){auto file=atlas.parent_path()/"ark-wordmark.png";auto path=file.u8string();wordmark=canvasTexture(std::string(path.begin(),path.end()),true);}}
-    if(wordmark&&wordmark!=g_canvasMissing){glUseProgram(pImage);glUniform1i(glGetUniformLocation(pImage,"topDown"),0);glUniform2f(glGetUniformLocation(pImage,"vp"),W,H);glUniform4f(glGetUniformLocation(pImage,"rc"),16,6,120,40);glUniform1i(glGetUniformLocation(pImage,"image"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,wordmark);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);}else textOut("ARK",22,12,1.55f,.779f,.811f,.838f);
+    if(wordmark&&wordmark!=g_canvasMissing){glUseProgram(pImage);glUniform1i(UNIFORM_ONCE_090B(pImage,"topDown"),0);glUniform2f(UNIFORM_ONCE_090B(pImage,"vp"),W,H);glUniform4f(UNIFORM_ONCE_090B(pImage,"rc"),16,6,120,40);glUniform1i(UNIFORM_ONCE_090B(pImage,"image"),0);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,wordmark);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUseProgram(pUI);}else textOut("ARK",22,12,1.55f,.779f,.811f,.838f);
     overlay(146,12,1,28,0,.12f);
     std::string filename=g_path.substr(g_path.find_last_of("/\\")+1);bool dirty=g_session.revision!=g_savedRevision||g_doc.usage.serial!=g_savedUsageSerial||agentActivitySerial(g_doc)!=g_savedActivitySerial;
     float headerX=164,headerWidth=std::max(1.f,W-460-headerX);auto fitTop=[&](std::string text,float scale,float available){while(!text.empty()&&textWidth(text,scale)>available)text.pop_back();return text;};
@@ -5813,7 +5864,7 @@ static void drawFrame(HDC hdc){
     // Machined Duotone sidebar: a floating, semi-opaque panel under every sidebar tab; the
     // background, grid and shaded bodies continue into the strip left of the viewport.
     {
-        const int bottom=winH-32,stripH=std::max(1,bottom-viewY);glViewport(0,winH-bottom,viewX,stripH);glUseProgram(pBg);glUniform2f(glGetUniformLocation(pBg,"res"),W,H);glUniform1f(glGetUniformLocation(pBg,"lightBackground"),g_whiteBackground?2.f:g_lightBackground?1.f:0.f);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);
+        const int bottom=winH-32,stripH=std::max(1,bottom-viewY);glViewport(0,winH-bottom,viewX,stripH);glUseProgram(pBg);glUniform2f(UNIFORM_ONCE_090B(pBg,"res"),W,H);glUniform1f(UNIFORM_ONCE_090B(pBg,"lightBackground"),g_whiteBackground?2.f:g_lightBackground?1.f:0.f);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);
         if(viewX>1&&viewW>1&&viewH>1){
             // Off-axis extension of the viewport frustum: pixels in the strip land exactly where
             // the main projection would place them, so the model passes under the panel seamlessly.
@@ -5821,7 +5872,7 @@ static void drawFrame(HDC hdc){
             const Mat4 view=cameraView(),proj=strip*cameraProjection(),vp=proj*view;const Vec3 eye=camEye();GLfloat vpT[16];for(int i=0;i<16;++i)vpT[i]=(GLfloat)vp.m[i];
             glEnable(GL_SCISSOR_TEST);glScissor(0,winH-bottom,viewX,stripH);glClear(GL_DEPTH_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
             glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-            if(g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode){glUseProgram(pGrid);Mat4 gridMatrix=vp*Mat4::translation({g_adaptiveGrid.centerX,0,g_adaptiveGrid.centerZ});GLfloat gridTransform[16];for(int i=0;i<16;++i)gridTransform[i]=(GLfloat)gridMatrix.m[i];glUniformMatrix4fv(glGetUniformLocation(pGrid,"vp"),1,GL_FALSE,gridTransform);glBindVertexArray(gridVao);glDrawArrays(GL_LINES,0,gridCount);}
+            if(g_grid&&!g_sketchDrawing.active&&!g_allSheetsFlat&&!g_stockMode){glUseProgram(pGrid);Mat4 gridMatrix=vp*Mat4::translation({g_adaptiveGrid.centerX,0,g_adaptiveGrid.centerZ});GLfloat gridTransform[16];for(int i=0;i<16;++i)gridTransform[i]=(GLfloat)gridMatrix.m[i];glUniformMatrix4fv(UNIFORM_ONCE_090B(pGrid,"vp"),1,GL_FALSE,gridTransform);glBindVertexArray(gridVao);glDrawArrays(GL_LINES,0,gridCount);}
             glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);const SurfaceFrame frame(eye);drawSurfaces(frame,false,view,proj,vpT,eye);glDepthMask(GL_FALSE);drawSurfaces(frame,false,view,proj,vpT,eye,true);glDepthMask(GL_TRUE);glDisable(GL_DEPTH_TEST);
             glActiveTexture(GL_TEXTURE0);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
         }
@@ -6551,7 +6602,7 @@ static void drawFrame(HDC hdc){
         // Keep the shared explorer/ribbon, replace viewport labels with the sheet.
         std::vector<float> text;for(size_t at=0;at+20<g_textVerts.size();at+=21){float x=(g_textVerts[at]+g_textVerts[at+7]+g_textVerts[at+14])/3,y=(g_textVerts[at+1]+g_textVerts[at+8]+g_textVerts[at+15])/3;if(x<viewX||x>=viewX+viewW||y<viewY||y>=viewY+viewH)text.insert(text.end(),g_textVerts.begin()+at,g_textVerts.begin()+at+21);}g_textVerts.swap(text);
         g_drawingSourcePicked=[](u64 feature,u64 node,int copy){g_explorerFeature=feature;selBody=-1;g_picked.clear();for(size_t i=0;i<g_bodyIds.size();++i)if(g_bodyIds[i]==feature&&(!node||(g_instanceIds[i]==node&&g_instanceCopies[i]==copy))){selBody=(int)i;g_explorerFeature=feature;g_picked.clear();refreshSelectionLines();break;}};
-        auto drawingLine=[&](float ax,float ay,float bx,float by,float r,float g,float b,float width){float x=std::min(ax,bx)-2,y=std::min(ay,by)-2,w=std::abs(bx-ax)+4,h=std::abs(by-ay)+4;glUniform1i(uuGlyph,500);glUniform4f(uuRc,x,y,w,h);glUniform1f(uuBW,width);glUniform4f(uuFill,r,g,b,1);glUniform4f(glGetUniformLocation(pUI,"lineAB"),ax-x,ay-y,bx-x,by-y);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUniform1i(uuGlyph,0);};
+        auto drawingLine=[&](float ax,float ay,float bx,float by,float r,float g,float b,float width){float x=std::min(ax,bx)-2,y=std::min(ay,by)-2,w=std::abs(bx-ax)+4,h=std::abs(by-ay)+4;glUniform1i(uuGlyph,500);glUniform4f(uuRc,x,y,w,h);glUniform1f(uuBW,width);glUniform4f(uuFill,r,g,b,1);glUniform4f(UNIFORM_ONCE_090B(pUI,"lineAB"),ax-x,ay-y,bx-x,by-y);glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,6);glUniform1i(uuGlyph,0);};
         renderDrawingViewport(rect,button,drawingLine);
     }
     // Background exact reads remain visible and cancellable in the drawing
@@ -6566,10 +6617,10 @@ static void drawFrame(HDC hdc){
     }
     // flush text
     glUseProgram(pText);
-    glUniform2f(glGetUniformLocation(pText,"vp"),W,H);
-    glUniform4f(glGetUniformLocation(pText,"col"),.90f,.93f,.97f,.98f);
+    glUniform2f(UNIFORM_ONCE_090B(pText,"vp"),W,H);
+    glUniform4f(UNIFORM_ONCE_090B(pText,"col"),.90f,.93f,.97f,.98f);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D,fa.tex);
-    glUniform1i(glGetUniformLocation(pText,"txx"),0);
+    glUniform1i(UNIFORM_ONCE_090B(pText,"txx"),0);
     glBindVertexArray(textVao);
     glBindBuffer(GL_ARRAY_BUFFER,textVbo);
     glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_textVerts.size()*sizeof(float)),
@@ -6626,7 +6677,7 @@ static void drawBusyFrame(HDC hdc){
     glViewport(0,0,winW,winH);glDisable(GL_DEPTH_TEST);glDisable(GL_BLEND);
     if(!g_preparingEdit){
     glUseProgram(pBusy);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,g_busySnapshotTex);
-    glUniform1i(glGetUniformLocation(pBusy,"frame"),0);glUniform2f(glGetUniformLocation(pBusy,"res"),(float)winW,(float)winH);
+    glUniform1i(UNIFORM_ONCE_090B(pBusy,"frame"),0);glUniform2f(UNIFORM_ONCE_090B(pBusy,"res"),(float)winW,(float)winH);
     glBindVertexArray(quadVao);glDrawArrays(GL_TRIANGLES,0,3);
     }
     drawDraftSketches();sampleStudioResources();updateCostDisplay();
@@ -6657,8 +6708,8 @@ static void drawBusyFrame(HDC hdc){
     float phase=(float)std::fmod(elapsed*1.6,1.);
     box(x+24,y+153,width-48,4,2,.20f,.28f,.36f,1);
     box(x+24+phase*(width-138),y+153,90,4,2,.42f,.79f,.98f,1);
-    glUseProgram(pText);glUniform2f(glGetUniformLocation(pText,"vp"),(float)winW,(float)winH);
-    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,fa.tex);glUniform1i(glGetUniformLocation(pText,"txx"),0);
+    glUseProgram(pText);glUniform2f(UNIFORM_ONCE_090B(pText,"vp"),(float)winW,(float)winH);
+    glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,fa.tex);glUniform1i(UNIFORM_ONCE_090B(pText,"txx"),0);
     glBindVertexArray(textVao);glBindBuffer(GL_ARRAY_BUFFER,textVbo);
     glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_textVerts.size()*sizeof(float)),g_textVerts.data(),GL_DYNAMIC_DRAW);
     glEnableVertexAttribArray(0);glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,28,nullptr);

@@ -17,10 +17,37 @@ static bool studioDisplayAdvancing(){
     return cameraMoving||playback||pending;
 }
 
+// 090B: once a second, on the GL thread, bound what Studio retains optionally.
+// Always: the conversation view and idle pointer overlays. Only with
+// ARK_PROCESS_MEMORY_MAX_MB and the private commit above it: the outstanding
+// overage (what was not already given back) is released once, in order:
+// decoded native results, the body memo (oldest first), idle GPU meshes and,
+// between operations, the session's rebuildable mesh cache. What was released
+// is credited to the process ledger, so later samples of the same overage
+// release nothing more. No document, revision or visible geometry changes.
+struct StudioMemoryTrim090B {ULONGLONG next=0;std::uint64_t overBudgetTicks=0,lastOverBytes=0,releasedBytes=0;};
+static StudioMemoryTrim090B g_memoryTrim090B;
+static void studioMemoryTick090B(){
+    const ULONGLONG now=GetTickCount64();if(now<g_memoryTrim090B.next)return;g_memoryTrim090B.next=now+1000;
+    assistant_chat::trimChatLog090B();releaseIdleMeshPointerOverlay090B();
+    std::uint64_t outstanding=0;
+    try{const auto overrides=ark::resourceOverrides071D();if(!overrides.processBudgetBytes||!*overrides.processBudgetBytes)return;
+        const auto policy=ark::currentResourcePolicy071D();if(!policy.processPressureLimited)return; // settles the process ledger
+        ++g_memoryTrim090B.overBudgetTicks;g_memoryTrim090B.lastOverBytes=policy.processOverBudgetBytes;outstanding=policy.processOutstandingBytes;}
+    catch(...){return;} // invalid thread overrides are reported where they are used
+    if(!outstanding)return;
+    const size_t asked=(size_t)std::min<std::uint64_t>(outstanding,std::numeric_limits<size_t>::max());
+    size_t released=ark::releaseNativeDecodedCache090B(asked);if(released<asked)released+=ark::releaseNativeBodyCache090B(asked-released);
+    if(released<asked&&g_displayMeshIdleBytes056){const size_t idle=g_displayMeshIdleBytes056,rest=asked-released;trimDisplayMeshCache056(idle>rest?idle-rest:0);released+=idle-g_displayMeshIdleBytes056;}
+    if(released<asked&&!g_busy&&!g_preparingEdit&&!chatDockRunning()&&!deferredJointCommitActive088())released+=g_session.releaseOptionalMemory090B();
+    ark::creditProcessBudgetRelease090B(std::min<std::uint64_t>(released,outstanding));g_memoryTrim090B.releasedBytes+=released;
+}
+
 struct StudioFrameLoop {
     StudioClock::time_point nextRefresh{};
     bool wasMinimized=false;
     bool update(HWND window,HDC dc){
+        studioMemoryTick090B();
         const bool minimized=IsIconic(window)!=FALSE;
         if(wasMinimized&&!minimized&&g_mediaLastTick044B)g_mediaLastTick044B=GetTickCount64();
         wasMinimized=minimized;

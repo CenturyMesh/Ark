@@ -373,25 +373,22 @@ static Image renderSnapshotImpl(const Mesh& m,int W,int H,const SnapCam& cam,con
         std::stable_sort(translucent.begin(),translucent.end(),[&](size_t a,size_t b){return z(a)>z(b);});
         order.insert(order.end(),translucent.begin(),translucent.end());
     }else for(size_t t=0;t<m.idx.size();t+=3)order.push_back(t);
-    for(size_t t:order){
+    // 090B: one triangle's view setup, with the serial loop's expressions and
+    // rejections (false is that loop's `continue`). It has no side effects, so
+    // the row bands below can each repeat it for the triangles they cover.
+    struct Setup {const SnapshotMaterial* material;double opacity;u32 ia,ib,ic;Vec3 A,B,C,wa,wb,wc,wn,eyeDir,s0,s1,s2;f64 minx,maxx,miny,maxy,den;};
+    auto setup=[&](size_t t,Setup& out)->bool{
         const SnapshotMaterial* material=materials?&(*materials)[t/3]:nullptr;
-        const double opacity=material?clamp(material->opacity,0.,1.):1.;if(opacity<=0)continue;
+        const double opacity=material?clamp(material->opacity,0.,1.):1.;if(opacity<=0)return false;
         u32 ia=m.idx[t],ib=m.idx[t+1],ic=m.idx[t+2];
-        if(clipW[ia]<=K_EPS||clipW[ib]<=K_EPS||clipW[ic]<=K_EPS)continue;
+        if(clipW[ia]<=K_EPS||clipW[ib]<=K_EPS||clipW[ic]<=K_EPS)return false;
         Vec3 A=wposVp[ia],B=wposVp[ib],C=wposVp[ic];
         Vec3 wa=wpos[ia],wb=wpos[ib],wc=wpos[ic];
         Vec3 wn=(wb-wa).cross(wc-wa);
-        if(wn.lensq()<1e-24) continue;
+        if(wn.lensq()<1e-24) return false;
         Vec3 faceC=(wa+wb+wc)*(1.0/3.0);
         Vec3 eyeDir=faceC-eye;                       // away from eye
-        if(wn.dot(eyeDir)>0) continue;               // backface
-        // Smooth display shading interpolates the producer's vertex normals;
-        // culling stays geometric. A normal averaged across a sharp welded
-        // edge falls back to the facet normal per corner (as in visualize).
-        // Planar triangles keep the exact flat-shaded pixels.
-        bool smooth=material&&material->smoothShading&&m.nrm.size()==m.pos.size();Vec3 cornerNormal[3];
-        if(smooth){const Vec3 facet=wn.normalized();const u32 corners[3]={ia,ib,ic};bool curved=false;for(int k=0;k<3;++k){Vec3 n{m.nrm[corners[k]*3],m.nrm[corners[k]*3+1],m.nrm[corners[k]*3+2]};if(!(n.lensq()>.25)||std::fabs(n.normalized().dot(facet))<.866)n=facet;else{n=n.normalized();if(n.dot(facet)<0)n=-n;curved|=n.dot(facet)<1-1e-10;}cornerNormal[k]=n;}smooth=curved;}
-
+        if(wn.dot(eyeDir)>0) return false;           // backface
         auto toScreen=[&](Vec3 p)->Vec3{
             return { (p.x*0.5+0.5)*W, (1-(p.y*0.5+0.5))*H, p.z };
         };
@@ -400,10 +397,42 @@ static Image renderSnapshotImpl(const Mesh& m,int W,int H,const SnapCam& cam,con
         f64 maxx=tmin(tmax(s0.x,tmax(s1.x,s2.x)),(f64)W-1);
         f64 miny=tmax(tmin(s0.y,tmin(s1.y,s2.y)),0.0);
         f64 maxy=tmin(tmax(s0.y,tmax(s1.y,s2.y)),(f64)H-1);
-        if(minx>maxx||miny>maxy) continue;
+        if(minx>maxx||miny>maxy) return false;
         f64 den=(s1.y-s2.y)*(s0.x-s2.x)+(s2.x-s1.x)*(s0.y-s2.y);
-        if(std::fabs(den)<1e-12) continue;
-        for(int y=(int)miny;y<=(int)maxy;++y)
+        if(std::fabs(den)<1e-12) return false;
+        out=Setup{material,opacity,ia,ib,ic,A,B,C,wa,wb,wc,wn,eyeDir,s0,s1,s2,minx,maxx,miny,maxy,den};
+        return true;
+    };
+    // Rows each drawn triangle covers; a rejected triangle covers none.
+    std::vector<int> firstRow(order.size(),H),lastRow(order.size(),-1);
+    parallel_for(0,(i64)order.size(),4096,[&](i64 begin,i64 end){
+        Setup s{};
+        for(i64 k=begin;k<end;++k)if(setup(order[(size_t)k],s)){firstRow[(size_t)k]=(int)s.miny;lastRow[(size_t)k]=(int)s.maxy;}
+    });
+    // A pixel belongs to one band, and a band visits the triangles in `order`:
+    // every pixel receives the same sequence of depth tests and writes as the
+    // serial loop, so the image bytes are unchanged.
+    auto rasterRows=[&](int rowBegin,int rowEnd){
+    Setup prepared{};
+    for(size_t slot=0;slot<order.size();++slot){
+        if(lastRow[slot]<rowBegin||firstRow[slot]>=rowEnd)continue;
+        if(!setup(order[slot],prepared))continue;
+        const SnapshotMaterial* material=prepared.material;const double opacity=prepared.opacity;
+        u32 ia=prepared.ia,ib=prepared.ib,ic=prepared.ic;
+        Vec3 A=prepared.A,B=prepared.B,C=prepared.C;
+        Vec3 wa=prepared.wa,wb=prepared.wb,wc=prepared.wc;
+        Vec3 wn=prepared.wn,eyeDir=prepared.eyeDir;
+        Vec3 s0=prepared.s0,s1=prepared.s1,s2=prepared.s2;
+        f64 minx=prepared.minx,maxx=prepared.maxx,miny=prepared.miny,maxy=prepared.maxy,den=prepared.den;
+        // Smooth display shading interpolates the producer's vertex normals;
+        // culling stays geometric. A normal averaged across a sharp welded
+        // edge falls back to the facet normal per corner (as in visualize).
+        // Planar triangles keep the exact flat-shaded pixels.
+        bool smooth=material&&material->smoothShading&&m.nrm.size()==m.pos.size();Vec3 cornerNormal[3];
+        if(smooth){const Vec3 facet=wn.normalized();const u32 corners[3]={ia,ib,ic};bool curved=false;for(int k=0;k<3;++k){Vec3 n{m.nrm[corners[k]*3],m.nrm[corners[k]*3+1],m.nrm[corners[k]*3+2]};if(!(n.lensq()>.25)||std::fabs(n.normalized().dot(facet))<.866)n=facet;else{n=n.normalized();if(n.dot(facet)<0)n=-n;curved|=n.dot(facet)<1-1e-10;}cornerNormal[k]=n;}smooth=curved;}
+
+        const int yFirst=std::max((int)miny,rowBegin),yLast=std::min((int)maxy,rowEnd-1);
+        for(int y=yFirst;y<=yLast;++y)
             for(int x=(int)minx;x<=(int)maxx;++x){
                 f64 px=x+0.5,py=y+0.5;
                 f64 l0=((s1.y-s2.y)*(px-s2.x)+(s2.x-s1.x)*(py-s2.y))/den;
@@ -433,8 +462,14 @@ static Image renderSnapshotImpl(const Mesh& m,int W,int H,const SnapCam& cam,con
                 }
             }
     }
+    };
+    // Twice as many bands as pool workers evens out rows that hold more geometry.
+    const i64 bandRows=std::max<i64>(4,1+(H-1)/(2*(i64)std::max(1u,ThreadPool::get().workers())));
+    parallel_for(0,H,bandRows,[&](i64 rowBegin,i64 rowEnd){rasterRows((int)rowBegin,(int)rowEnd);});
     if(materials)depth.swap(displayDepth);
-    for(int y=0;y<H;++y)for(int x=0;x<W;++x){
+    // 090B: the outline reads the finished depth and writes only its own pixel.
+    parallel_for(0,H,bandRows,[&](i64 rowBegin,i64 rowEnd){
+    for(int y=(int)rowBegin;y<(int)rowEnd;++y)for(int x=0;x<W;++x){
         f32 z=depth[(size_t)y*W+x];
         if(z>1e20f) continue;
         bool edge=false;
@@ -449,13 +484,22 @@ static Image renderSnapshotImpl(const Mesh& m,int W,int H,const SnapCam& cam,con
         u8* q=&img.px[(size_t)(y*W+x)*3];
         q[0]=(u8)(q[0]*0.62);q[1]=(u8)(q[1]*0.62);q[2]=(u8)(q[2]*0.62);
     }
+    });
     if(glow>0){
         // Bounded separable display bloom; emission effects are sampled steady.
         const double weight=std::exp(-1.0/clamp(glow,1.,64.));
         auto blend=[&](Vec3 a,Vec3 b){return a*(1-weight)+b*weight;};
-        for(int y=0;y<H;++y){Vec3 state{};for(int x=0;x<W;++x){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}state={};for(int x=W-1;x>=0;--x){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}}
-        for(int x=0;x<W;++x){Vec3 state{};for(int y=0;y<H;++y){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}state={};for(int y=H-1;y>=0;--y){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}}
-        for(size_t i=0;i<emission.size();++i){const auto e=emission[i]*0.3;auto* q=&img.px[i*3];q[0]=(u8)clamp(q[0]+e.x*255,0.,255.);q[1]=(u8)clamp(q[1]+e.y*255,0.,255.);q[2]=(u8)clamp(q[2]+e.z*255,0.,255.);}
+        // 090B: a row, then a column, filters only its own elements; the final sum is per pixel.
+        parallel_for(0,H,bandRows,[&](i64 rowBegin,i64 rowEnd){
+        for(int y=(int)rowBegin;y<(int)rowEnd;++y){Vec3 state{};for(int x=0;x<W;++x){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}state={};for(int x=W-1;x>=0;--x){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}}
+        });
+        const i64 bandColumns=std::max<i64>(4,1+(W-1)/(2*(i64)std::max(1u,ThreadPool::get().workers())));
+        parallel_for(0,W,bandColumns,[&](i64 columnBegin,i64 columnEnd){
+        for(int x=(int)columnBegin;x<(int)columnEnd;++x){Vec3 state{};for(int y=0;y<H;++y){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}state={};for(int y=H-1;y>=0;--y){auto& e=emission[(size_t)y*W+x];state=blend(e,state);e=state;}}
+        });
+        parallel_for(0,H,bandRows,[&](i64 rowBegin,i64 rowEnd){
+        for(size_t i=(size_t)rowBegin*(size_t)W;i<(size_t)rowEnd*(size_t)W;++i){const auto e=emission[i]*0.3;auto* q=&img.px[i*3];q[0]=(u8)clamp(q[0]+e.x*255,0.,255.);q[1]=(u8)clamp(q[1]+e.y*255,0.,255.);q[2]=(u8)clamp(q[2]+e.z*255,0.,255.);}
+        });
     }
     return img;
 }

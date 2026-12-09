@@ -32,9 +32,32 @@
 #include <TColStd_HArray1OfReal.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
+// 090B derived curves (curves_090b.inl).
+#include <BRepTools.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepLib_FindSurface.hxx>
+#include <BRepOffsetAPI_MakeOffset.hxx>
+#include <BRepOffsetAPI_NormalProjection.hxx>
+#include <GeomAbs_JoinType.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_Surface.hxx>
+#include <ShapeAnalysis_FreeBounds.hxx>
+#include <TopTools_HSequenceOfShape.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <gp_Pnt2d.hxx>
 #include <cmath>
 #include <stdexcept>
 #include <algorithm>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace ark::occt {
 namespace {
@@ -400,12 +423,14 @@ V bridgeCurve(const V& request) {
     result.set("report", report);
     return result;
 }
+#include "curves_090b.inl"
 }
 
 V modelCurveNative(const V& request) {
     const std::string op = need(request, "op").t == V::Str ? need(request, "op").str : "";
     if (op == "curve") return authoredCurve(request);
     if (op == "helix") return helixCurve(request);
+    if (curveOp090B(op)) return modelCurve090B(request);
     if(op=="curve_analytic"){
         const std::string kind=need(request,"kind").str;Handle(Geom_Curve) curve;
         if(kind=="polynomial"){const V& poles=need(request,"poles");if(poles.t!=V::Arr||poles.arr.size()<2||poles.arr.size()>26)throw std::runtime_error("Polynomial exact curve needs 2..26 controls");NCollection_Array1<gp_Pnt> points(1,(int)poles.arr.size());for(size_t i=0;i<poles.arr.size();++i)points.SetValue((int)i+1,xyz(poles.arr[i],"polynomial control"));curve=new Geom_BezierCurve(points);

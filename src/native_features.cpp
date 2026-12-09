@@ -400,6 +400,40 @@ V spatialProjectionResult(const Feature& feature,Document& document){
     throw std::runtime_error("Spatial projection definition missing");
 }
 
+// 090B derived curves: native:{op,...} on a Curve feature whose inputs are the
+// exact bodies the curve is taken from. Arguments live in native, not p.
+bool curveOp090B(const std::string& op){
+    return op=="iso_curve"||op=="edge_curve"||op=="boundary_curve"||op=="intersect"||op=="project_normal"||op=="offset_curve";
+}
+V curveRequest090B(const Feature& feature,const ExprEnv& env,const std::vector<Body>& preceding){
+    const std::string op=required(feature.nativeSpec,"op").str;
+    std::set<std::string> allowed{"op"};size_t inputs=1;
+    if(op=="iso_curve")allowed.insert({"face","direction","fraction"});
+    else if(op=="edge_curve")allowed.insert("edges");
+    else if(op=="boundary_curve")allowed.insert("loop");
+    else if(op=="offset_curve")allowed.insert({"distance","join"});
+    else inputs=2;
+    for(const auto& field:feature.nativeSpec.obj)if(!allowed.count(field.first))throw std::runtime_error("Unknown curve "+op+" field: "+field.first);
+    for(const auto& field:feature.p)if(field.first!="density")throw std::runtime_error("Curve "+op+" keeps its arguments in native; unknown parameter p."+field.first);
+    if(feature.inputs.size()!=inputs||(inputs==2&&feature.inputs[0]==feature.inputs[1]))throw std::runtime_error("Curve "+op+(inputs==1?" requires exactly one source input":" requires two distinct inputs: the source curve or body, then the target body"));
+    const Body* source=precedingBody(preceding,feature.inputs[0]);if(!source)throw std::runtime_error("Curve "+op+" source input missing");
+    V request=V::makeObj();request.set("input_brep",brepOf(*source,"curve source"));
+    if(op=="iso_curve"){
+        request.set("op",V::makeStr("curve_iso"));request.set("direction",required(feature.nativeSpec,"direction"));request.set("fraction",numericNative(required(feature.nativeSpec,"fraction"),env));
+        if(const V* face=feature.nativeSpec.find("face")){request.set("reference",*face);request.set("topology",required(source->nativeData,"topology"));}
+    }else if(op=="edge_curve"){
+        request.set("op",V::makeStr("curve_edges"));request.set("edges",required(feature.nativeSpec,"edges"));request.set("topology",required(source->nativeData,"topology"));
+    }else if(op=="boundary_curve"){
+        request.set("op",V::makeStr("curve_boundary"));if(const V* loop=feature.nativeSpec.find("loop"))request.set("loop",numericNative(*loop,env));
+    }else if(op=="offset_curve"){
+        request.set("op",V::makeStr("curve_offset"));request.set("distance",numericNative(required(feature.nativeSpec,"distance"),env));if(const V* join=feature.nativeSpec.find("join"))request.set("join",*join);
+    }else{
+        const Body* target=precedingBody(preceding,feature.inputs[1]);if(!target)throw std::runtime_error("Curve "+op+" target input missing");
+        request.set("op",V::makeStr(op=="intersect"?"curve_intersect":"curve_project_normal"));request.set("target_brep",brepOf(*target,"curve target"));
+    }
+    return request;
+}
+
 V surfaceRequest(const Feature& feature, const ExprEnv& env, Document& document,
                  const std::vector<Body>& preceding) {
     V request = V::makeObj();
@@ -480,6 +514,15 @@ V surfaceRequest(const Feature& feature, const ExprEnv& env, Document& document,
         }
         if(const V* validation=feature.nativeSpec.find("validation"))request.set("validation",numericNative(*validation,env));
         if(const V* mode=feature.nativeSpec.find("op")){if(mode->t!=V::Str||mode->str!="blend")throw std::runtime_error("surface_fill native.op supports blend only");request.set("mode",*mode);}
+    } else if (feature.type == FeatureType::BSplineSurface && feature.nativeSpec.find("op")) {
+        // 090B: cubic surface through an authored point grid.
+        const V& mode = required(feature.nativeSpec, "op");
+        if (mode.t != V::Str || mode.str != "interpolate") throw std::runtime_error("bspline_surface native.op supports interpolate only; poles define a direct control net");
+        for (const auto& field : feature.nativeSpec.obj) if (field.first != "op" && field.first != "points") throw std::runtime_error("Unknown bspline_surface interpolate field: " + field.first);
+        for (const auto& field : feature.p) if (field.first != "density") throw std::runtime_error("Point-grid interpolation is cubic with chord-length parameters; it takes no p." + field.first);
+        if (!feature.inputs.empty()) throw std::runtime_error("Point-grid interpolation is an authored source and takes no inputs");
+        request.set("op", V::makeStr("surface_interpolate"));
+        request.set("points", numericNative(required(feature.nativeSpec, "points"), env));
     } else if (feature.type == FeatureType::BSplineSurface) {
         request.set("op", V::makeStr("surface_nurbs"));
         request.set("poles", numericNative(required(feature.nativeSpec, "poles"), env));
@@ -555,7 +598,7 @@ V surfaceRequest(const Feature& feature, const ExprEnv& env, Document& document,
         }
     } else if (feature.type == FeatureType::SurfaceEdit) {
         const std::string editOp=required(feature.nativeSpec,"op").asStr();
-        const bool paired=editOp=="match_boundary"||editOp=="trim_wire"||editOp=="mutual_trim"||editOp=="trim_tool"||editOp=="ruled"||(editOp=="deform_poles"&&feature.nativeSpec.find("glue"));
+        const bool paired=editOp=="match_boundary"||editOp=="trim_wire"||editOp=="mutual_trim"||editOp=="trim_tool"||editOp=="split"||editOp=="ruled"||(editOp=="deform_poles"&&feature.nativeSpec.find("glue"));
         const bool many=editOp=="curve_network"||editOp=="multi_trim";
         if(many){const size_t low=editOp=="curve_network"?4:2,high=editOp=="curve_network"?18:17;if(feature.inputs.size()<low||feature.inputs.size()>high||std::set<u64>(feature.inputs.begin(),feature.inputs.end()).size()!=feature.inputs.size())throw std::runtime_error("Surface network/trim requires distinct bounded native inputs");}
         else if(feature.inputs.size()!=(paired?2u:1u)||(paired&&feature.inputs[0]==feature.inputs[1]))throw std::runtime_error("Surface operation input count or identity is invalid");
@@ -637,7 +680,22 @@ V surfaceRequest(const Feature& feature, const ExprEnv& env, Document& document,
             for(const auto& field:feature.nativeSpec.obj)if(field.first!="op"&&field.first!="keep_points")throw std::runtime_error("Unknown mutual trim field: "+field.first);
             const auto* other=precedingBody(preceding,feature.inputs[1]);if(!other)throw std::runtime_error("Mutual trim second surface missing");
             request.set("op",V::makeStr("surface_mutual_trim"));request.set("other_brep",brepOf(*other,"mutual trim second surface"));request.set("keep_points",numericNative(required(feature.nativeSpec,"keep_points"),env));
-        }else throw std::runtime_error("surface_edit op must be extract_face, trim_plane, trim_wire, trim_tool, mirror, ruled, deform_poles, repair, untrim, extend or mutual_trim");
+        }else if(operation.str=="to_bspline"){
+            // 090B: exact rational B-spline conversion of one face.
+            for(const auto& field:feature.nativeSpec.obj)if(field.first!="op"&&field.first!="face")throw std::runtime_error("Unknown surface to_bspline field: "+field.first);
+            request.set("op",V::makeStr("surface_to_bspline"));
+            if(const auto* face=feature.nativeSpec.find("face")){request.set("reference",*face);request.set("topology",required(source->nativeData,"topology"));}
+        }else if(operation.str=="refine"){
+            // 090B: shape-preserving degree elevation and knot insertion.
+            for(const auto& field:feature.nativeSpec.obj)if(field.first!="op"&&field.first!="u_degree"&&field.first!="v_degree"&&field.first!="u_knots"&&field.first!="v_knots")throw std::runtime_error("Unknown surface refine field: "+field.first);
+            request.set("op",V::makeStr("surface_refine"));
+            for(const char* key:{"u_degree","v_degree","u_knots","v_knots"})if(const auto* field=feature.nativeSpec.find(key))request.set(key,numericNative(*field,env));
+        }else if(operation.str=="split"){
+            // 090B: split by a curve, face or solid, keeping every region.
+            for(const auto& field:feature.nativeSpec.obj)if(field.first!="op"&&field.first!="tool_kind")throw std::runtime_error("Unknown surface split field: "+field.first);
+            const auto* tool=precedingBody(preceding,feature.inputs[1]);if(!tool)throw std::runtime_error("Surface split tool missing");
+            request.set("op",V::makeStr("surface_split"));request.set("tool_brep",brepOf(*tool,"surface split tool"));request.set("tool_kind",required(feature.nativeSpec,"tool_kind"));
+        }else throw std::runtime_error("surface_edit op must be extract_face, trim_plane, trim_wire, trim_tool, mirror, ruled, deform_poles, repair, untrim, extend, mutual_trim, to_bspline, refine or split");
     } else if (feature.type == FeatureType::OffsetSurface) {
         request.set("op", V::makeStr("offset_surface"));
         if (feature.inputs.size() != 1) throw std::runtime_error("offset_surface requires one native surface input");
@@ -665,6 +723,7 @@ V surfaceRequest(const Feature& feature, const ExprEnv& env, Document& document,
     } else if (isCurveFeature(feature.type)) {
         if (feature.type == FeatureType::Curve) {
             rejectDerivedSpatialHandles(feature);
+            if(const auto* op=feature.nativeSpec.find("op");op&&op->t==V::Str&&curveOp090B(op->str))return curveRequest090B(feature,env,preceding);
             if(const auto* op=feature.nativeSpec.find("op");op&&op->asStr()=="helix"){
                 if(!feature.inputs.empty())throw std::runtime_error("Helix is an authored source and takes no feature inputs");
                 request=numericNative(feature.nativeSpec,env);
@@ -922,6 +981,29 @@ void appendTubeEndFitOptions(V& result,const Document& document,u64 selected,con
     V report=*storedReport;report.set("tube_end_fit_options",options);result.set("report",report);
 }
 
+// 090B native_solid operations: input count, native selectors and the sketch
+// profile are fixed here; dimensions arrive as p numbers and the kernel
+// rejects any field outside each operation's list.
+bool nativeSolidOp090B(const std::string& op){
+    static const std::set<std::string> ops{"wedge","frustum","polygon_prism","taper_extrude","pipe","cap_surface","scale","scale_xyz","revolve_cut","revolve_boss","unify_faces","defeature","fragments","grid_pattern","push_pull","pipe_cut"};
+    return ops.count(op)!=0;
+}
+void nativeSolidHost090B(const Feature& feature,const std::string& op,V& model,Document& document){
+    static const std::set<std::string> authored{"wedge","frustum","polygon_prism","taper_extrude"},paired{"fragments","pipe_cut"};
+    const size_t expected=authored.count(op)?0u:paired.count(op)?2u:1u;
+    if(feature.inputs.size()!=expected||(expected==2&&feature.inputs[0]==feature.inputs[1]))
+        throw std::runtime_error("native_solid "+op+(expected==0?" is an authored source and takes no inputs":expected==1?(op=="pipe"?" requires exactly one curve input (the path)":op=="cap_surface"?" requires exactly one open surface input":" requires exactly one exact solid input"):(op=="pipe_cut"?" requires two distinct inputs: the solid, then the path curve":" requires two distinct overlapping solid inputs")));
+    std::set<std::string> selectors{"op"};
+    if(op=="defeature")selectors.insert("faces");
+    if(op=="push_pull")selectors.insert("face");
+    if(op=="revolve_cut"||op=="revolve_boss")selectors.insert("axis");
+    for(const auto& field:feature.nativeSpec.obj)if(!selectors.count(field.first))throw std::runtime_error("Unknown native_solid "+op+" native field: "+field.first+"; dimensions belong in p");
+    if(feature.p.count("plane"))throw std::runtime_error("native_solid "+op+" does not use p.plane; a sketch carries its own plane");
+    const bool sketched=op=="taper_extrude"||op=="revolve_cut"||op=="revolve_boss";const std::string sketch=feature.get("sketch");
+    if(sketched){if(sketch.empty())throw std::runtime_error("native_solid "+op+" requires p.sketch with one closed profile");model.set("profile",profileFromSketch(document,sketch));}
+    else if(!sketch.empty())throw std::runtime_error("native_solid "+op+" does not use a sketch");
+}
+
 V solidFeatureRequest(const Feature& feature, const ExprEnv& env,
                      Document& document, std::vector<Body>& preceding) {
     if(featureOperation(feature)=="imported_cad"){
@@ -998,6 +1080,7 @@ V solidFeatureRequest(const Feature& feature, const ExprEnv& env,
         if(feature.inputs.size()!=1)throw std::runtime_error("Face-owned solid recipe requires exactly one source input");
         const auto& face=required(feature.nativeSpec,"source_face");if(face.t!=V::Str||face.str.empty())throw std::runtime_error("Face-owned solid recipe requires a semantic source_face");
     }
+    if(nativeSolidOp090B(op))nativeSolidHost090B(feature,op,model,document);
     if ((op == "mirror" || op == "split_plane") && !model.find("face") && !model.find("normal")) {
         if (const V* plane = model.find("plane")) {
             if (plane->t != V::Str || plane->str.empty()) throw std::runtime_error("Mirror plane must be a datum name");

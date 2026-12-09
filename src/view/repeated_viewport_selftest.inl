@@ -45,9 +45,20 @@ static int studioRepeatedViewportTest(const std::string& shotPath) {
         glDrawElementsInstanced=nullptr;
         readViewport(); // initialize render targets before the matched pair
         const auto reference=readViewport();
+        const auto resolvedLocations=g_uniformResolutions090B; // 090B: both warm-up frames resolved every site they use
         testInstancedDraw=originalDraw; testInstanceCount=0; glDrawElementsInstanced=countInstancedDraw;
         const auto batched=readViewport();
         if(!testInstanceCount || reference!=batched) throw std::runtime_error("Instanced depth/normal rendering differs from individual draws");
+        if(!resolvedLocations || resolvedLocations!=g_uniformResolutions090B) throw std::runtime_error("A warmed viewport frame resolved a uniform location again");
+        // 090B: a stationary frame keeps its key-light depth, normal/depth and
+        // occlusion textures, and matches a frame that redraws every pass.
+        const auto reusedBefore=g_geometryPassesReused090B,occlusionBefore=g_occlusionReused090B;
+        const auto retained=readViewport();
+        const bool shadowPass=g_keyShadowReady064,normalPass=gOccReady&&gOccW==viewW&&gOccH==viewH,occlusionPass=normalPass&&g_occlusionMode&&!g_trace.active;
+        if(!normalPass || g_geometryPassesReused090B-reusedBefore!=(shadowPass?2u:1u) || g_occlusionReused090B-occlusionBefore!=(occlusionPass?1u:0u) || retained!=batched)
+            throw std::runtime_error("A stationary frame did not keep its depth passes");
+        g_retainGeometryPasses090B=false;const auto redrawn=readViewport();g_retainGeometryPasses090B=true;
+        if(redrawn!=retained) throw std::runtime_error("Kept depth passes differ from a full redraw");
         g_editorDpiOverride=96;
         const auto normal=readViewport();
         g_editorDpiOverride=192;
@@ -59,7 +70,7 @@ static int studioRepeatedViewportTest(const std::string& shotPath) {
             throw std::runtime_error("Viewport capture or source parity failed");
         std::fprintf(stderr,"Studio repeated viewport: %zu instanced occurrences, identical matched pixels\n",testInstanceCount);
     } catch (const std::exception& e) {
-        glDrawElementsInstanced=originalDraw; g_editorDpiOverride=originalDpi;
+        glDrawElementsInstanced=originalDraw; g_editorDpiOverride=originalDpi; g_retainGeometryPasses090B=true;
         std::fprintf(stderr,"Studio repeated viewport: %s\n",e.what()); return 967;
     }
     glDrawElementsInstanced=originalDraw; g_editorDpiOverride=originalDpi;

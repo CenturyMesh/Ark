@@ -16,6 +16,9 @@ static int profileViewport064(HDC dc,const std::string& configPath,const std::st
         report.set("scene_occurrences",V::makeNum(static_cast<double>(g_bodyIds.size())));
         g_keyShadowDepthOnly088=number("depth_only_shadow",1)!=0;
         g_occlusionMode=(int)number("ao",3);g_contactShadowStrength=(float)number("shadow",.4);
+        // 090B: "retain_geometry_passes":0 redraws the depth passes of a stationary frame, for before/after rows.
+        g_retainGeometryPasses090B=number("retain_geometry_passes",1)!=0;report.set("retain_geometry_passes",V::makeBool(g_retainGeometryPasses090B));
+        g_flushScenePasses090B=(int)number("flush_scene_passes",2);report.set("flush_scene_passes",V::makeNum(g_flushScenePasses090B));
         const auto source=documentToJson(g_doc);const auto revision=g_session.revision;const auto worlds=g_instanceWorld;
         report.set("gpu",V::makeStr((const char*)glGetString(GL_RENDERER)));report.set("width",V::makeNum(winW));report.set("height",V::makeNum(winH));
         auto stats=[](std::vector<double> values){std::sort(values.begin(),values.end());V r=V::makeObj();r.set("median_ms",V::makeNum(values[values.size()/2]));r.set("p95_ms",V::makeNum(values[(values.size()*95)/100]));return r;};
@@ -23,7 +26,7 @@ static int profileViewport064(HDC dc,const std::string& configPath,const std::st
         for(int mode=0;mode<3;++mode){
             g_componentMove={};g_instanceWorld=worlds;rebuildDisplayBounds();
             if(mode==2){const u64 driver=(u64)number("driver",0);auto it=std::find(g_instanceIds.begin(),g_instanceIds.end(),driver);if(it==g_instanceIds.end())continue;prepareComponentMove((int)(it-g_instanceIds.begin()),false);g_componentMove.active=true;g_componentMove.dragging=true;g_componentMove.x=0;g_componentMove.y=0;g_componentMove.radial={};}
-            std::vector<double> input,frames,prep,scene,ui;
+            std::vector<double> input,frames,prep,scene,ui;const auto passesReused=g_geometryPassesReused090B,passesDrawn=g_geometryPassesDrawn090B;
             for(int frame=0;frame<44;++frame){auto a=Clock::now();
                 if(mode==1)yaw=tYaw=number("yaw",0)+frame*.006;
                 if(mode==2)SendMessage(g_window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(frame*3,0));
@@ -31,7 +34,8 @@ static int profileViewport064(HDC dc,const std::string& configPath,const std::st
                 if(g_error)throw std::runtime_error(g_status);
                 if(frame>=4){input.push_back(std::chrono::duration<double,std::milli>(b-a).count());frames.push_back(std::chrono::duration<double,std::milli>(c-b).count());prep.push_back(g_frameProfile064[0]);scene.push_back(g_frameProfile064[1]);ui.push_back(g_frameProfile064[2]);}
             }
-            V row=V::makeObj();row.set("mode",V::makeStr(mode==0?"stationary":mode==1?"orbit":"joint_drag_45deg"));row.set("input",stats(input));row.set("completed_frame",stats(frames));row.set("cpu_prepare",stats(prep));row.set("cpu_scene",stats(scene));row.set("cpu_ui",stats(ui));rows.arr.push_back(row);
+            V row=V::makeObj();row.set("mode",V::makeStr(mode==0?"stationary":mode==1?"orbit":"joint_drag_45deg"));row.set("input",stats(input));row.set("completed_frame",stats(frames));row.set("cpu_prepare",stats(prep));row.set("cpu_scene",stats(scene));row.set("cpu_ui",stats(ui));
+            row.set("depth_passes_kept",V::makeNum(static_cast<double>(g_geometryPassesReused090B-passesReused)));row.set("depth_passes_drawn",V::makeNum(static_cast<double>(g_geometryPassesDrawn090B-passesDrawn)));rows.arr.push_back(row);
             yaw=tYaw=number("yaw",0);
         }
         g_componentMove={};g_instanceWorld=worlds;rebuildDisplayBounds();drawFrame(dc);glFinish();

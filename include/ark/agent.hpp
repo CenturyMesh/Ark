@@ -72,6 +72,13 @@ public:
     void suppressFailureCapture(bool value=true){suppressFailures_=value;}
     // Scratch geometry probes opt out; only committed document edits are journaled.
     void suppressIterationHistory(bool value=true){suppressHistory_=value;}
+    // 090B host diagnostics, not an agent tool: undo/redo snapshots, session
+    // mesh cache and prepared candidates currently retained by this session.
+    arkjson::Value memoryInfo090B() const;
+    // 090B host-only: drops the rebuildable mesh cache and expired candidates;
+    // returns the accounted bytes released. No authoring/revision change. Hosts
+    // serialize access to the session.
+    size_t releaseOptionalMemory090B();
 private:
     bool bomAuthored_=false;
     arkjson::Value bomReview_;
@@ -115,8 +122,12 @@ private:
       size_t retainedCandidateBytes(const Prepared* extra=nullptr,bool includeExisting=true) const;
       void trimPrepared();
     std::vector<std::shared_ptr<const std::string>> undo_,redo_;
-    void remember(bool projectBoundary=false);
-    struct Cache { Mesh mesh; MeshReport report; std::unique_ptr<MeshBVH> bvh; };
+    void remember(bool projectBoundary=false,bool keepSnapshot=true);
+    // 090B: stack snapshots are unreachable while the document has a journal.
+    void dropUnreachableUndo090B();
+    // 090B: least-recently-used entries leave first; see meshCache.
+    struct Cache { Mesh mesh; MeshReport report; std::unique_ptr<MeshBVH> bvh; size_t bytes=0; u64 used=0; };
+    u64 cacheClock_=0,cacheHits_=0,cacheMisses_=0,cacheEvictions_=0;
     std::unordered_map<u64,Cache> cache_;
     u64 cacheRevision_=~u64(0);
     AssemblyMotionProgram motionProgram_;

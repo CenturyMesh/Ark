@@ -19,13 +19,13 @@ static void renderKeyShadow064(const SurfaceFrame& frame){
     const Mat4 proj=Mat4::ortho(-radius,radius,-radius,radius,radius*.5,radius*3.5);
     g_keyShadowMatrix064=proj*view;g_keyShadowTexel064=(float)(2*radius/kKeyShadowSize064);
     glBindFramebuffer(GL_FRAMEBUFFER,g_keyShadowFbo064);glViewport(0,0,kKeyShadowSize064,kKeyShadowSize064);
-    glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LEQUAL);glClear(GL_DEPTH_BUFFER_BIT);
-    GLfloat matrix[16];for(int k=0;k<16;++k)matrix[k]=(GLfloat)g_keyShadowMatrix064.m[k];
+    glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glEnable(GL_DEPTH_TEST);glDepthMask(GL_TRUE);glDepthFunc(GL_LEQUAL);
     // Reuse the opaque display geometry pass, including deformed tubes and
     // section meshes. Transparent objects receive shadows but do not cast an
     // opaque silhouette. No mesh upload or CPU ray scene is needed here.
+    // 090B: a stationary frame keeps the depth map it already holds.
     const auto* depth=g_keyShadowDepthOnly088 && g_shadowDepth088.id ? &g_shadowDepth088 : nullptr;
-    drawSurfaces(frame,true,view,proj,matrix,lightEye,false,false,depth);
+    drawRetainedGeometryPass090B(frame,view,proj,depth,g_shadowRecord090B,{g_keyShadowFbo064,g_keyShadowDepth064},GL_DEPTH_BUFFER_BIT);
     g_keyShadowReady064=true;
     bindViewportOutput059();glViewport(viewX,winH-viewY-viewH,viewW,viewH);glEnable(GL_BLEND);
 }

@@ -172,8 +172,11 @@ struct Session {
     // ledger above the session threshold; see assistantSessionStartRequest.
     void prompt(bool first,bool reseed=false){stopped(cancel);if(hooks.checkpoint)hooks.checkpoint();consume();std::string text;V images=array();
         if(first){const auto start=assistantSessionStartRequest(config,result.conversation,tools,reseed);auto input=*start.request.find("input");
-            if(start.projected||reseed){input.arr.push_back(requireContextInspection(reseed?"ARK restarted this Claude Code session from its own projection of the host history after the CLI compacted its context.":"ARK projected older tool history for this CLI request."));emit(AssistantEvent::Status,"Claude Code context projected; current document inspection is required before writing.");}
+            if(start.projected||reseed){input.arr.push_back(requireContextInspection(reseed?"ARK restarted this Claude Code session from its own projection of the host history after the CLI compacted its context.":start.cleared?"ARK started this CLI session from a host-built context handoff.":"ARK projected older tool history for this CLI request."));emit(AssistantEvent::Status,"Claude Code context projected; current document inspection is required before writing.");}
             if(start.projected){++result.performance.projectedRequests;if(config.projectionStepBytes&&config.projectionResetEpochs)++result.performance.projectionEpochs;}
+            // 090B context cycle boundaries opened by this session start.
+            if(start.compacted)++result.performance.contextCompactions;
+            if(start.cleared){++result.performance.contextClears;emit(AssistantEvent::Status,"Claude Code session started from a host-built handoff (new request context); host history retained. Inspect current doc_info before writing.");}
             if(start.ledger){++result.performance.ledgerResets;emit(AssistantEvent::Status,"Claude Code session context rolled up into a task ledger for transport; original receipts retained. Inspect current doc_info before writing.");}
             text="Retained context and current input:\n"+detachImages(std::move(input),images).dump();}
         else{need(!pendingMessages.arr.empty(),"Claude Code continuation has no new host input.");text="New ARK host input since your last reply:\n"+detachImages(pendingMessages,images).dump();}

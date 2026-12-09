@@ -1114,14 +1114,19 @@ struct AssemblyManipulationPath::Impl {
     const u64 driver,mate;
     const std::string mode;
     ManipulationCheckpoints064 cache;
+    // 090B: the joint pose worker and the UI-thread fallback can preview the
+    // same shared path at once; both read and update the checkpoint cache.
+    std::mutex mutex;
     Impl(const AssemblyManipulationProgram& p,u64 d,u64 m,std::string motion):program(p),driver(d),mate(m),mode(std::move(motion)){}
 };
 AssemblyManipulationPath::AssemblyManipulationPath(const AssemblyManipulationProgram& p,u64 driver,u64 mate,std::string mode):impl_(std::make_shared<Impl>(p,driver,mate,std::move(mode))){}
 bool AssemblyManipulationPath::preview(double delta,AssemblyManipulationPreview& preview,std::string& error){
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return previewAssemblyManipulation064(impl_->program,impl_->driver,impl_->mate,impl_->mode,delta,preview,error,&impl_->cache);
 }
 
 bool AssemblyManipulationPath::previewPose(double delta,AssemblyManipulationPreview& preview,std::string& error){
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     return previewAssemblyManipulation064(impl_->program,impl_->driver,impl_->mate,impl_->mode,delta,preview,error,&impl_->cache,false);
 }
 
