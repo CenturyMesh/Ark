@@ -4,8 +4,8 @@ Scope **D.02/D.04/F.03 — Parcial**. Four composer inputs in the Studio
 assistant dock, requested in CenturyMesh/Ark#72: pasted images for discussion,
 several objects for the agent, a voice prompt and a first-run connector choice.
 Nothing here sends a message by itself: the user reviews the composer and
-presses Send (or Queue). The iteration identity is assigned when this work is
-prepared for distribution; `release.json` is unchanged.
+presses Send (or Queue). Iteration **091D**, runtime **0.9.92**
+([iteration note](iterations/091D.md)).
 
 ## 1. Pasted and dropped images
 
