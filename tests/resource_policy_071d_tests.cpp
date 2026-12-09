@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -150,6 +151,9 @@ void overridesAndProbe(){
     process.set("wrong");o=resourceOverrides071D();check(!o.processBudgetBytes&&!o.warnings.empty(),"Invalid process budget must fall back with a warning");
 #if defined(_WIN32)||defined(__linux__)
     check(h.processCommitBytes>0&&h.processWorkingSetBytes>0&&h.processPeakWorkingSetBytes>=h.processWorkingSetBytes,"Live process memory probe");
+    // A lean test process (the portable build without OCCT) can commit less than
+    // 1 MiB of private memory; 32 MiB of touched ballast guarantees an overage.
+    std::vector<char> ballast(std::size_t(32)<<20,'\1');check(ballast[ballast.size()/2]==1,"Process memory ballast is committed");
     process.set("1");const auto pressed=currentResourcePolicy071D();check(pressed.processOverride&&pressed.processPressureLimited&&pressed.processOverBudgetBytes>0&&pressed.decodedLimitBytes==0,"A live budget below the process commit must limit the optional tiers");
     // 090B: the process-wide ledger credits a release once; the next sample asks only for new growth.
     creditProcessBudgetRelease090B(pressed.processOutstandingBytes);const auto settled=currentResourcePolicy071D();
