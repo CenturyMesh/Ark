@@ -48,4 +48,9 @@ static void addActionIconsSetC(std::map<int,ActionIcon>& r){
     // Configurations: one part shown as three stacked variants with a selected front.
     {auto& configs=r[44080];rect(configs,.34f,.14f,.52f,.4f);poly(configs,{{.24f,.62f},{.24f,.24f},{.34f,.24f}});poly(configs,{{.14f,.72f},{.14f,.34f},{.24f,.34f}});
         poly(configs,{{.14f,.72f},{.14f,.86f},{.66f,.86f},{.66f,.54f}});check(configs,.6f,.34f,.22f);}
+    // 090B sculpt: a brush sphere above the swelling it raised on a surface line.
+    {auto& sculpt=r[49870];circle(sculpt,.5f,.32f,.18f);poly(sculpt,{{.1f,.84f},{.28f,.84f},{.4f,.66f},{.6f,.66f},{.72f,.84f},{.9f,.84f}});}
+    // Midpoint subdivision: one triangle split into four.
+    {auto& split=r[49886];closed(split,{{.5f,.14f},{.88f,.84f},{.12f,.84f}});closed(split,{{.31f,.49f},{.69f,.49f},{.5f,.84f}});}
+    r[49885]=r[49920];r[49887]=r[50003];
 }

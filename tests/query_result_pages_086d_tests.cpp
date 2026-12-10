@@ -4,6 +4,7 @@
 #include "ark/exact_jobs_046b.hpp"
 #include "ark/native_backend.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 
@@ -201,7 +202,17 @@ const V& namedTool(const V& tools,const std::string& name){
 const V& commandItems(const V& tool,const char* schema){
     return field(field(field(field(tool,schema),"properties"),"commands"),"items");
 }
+void leanSwitch090B(bool on){
+#ifdef _WIN32
+    _putenv_s("ARK_LEAN_COMMAND_SCHEMA",on?"":"0");
+#else
+    if(on)unsetenv("ARK_LEAN_COMMAND_SCHEMA");else setenv("ARK_LEAN_COMMAND_SCHEMA","0",1);
+#endif
+}
 void sharedCommandHelp(){
+    // 086D semantics: the provider keeps the canonical doc_apply reference. 090B
+    // adds lean wire schemas, so these checks run with them switched off.
+    leanSwitch090B(false);
     auto canonical=AgentSession::tools();auto compact=canonical;
     const auto full=commandItems(namedTool(canonical,"doc_apply"),"inputSchema").dump();
     check(commandItems(namedTool(canonical,"doc_preview"),"inputSchema").dump()==full,"Canonical preview and apply commands differ");
@@ -212,6 +223,13 @@ void sharedCommandHelp(){
     auto wire=assistantFunctionTools(canonical);
     check(commandItems(namedTool(wire,"doc_preview"),"parameters").dump()==preview.dump(),"Provider and compact MCP advertise different constraints");
     check(commandItems(namedTool(wire,"doc_apply"),"parameters").dump()==full,"Provider removed the canonical reference");
+    // 090B: with lean schemas on, the provider and the MCP list advertise the same lean commands.
+    leanSwitch090B(true);
+    {auto leanMcp=canonical;compactSharedCommandHelp(leanMcp,"inputSchema");leanCommandSchemas090B(leanMcp,"inputSchema");const auto leanWire=assistantFunctionTools(canonical);
+     for(const char* name:{"doc_apply","doc_preview"})check(commandItems(namedTool(leanWire,name),"parameters").dump()==commandItems(namedTool(leanMcp,name),"inputSchema").dump(),std::string("Provider and MCP lean schemas differ for ")+name);
+     check(commandItems(namedTool(leanWire,"doc_apply"),"parameters").dump().size()<full.size(),"Lean doc_apply is smaller than the canonical reference");
+     auto twice=leanMcp;leanCommandSchemas090B(twice,"inputSchema");check(twice.dump()==leanMcp.dump(),"Lean schemas are idempotent");}
+    leanSwitch090B(false);
     const auto once=compact.dump();compactSharedCommandHelp(compact,"inputSchema");check(compact.dump()==once,"Compaction is not idempotent");
     V only=V::makeArr();only.arr.push_back(namedTool(canonical,"doc_preview"));auto before=only.dump();
     compactSharedCommandHelp(only,"inputSchema");check(only.dump()==before,"Preview lost its standalone help");
@@ -226,6 +244,7 @@ void sharedCommandHelp(){
     V pair=V::makeArr();pair.arr.push_back(tool);tool.set("name",V::makeStr("doc_preview"));pair.arr.push_back(tool);
     compactSharedCommandHelp(pair,"inputSchema");auto preserved=commandItems(pair.arr.back(),"inputSchema");
     for(const char* key:{"properties","required","additionalProperties"})check(field(preserved,key).dump()==field(items,key).dump(),"Removal of help altered payload properties or constraints");
+    leanSwitch090B(true);
 }
 }
 int main(){

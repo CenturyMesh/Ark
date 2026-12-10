@@ -35,6 +35,9 @@ static int testChatDock(const std::string& path){
     auto expected=[&](int dpi){Expected e;const int sidebar=std::clamp((int)(winW*.21),280,352);e.room=winW-sidebar-chatDockToolDocks()-460;e.rail=MulDiv(44,dpi,96);
         e.min=std::clamp(MulDiv(340,dpi,96),340,std::max(340,e.room));e.max=std::max(e.min,e.room);
         e.normal=std::clamp(g_chatDockUserWidth>0?(int)std::lround(g_chatDockUserWidth*dpi/96.):MulDiv(400,dpi,96),e.min,e.max);e.expanded=std::clamp((int)(winW*.48),e.normal,e.max);return e;};
+    // A conversation with a connector: without one, an empty dock shows the
+    // first-run connector choice (#72), tested in studio-chat-composer-ui.
+    const auto savedConnector=g_assistantConfig;g_assistantConfig=assistantProviderPreset("ollama");g_assistantConfig.model="offline-chat-dock";
     testing=true;g_testPointer=POINT{-50,-50};g_assistantDockOpen=true;g_toolsOpen=false;g_teamMode=false;g_teamStarted=false;g_chatBusy=false;g_assistantResponseFinished=true;g_assistantResponseError=false;*g_assistantCancel=false;g_activeToolName.clear();
     g_chatDockUserWidth=0;setChatDockMode(1);g_chatReasoningAll=false;g_chatReasoningAgent=-1;g_chatAgentDetails=false;g_sidebarTab=0;g_toolModule=1;
     HFONT inputFont=nullptr;const bool ownInput=!g_chatInput;
@@ -207,5 +210,5 @@ static int testChatDock(const std::string& path){
      captureChatDockFrame(path+".dock-after-step-import.png");g_chatReasoningAgent=-1;}
     std::ofstream(path+".chat-dock-test.log")<<"PASS\n"<<receipt.str();
     std::printf("Chat dock UI: rail/normal/expanded at 1280x800 and 1920x1080 for 96/144/192 dpi, inert Expand, reasoning sections, team role reasoning, late-poll attribution, UTF-8 limits, document and sheet STEP import reset, drag resize and exact persistence passed.\n%s",receipt.str().c_str());
-    g_testPointer.reset();testing=false;if(window)DestroyWindow(window);if(ownInput){DestroyWindow(g_chatInput);g_chatInput=nullptr;if(inputFont)DeleteObject(inputFont);}return 0;
+    g_assistantConfig=savedConnector;g_testPointer.reset();testing=false;if(window)DestroyWindow(window);if(ownInput){DestroyWindow(g_chatInput);g_chatInput=nullptr;if(inputFont)DeleteObject(inputFont);}return 0;
 }

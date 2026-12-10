@@ -18,7 +18,7 @@ static bool queueActiveAssistantSteering(const arkjson::Value& message,const std
         g_assistantStatus="Decision queued after the finishing response.";
     }else g_assistantStatus="Decision queued for the next provider request.";
     g_chatLog.push_back({"You -> Assistant",visiblePrompt});g_chatScroll=0;g_status=g_assistantStatus;
-    if(consumeComposer)clearPendingAssistantImage();g_pendingObjectTarget.reset();if(g_chatInput)SetWindowTextW(g_chatInput,L"");return true;
+    if(consumeComposer)clearPendingAssistantImage();g_pendingObjectTarget.reset();g_chatContextRefs.clear();if(g_chatInput)SetWindowTextW(g_chatInput,L"");return true;
 }
 // Declare before drainUiTools, and define here after UiToolRequest gains its
 // steering pointer/version. Call immediately before execution on the UI thread.

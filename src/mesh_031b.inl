@@ -66,27 +66,59 @@ bool meshPairCrosses(const Mesh& mesh,size_t ia,size_t ib){
 V meshSelfCheck(const Mesh& mesh){
     const auto audit=analyzeMesh(mesh);
     if(audit.invalidIndices||audit.nonFiniteVertices||audit.degenerateTriangles||!mesh.triCount())throw std::runtime_error("Self-intersection diagnosis requires finite nondegenerate indexed triangles");
-    if(mesh.triCount()>kOperationTriangles)throw std::runtime_error("Self-intersection diagnosis accepts at most 12000 triangles");
-    struct Box{Vec3 low,high;size_t triangle;};std::vector<Box> boxes;
-    for(size_t t=0;t<mesh.triCount();++t){Box box{at(mesh,mesh.idx[3*t]),at(mesh,mesh.idx[3*t]),t};for(int i=1;i<3;++i){const Vec3 p=at(mesh,mesh.idx[3*t+i]);box.low={std::min(box.low.x,p.x),std::min(box.low.y,p.y),std::min(box.low.z,p.z)};box.high={std::max(box.high.x,p.x),std::max(box.high.y,p.y),std::max(box.high.z,p.z)};}boxes.push_back(box);}
-    // 090B: sweep along the longest axis of the mesh. Sweeping on x alone made a
-    // column along z or a sheet in a yz plane test about n^2/2 box pairs. The
-    // set of candidate pairs is the same on every axis.
-    AABB extent;for(const auto& box:boxes){extent.grow(box.low);extent.grow(box.high);}
-    const Vec3 span=extent.mx-extent.mn;const int sweep=span.x>=span.y&&span.x>=span.z?0:span.y>=span.z?1:2,u=(sweep+1)%3,w=(sweep+2)%3;
+    if(mesh.triCount()>kSculptMaxTriangles)throw std::runtime_error("Self-intersection diagnosis accepts at most 262144 triangles");
+    // 090B: a bounding-volume hierarchy over the triangle boxes, queried per
+    // triangle on the thread pool. A candidate is a pair whose boxes overlap on
+    // every axis within the contact tolerance, exactly as in the earlier sweep,
+    // so counts are unchanged; examples are the first pairs in (i, j) order.
+    const size_t count=mesh.triCount();const double tol=meshContactTolerance;
+    struct Box{Vec3 low,high;};std::vector<Box> boxes(count);
+    for(size_t t=0;t<count;++t){Box box{at(mesh,mesh.idx[3*t]),at(mesh,mesh.idx[3*t])};for(int i=1;i<3;++i){const Vec3 p=at(mesh,mesh.idx[3*t+i]);box.low={std::min(box.low.x,p.x),std::min(box.low.y,p.y),std::min(box.low.z,p.z)};box.high={std::max(box.high.x,p.x),std::max(box.high.y,p.y),std::max(box.high.z,p.z)};}boxes[t]=box;}
+    auto overlap=[tol](const Vec3& aLow,const Vec3& aHigh,const Vec3& bLow,const Vec3& bHigh){return bLow.x<=aHigh.x+tol&&aLow.x<=bHigh.x+tol&&bLow.y<=aHigh.y+tol&&aLow.y<=bHigh.y+tol&&bLow.z<=aHigh.z+tol&&aLow.z<=bHigh.z+tol;};
     auto c=[](const Vec3& p,int axis){return axis==0?p.x:axis==1?p.y:p.z;};
-    std::sort(boxes.begin(),boxes.end(),[&](const Box& a,const Box& b){return c(a.low,sweep)==c(b.low,sweep)?a.triangle<b.triangle:c(a.low,sweep)<c(b.low,sweep);});
-    size_t candidates=0,contacts=0;V examples=V::makeArr();
-    for(size_t i=0;i<boxes.size();++i)for(size_t j=i+1;j<boxes.size();++j){
-        const auto& a=boxes[i];const auto& b=boxes[j];
-        if(c(b.low,sweep)>c(a.high,sweep)+meshContactTolerance)break;
-        if(c(b.low,u)>c(a.high,u)+meshContactTolerance||c(a.low,u)>c(b.high,u)+meshContactTolerance||c(b.low,w)>c(a.high,w)+meshContactTolerance||c(a.low,w)>c(b.high,w)+meshContactTolerance)continue;
-        if(++candidates>1000000)throw std::runtime_error("Self-intersection diagnosis exceeds 1000000 candidate pairs; no partial result published");
-        if(meshPairCrosses(mesh,a.triangle,b.triangle)){
-            ++contacts;if(examples.arr.size()<32){V row=V::makeObj();row.set("triangle_a",number((double)std::min(a.triangle,b.triangle)));row.set("triangle_b",number((double)std::max(a.triangle,b.triangle)));examples.arr.push_back(std::move(row));}
+    struct Node{Vec3 low,high;u32 begin=0,end=0,left=0,right=0;};
+    std::vector<u32> order(count);for(u32 t=0;t<count;++t)order[t]=t;
+    std::vector<Node> nodes;nodes.reserve(count/2+1);nodes.push_back({});
+    std::vector<std::pair<u32,std::pair<u32,u32>>> build{{0u,{0u,(u32)count}}};
+    while(!build.empty()){
+        const auto [index,range]=build.back();build.pop_back();
+        Node node;node.begin=range.first;node.end=range.second;node.low=boxes[order[node.begin]].low;node.high=boxes[order[node.begin]].high;
+        Vec3 cLow=(boxes[order[node.begin]].low+boxes[order[node.begin]].high)*.5,cHigh=cLow;
+        for(u32 k=node.begin;k<node.end;++k){const auto& b=boxes[order[k]];node.low={std::min(node.low.x,b.low.x),std::min(node.low.y,b.low.y),std::min(node.low.z,b.low.z)};node.high={std::max(node.high.x,b.high.x),std::max(node.high.y,b.high.y),std::max(node.high.z,b.high.z)};const Vec3 m=(b.low+b.high)*.5;cLow={std::min(cLow.x,m.x),std::min(cLow.y,m.y),std::min(cLow.z,m.z)};cHigh={std::max(cHigh.x,m.x),std::max(cHigh.y,m.y),std::max(cHigh.z,m.z)};}
+        if(node.end-node.begin>8){
+            const Vec3 span=cHigh-cLow;const int axis=span.x>=span.y&&span.x>=span.z?0:span.y>=span.z?1:2;const u32 mid=node.begin+(node.end-node.begin)/2;
+            std::nth_element(order.begin()+node.begin,order.begin()+mid,order.begin()+node.end,[&](u32 a,u32 b){const double ca=c(boxes[a].low,axis)+c(boxes[a].high,axis),cb=c(boxes[b].low,axis)+c(boxes[b].high,axis);return ca==cb?a<b:ca<cb;});
+            node.left=(u32)nodes.size();nodes.push_back({});node.right=(u32)nodes.size();nodes.push_back({});
+            build.push_back({node.right,{mid,node.end}});build.push_back({node.left,{node.begin,mid}});
         }
+        nodes[index]=node;
     }
-    V report=V::makeObj();report.set("self_intersections_checked",V::makeBool(true));report.set("self_intersection_pairs",number((double)contacts));report.set("self_intersection_examples",examples);report.set("examples_complete",V::makeBool(contacts<=32));report.set("candidate_triangle_pairs",number((double)candidates));report.set("check_complete",V::makeBool(true));report.set("contact_tolerance_mm",number(meshContactTolerance));report.set("method",V::makeStr("triangle_contacts_excluding_shared_indexed_simplex"));report.set("authority",V::makeStr("indexed_triangle_mesh"));report.set("exact_geometry",V::makeBool(false));report.set("manufacturing_qualified",V::makeBool(false));return report;
+    const u64 cap=std::max<u64>(1000000,64ull*count);
+    std::atomic<u64> candidates{0};std::atomic<bool> exhausted{false};
+    struct Part{i64 begin=0;u64 contacts=0;std::vector<std::pair<u32,u32>> examples;};
+    std::mutex partsMutex;std::vector<Part> parts;
+    parallel_for(0,(i64)count,256,[&](i64 first,i64 last){
+        Part part;part.begin=first;std::vector<u32> stack,hits;
+        for(i64 i=first;i<last&&!exhausted.load(std::memory_order_relaxed);++i){
+            const Box& a=boxes[(size_t)i];hits.clear();stack.assign(1,0u);
+            while(!stack.empty()){
+                const Node& node=nodes[stack.back()];stack.pop_back();
+                if(!overlap(a.low,a.high,node.low,node.high))continue;
+                if(node.left==0&&node.right==0){for(u32 k=node.begin;k<node.end;++k){const u32 j=order[k];if(j>(u32)i&&overlap(a.low,a.high,boxes[j].low,boxes[j].high))hits.push_back(j);}}
+                else{stack.push_back(node.right);stack.push_back(node.left);}
+            }
+            if(hits.empty())continue;
+            if(candidates.fetch_add(hits.size(),std::memory_order_relaxed)+hits.size()>cap){exhausted=true;break;}
+            std::sort(hits.begin(),hits.end());
+            for(const u32 j:hits)if(meshPairCrosses(mesh,(size_t)i,j)){++part.contacts;if(part.examples.size()<32)part.examples.push_back({(u32)i,j});}
+        }
+        std::lock_guard<std::mutex> lock(partsMutex);parts.push_back(std::move(part));
+    });
+    if(exhausted||candidates.load()>cap)throw std::runtime_error("Self-intersection diagnosis exceeds "+std::to_string(cap)+" candidate pairs; no partial result published");
+    std::sort(parts.begin(),parts.end(),[](const Part& a,const Part& b){return a.begin<b.begin;});
+    u64 contacts=0;V examples=V::makeArr();
+    for(const auto& part:parts){contacts+=part.contacts;for(const auto& pair:part.examples){if(examples.arr.size()>=32)break;V row=V::makeObj();row.set("triangle_a",number((double)pair.first));row.set("triangle_b",number((double)pair.second));examples.arr.push_back(std::move(row));}}
+    V report=V::makeObj();report.set("self_intersections_checked",V::makeBool(true));report.set("self_intersection_pairs",number((double)contacts));report.set("self_intersection_examples",examples);report.set("examples_complete",V::makeBool(contacts<=32));report.set("candidate_triangle_pairs",number((double)candidates.load()));report.set("check_complete",V::makeBool(true));report.set("contact_tolerance_mm",number(meshContactTolerance));report.set("method",V::makeStr("triangle_contacts_excluding_shared_indexed_simplex"));report.set("authority",V::makeStr("indexed_triangle_mesh"));report.set("exact_geometry",V::makeBool(false));report.set("manufacturing_qualified",V::makeBool(false));return report;
 }
 
 void requireNoMeshCrossings(const Mesh& mesh,const char* context,V* report=nullptr){

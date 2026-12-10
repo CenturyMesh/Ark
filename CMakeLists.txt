@@ -84,6 +84,7 @@ add_library(ark STATIC
   src/assistant_connectors.cpp
   src/assistant_acp.cpp
   src/assistant_claude_code.cpp
+  src/assistant_voice.cpp
   src/component_sources.cpp
   src/component_library.cpp
   src/project_memory.cpp src/project_memory_tools.cpp src/memory_embeddings.cpp src/resource_library.cpp
@@ -529,7 +530,8 @@ if(WIN32)
     DEPENDS ${ark_ui_resources} "${CMAKE_SOURCE_DIR}/scripts/build-resource-library.ps1" VERBATIM)
   add_custom_target(ark-ui-library DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/ark-ui.arklib")
   add_dependencies(ark-studio ark-ui-library)
-  target_link_libraries(ark-studio PRIVATE ark comctl32 uxtheme opengl32 gdi32 user32 shell32 comdlg32 dwmapi windowscodecs ole32 oleacc oleaut32 uuid)
+  # sapi + winmm: #72 voice prompt (Windows dictation, microphone capture); both ship with Windows.
+  target_link_libraries(ark-studio PRIVATE ark comctl32 uxtheme opengl32 gdi32 user32 shell32 comdlg32 dwmapi windowscodecs ole32 oleacc oleaut32 uuid sapi winmm)
   add_custom_command(TARGET ark-studio POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/updates" "$<TARGET_FILE_DIR:ark-studio>/updates"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/app-version.json" "$<TARGET_FILE_DIR:ark-studio>/app-version.json")
@@ -945,16 +947,19 @@ if(WIN32)
     set_tests_properties(studio-navigation-036a PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     add_test(NAME studio-datum-authoring-036a COMMAND ark-studio --datum-authoring-ui-test --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/datum-authoring-036a.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/datum-authoring-036a.png" --size 1440 900)
     set_tests_properties(studio-datum-authoring-036a PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+    # 090B Studio sculpt mode: scripted drags, preview, publication, Undo, Esc and refusals.
+    add_test(NAME studio-sculpt-mode-ui-090b COMMAND ark-studio --self-test-sculpt-mode-ui --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/sculpt-mode-090b.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/sculpt-mode-090b.png" --size 1440 900)
+    set_tests_properties(studio-sculpt-mode-ui-090b PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     foreach(check assistant-revision-ui transmission-ui manufacturing-ui surface-edit-ui surface-workflow-ui viewport-capture-ui rubber-ui rubber-engine-ui async-exact-ui async-authoring-ui team-blockers-ui realtime-ui product-tools-ui scene-cache-ui authoring-assistance-ui editor-scroll-ui feature-editor-picking-ui history-ui history-compaction-ui recovery-ui configuration-workspace-ui interaction-performance-ui)
       add_test(NAME studio-${check} COMMAND ark-studio --self-test-${check} --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.png" --size 1280 800)
       set_tests_properties(studio-${check} PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
     endforeach()
-    foreach(check surface-quality-ui surface-network-ui surface-operations-ui surface-offset-ui design-variants-ui component-library-ui design-review-ui inertial-ui viewport-quality-ui connectors-ui local-models-ui viewport-dock-ui context-ui suspension-ui assistant-steering-ui assistant-chat-ui chat-dock-ui parametric-role-ui stamps-ui media-044b-ui planes-sections-ui holes-orchestrator-ui design-container-ui parametric-graph-ui geometry-nodes-ui design-disciplines-ui cad-import-ui scan-open-ui native-vertex-pull-ui advanced-sheetmetal-ui specialized-pattern-ui drawing-viewport-ui direct-authoring-ui parametric-authoring-ui selection-glow-ui selection-picking-ui image-attachment-ui sketch-edit-ui sketch-drawing-ui typed-sketch-ui arc-ui assistant-ui render-ui action-icons-ui interaction-ui baked-motions-ui exploded-views-ui drag-chain-ui)
+    foreach(check surface-quality-ui surface-network-ui surface-operations-ui surface-offset-ui design-variants-ui component-library-ui design-review-ui inertial-ui viewport-quality-ui connectors-ui local-models-ui viewport-dock-ui context-ui suspension-ui assistant-steering-ui assistant-chat-ui chat-dock-ui parametric-role-ui stamps-ui media-044b-ui planes-sections-ui holes-orchestrator-ui design-container-ui parametric-graph-ui geometry-nodes-ui design-disciplines-ui cad-import-ui scan-open-ui native-vertex-pull-ui advanced-sheetmetal-ui specialized-pattern-ui drawing-viewport-ui direct-authoring-ui parametric-authoring-ui selection-glow-ui selection-picking-ui image-attachment-ui chat-composer-ui sketch-edit-ui sketch-drawing-ui typed-sketch-ui arc-ui assistant-ui render-ui action-icons-ui interaction-ui baked-motions-ui exploded-views-ui drag-chain-ui)
       add_test(NAME studio-${check} COMMAND ark-studio --self-test-${check} --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}.png" --size 1440 900)
       set_tests_properties(studio-${check} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     endforeach()
     set_tests_properties(studio-interaction-ui PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    foreach(check team-blockers-ui local-models-ui viewport-dock-ui assistant-steering-ui assistant-chat-ui stamps-ui planes-sections-ui baked-motions-ui exploded-views-ui)
+    foreach(check team-blockers-ui local-models-ui viewport-dock-ui assistant-steering-ui assistant-chat-ui chat-composer-ui stamps-ui planes-sections-ui baked-motions-ui exploded-views-ui)
       add_test(NAME studio-${check}-compact COMMAND ark-studio --self-test-${check} --settings-file "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}-compact.settings.json" --shot "${ARK_STUDIO_TEST_ARTIFACT_ROOT}/${check}-compact.png" --size 1366 800)
       set_tests_properties(studio-${check}-compact PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     endforeach()
@@ -1033,6 +1038,13 @@ add_executable(ark-assistant-tests tests/assistant_tests.cpp)
 target_link_libraries(ark-assistant-tests PRIVATE ark)
 add_test(NAME assistant-connector COMMAND ark-assistant-tests)
 set_tests_properties(assistant-connector PROPERTIES TIMEOUT 30)
+
+# #72 chat input: discussion images per provider, their context-cycle bound,
+# chat object references and the opt-in voice transcription route.
+add_executable(ark-assistant-chat-input-tests tests/assistant_chat_input_tests.cpp)
+target_link_libraries(ark-assistant-chat-input-tests PRIVATE ark)
+add_test(NAME assistant-chat-input COMMAND ark-assistant-chat-input-tests)
+set_tests_properties(assistant-chat-input PROPERTIES TIMEOUT 120)
 
 add_executable(ark-context-epochs-083d-tests tests/context_epochs_083d_tests.cpp)
 target_link_libraries(ark-context-epochs-083d-tests PRIVATE ark)

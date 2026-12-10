@@ -4,6 +4,9 @@ Milestones: **A.02 / D.02**. This is a local Studio presentation change within
 the current development iteration. It does not change the document format or
 the agent's permission, revision, publication or completion contracts.
 
+The composer's pasted images, object chips, voice prompt and first-run
+connector choice are described in [Assistant chat input](ASSISTANT_CHAT_INPUT.md).
+
 The Assistant dock presents user messages and agent replies in separate native
 conversation bubbles. The body and composer use 18 px Segoe UI. Paragraphs and
 Unicode are retained. Each message is read-only but selectable with the mouse,

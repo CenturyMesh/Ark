@@ -438,7 +438,7 @@ static bool cycleGuide(const V& item){const auto* content=item.find("content");r
 static std::string cycleItemBytes(const V& item,bool guide){
     const auto* content=item.find("content");
     if(guide&&cycleGuide(item))return "{\"ark_prebaked_guide\":true}";
-    const auto pixels=[](const V& part){const auto type=assistant_vision::kind(part);const auto* text=part.find("text");return type=="input_image"||(type=="input_text"&&text&&text->t==V::Str&&text->str==assistant_vision::omittedPixelsNote);};
+    const auto pixels=[](const V& part){const auto type=assistant_vision::kind(part);const auto* text=part.find("text");return type=="input_image"||(type=="input_text"&&text&&text->t==V::Str&&assistant_vision::omissionNote(text->str));};
     if(!content||content->t!=V::Arr||std::none_of(content->arr.begin(),content->arr.end(),pixels))return item.dump();
     V parts=V::makeArr();for(const auto& part:content->arr)if(!pixels(part))parts.arr.push_back(part);
     V copy=item;copy.set("content",std::move(parts));return copy.dump();
@@ -790,6 +790,52 @@ void compactSharedCommandHelp(V& catalogue,const char* schemaField){
     compact.set("description",V::makeStr("The identical doc_apply.commands item in this catalogue contains the field descriptions and examples."));
     if(compact.dump().size()<original.size())*preview=std::move(compact);
 }
+bool leanCommandSchemaEnabled090B(){const char* value=std::getenv("ARK_LEAN_COMMAND_SCHEMA");return !(value&&std::string(value)=="0");}
+const std::vector<std::string>& leanCommandFields090B(){static const std::vector<std::string> fields{"drawing","native","part","part_patch","pattern","entity","sheet","hud"};return fields;}
+// The shape a provider needs from a field: type, enum, const, oneOf/anyOf
+// variants, items (an array always gets one) and a schema-valued
+// additionalProperties, each reduced the same way. Descriptions, bounds and
+// nested properties are dropped; additionalProperties:false is not copied, so a
+// reduced object is never a restrictive empty object.
+V leanFieldSchema090B(const V& schema){
+    V out=V::makeObj();if(schema.t!=V::Obj)return out;
+    for(const char* key:{"type","enum","const"})if(const auto* value=schema.find(key))out.set(key,*value);
+    for(const char* key:{"oneOf","anyOf"})if(const auto* variants=schema.find(key);variants&&variants->t==V::Arr){V choices=V::makeArr();for(const auto& variant:variants->arr)choices.arr.push_back(leanFieldSchema090B(variant));out.set(key,std::move(choices));}
+    bool array=false;if(const auto* type=schema.find("type")){if(type->t==V::Str)array=type->str=="array";else if(type->t==V::Arr)for(const auto& entry:type->arr)array|=entry.t==V::Str&&entry.str=="array";}
+    if(const auto* items=schema.find("items");items&&items->t==V::Obj)out.set("items",leanFieldSchema090B(*items));else if(array)out.set("items",V::makeObj());
+    if(const auto* values=schema.find("additionalProperties");values&&values->t==V::Obj)out.set("additionalProperties",leanFieldSchema090B(*values));
+    return out;
+}
+void leanCommandSchemas090B(V& catalogue,const char* schemaField){
+    if(!leanCommandSchemaEnabled090B()||catalogue.t!=V::Arr)return;
+    // doc_preview points to doc_apply, so it is leaned only beside a visible doc_apply.
+    bool applyVisible=false;
+    for(const auto& tool:catalogue.arr)if(field(tool,"name")=="doc_apply"){const auto* deferred=tool.find("ark_deferred");applyVisible|=!(deferred&&deferred->b);}
+    for(auto& tool:catalogue.arr){
+        const auto name=field(tool,"name");
+        if(name!="doc_apply"&&name!="doc_preview")continue;
+        if(const auto* deferred=tool.find("ark_deferred");deferred&&deferred->b)continue;
+        if(name=="doc_preview"&&!applyVisible)continue;
+        V* items=schemaMember(tool,schemaField);
+        for(const char* key:{"properties","commands","items"})if(items)items=schemaMember(*items,key);
+        if(!items||items->t!=V::Obj)continue;
+        V* properties=schemaMember(*items,"properties");
+        if(!properties||properties->t!=V::Obj)continue;
+        if(name=="doc_apply"){
+            for(const auto& lean:leanCommandFields090B())if(V* member=schemaMember(*properties,lean.c_str())){
+                V out=leanFieldSchema090B(*member);out.set("description",V::makeStr("Full schema: agent_onboard{topic:\"commands\",command:\"field:"+lean+"\"}"));*member=std::move(out);
+            }
+        }else{
+            V lean=V::makeObj(),fields=V::makeObj();lean.set("type",V::makeStr("object"));
+            for(const auto& [key,value]:properties->obj)fields.set(key,key=="op"?value:leanFieldSchema090B(value));
+            lean.set("properties",std::move(fields));
+            if(const auto* required=items->find("required"))lean.set("required",*required);
+            if(const auto* extra=items->find("additionalProperties"))lean.set("additionalProperties",*extra);
+            lean.set("description",V::makeStr("Each command takes the fields of doc_apply.commands in this catalogue; preview never publishes."));
+            *items=std::move(lean);
+        }
+    }
+}
 V assistantFunctionTools(const V& tools){
     require(tools.t==V::Arr&&tools.arr.size()<=128,"Assistant tools must be an MCP tool array (maximum 128).");
     V functions=V::makeArr();std::set<std::string> names;
@@ -809,7 +855,7 @@ V assistantFunctionTools(const V& tools){
         if(const auto* loaded=tool.find("ark_loaded_by");loaded&&loaded->t==V::Str)fn.set("ark_loaded_by",*loaded);
         functions.arr.push_back(std::move(fn));
     }
-    compactSharedCommandHelp(functions,"parameters");return functions;
+    compactSharedCommandHelp(functions,"parameters");leanCommandSchemas090B(functions,"parameters");return functions;
 }
 // 083D CLI session start: one projection with the session threshold (window
 // half of it); force rolls up even below the threshold (compaction restart).
