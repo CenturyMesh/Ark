@@ -11,6 +11,10 @@ Single and Parallel retain their existing behavior.
 The specialist receives a local brief, editable/read-only resource identities,
 source revision and optional acceptance checks. It does not inherit the global
 user prompt, images, sibling conversations or automatic global progress feeds.
+Since 093D the lead can attach the user's reference images with
+`share_image:true` on `assign`; the user's words are still not forwarded. The
+specialist can look at its private part with `snapshot` (inline only) and check
+it with `collision_inspect{scope:"design"}`.
 Each assignment starts a fresh private conversation; lifetime provider usage
 and request-byte accounting remain cumulative. Existing per-role model/effort
 settings are preserved. No cheaper model or turn/token budget is inferred.

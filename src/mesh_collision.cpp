@@ -135,4 +135,68 @@ V inspectMeshCollision(const Mesh& meshA,const Mat4& aWorld,const Mesh& meshB,co
     result.set("containment_method",V::makeStr("connected_component_representatives_and_oriented_solid_angle_winding"));result.set("containment_assumes_no_self_intersections",V::makeBool(true));result.set("self_intersections_checked",V::makeBool(false));
     result.set("trajectory_checked",V::makeBool(false));result.set("response_dynamics_checked",V::makeBool(false));result.set("complete",V::makeBool(true));return result;
 }
+struct PlacedTriangles::Data {Shape shape;bool closed=false;};
+PlacedTriangles::PlacedTriangles(const Mesh& mesh,const Mat4& world,const std::vector<u32>* subset,const bool* known){
+    auto data=std::make_shared<Data>();auto& shape=data->shape;const size_t count=subset?subset->size():mesh.triCount();
+    for(size_t k=0;k<count;++k){const size_t i=subset?(*subset)[k]:k;Triangle triangle;for(size_t j=0;j<3;++j){const size_t v=(size_t)mesh.idx[3*i+j]*3;triangle.p[j]=world.transformPoint({mesh.pos[v],mesh.pos[v+1],mesh.pos[v+2]});triangle.box.add(triangle.p[j]);}
+        const Vec3 e0=triangle.p[1]-triangle.p[0],e1=triangle.p[2]-triangle.p[0],e2=triangle.p[2]-triangle.p[1];if(!(e0.cross(e1).lensq()>1e-24*std::max(1.,e0.lensq()*e1.lensq()))||!(e0.lensq()>0)||!(e1.lensq()>0)||!(e2.lensq()>0))continue;
+        triangle.center=(triangle.p[0]+triangle.p[1]+triangle.p[2])/3.;shape.box.add(triangle.box);shape.triangles.push_back(triangle);}
+    // Closed when every edge of the chosen triangles is shared by exactly two of
+    // them. Faces of one body carry identical edge points, so points are matched by value.
+    std::map<std::array<f32,3>,u32> points;std::map<std::pair<u32,u32>,int> edges;
+    if(known)data->closed=*known;else for(size_t k=0;k<count;++k){const size_t i=subset?(*subset)[k]:k;u32 corner[3];for(size_t j=0;j<3;++j){const size_t v=(size_t)mesh.idx[3*i+j]*3;corner[j]=points.emplace(std::array<f32,3>{mesh.pos[v]+0.f,mesh.pos[v+1]+0.f,mesh.pos[v+2]+0.f},(u32)points.size()).first->second;}
+        if(corner[0]==corner[1]||corner[1]==corner[2]||corner[0]==corner[2])continue;for(size_t j=0;j<3;++j)++edges[std::minmax(corner[j],corner[(j+1)%3])];}
+    if(!known)data->closed=!edges.empty()&&std::all_of(edges.begin(),edges.end(),[](const auto& edge){return edge.second==2;});
+    if(!shape.triangles.empty()){shape.order.resize(shape.triangles.size());std::iota(shape.order.begin(),shape.order.end(),0);shape.nodes.reserve(2*shape.triangles.size());buildNode(shape,0,shape.triangles.size());}
+    data_=std::move(data);
+}
+bool PlacedTriangles::closed() const{return data_->closed;}
+bool PlacedTriangles::empty() const{return data_->shape.triangles.empty();}
+AABB PlacedTriangles::bounds() const{AABB box;if(!empty()){box.grow(data_->shape.box.low);box.grow(data_->shape.box.high);}return box;}
+namespace {
+double boxGapSquared(const Box& a,const Box& b){double sum=0;for(const auto& [al,ah,bl,bh]:std::array<std::array<double,4>,3>{{{a.low.x,a.high.x,b.low.x,b.high.x},{a.low.y,a.high.y,b.low.y,b.high.y},{a.low.z,a.high.z,b.low.z,b.high.z}}}){const double d=std::max({0.,bl-ah,al-bh});sum+=d*d;}return sum;}
+double triangleGapSquared(const Triangle& a,const Triangle& b){
+    double best=1e300;for(size_t i=0;i<3;++i){if(segmentPierces(a.p[i],a.p[(i+1)%3],b)||segmentPierces(b.p[i],b.p[(i+1)%3],a))return 0;best=std::min({best,pointTriangleSquared(a.p[i],b),pointTriangleSquared(b.p[i],a)});}
+    for(size_t i=0;i<3;++i)for(size_t j=0;j<3;++j)best=std::min(best,segmentsSquared(a.p[i],a.p[(i+1)%3],b.p[j],b.p[(j+1)%3]));
+    return best;
+}
+double surfaceDistanceSquared(Vec3 p,const Shape& shape){
+    Box at;at.add(p);double best=1e300;std::vector<int> pending{0};
+    while(!pending.empty()){const Node& node=shape.nodes[(size_t)pending.back()];pending.pop_back();if(boxGapSquared(at,node.box)>=best)continue;
+        if(node.leaf())for(size_t i=node.start;i<node.start+node.count;++i)best=std::min(best,pointTriangleSquared(p,shape.triangles[shape.order[i]]));
+        else{const double left=boxGapSquared(at,shape.nodes[(size_t)node.left].box),right=boxGapSquared(at,shape.nodes[(size_t)node.right].box);if(left<right){pending.push_back(node.right);pending.push_back(node.left);}else{pending.push_back(node.left);pending.push_back(node.right);}}}
+    return best;
+}
+// Parity of the crossings of three oblique rays; two agreeing rays decide.
+bool insideShape(Vec3 p,const Shape& shape){
+    int votes=0;for(const Vec3 direction:{Vec3{.5377,.6123,.5796},Vec3{-.3011,.8437,.4443},Vec3{.7219,-.2954,-.6257}}){int crossings=0;std::vector<int> pending{0};
+        while(!pending.empty()){const Node& node=shape.nodes[(size_t)pending.back()];pending.pop_back();double low=0,high=1e300;const double o[3]={p.x,p.y,p.z},d[3]={direction.x,direction.y,direction.z},mn[3]={node.box.low.x,node.box.low.y,node.box.low.z},mx[3]={node.box.high.x,node.box.high.y,node.box.high.z};
+            for(int k=0;k<3;++k){double a=(mn[k]-o[k])/d[k],b=(mx[k]-o[k])/d[k];if(a>b)std::swap(a,b);low=std::max(low,a-1e-9);high=std::min(high,b+1e-9);}if(low>high)continue;
+            if(!node.leaf()){pending.push_back(node.left);pending.push_back(node.right);continue;}
+            for(size_t i=node.start;i<node.start+node.count;++i){const auto& t=shape.triangles[shape.order[i]].p;const Vec3 e1=t[1]-t[0],e2=t[2]-t[0],h=direction.cross(e2);const double det=e1.dot(h);if(std::fabs(det)<1e-14)continue;const Vec3 s=p-t[0];const double u=s.dot(h)/det;if(u<0||u>1)continue;const Vec3 q=s.cross(e1);const double v=direction.dot(q)/det;if(v<0||u+v>1)continue;if(e2.dot(q)/det>0)++crossings;}}
+        votes+=crossings%2;}
+    return votes>=2;
+}
+}
+double placedTriangleGap(const PlacedTriangles& first,const PlacedTriangles& second,double enough){
+    if(first.empty()||second.empty())return 1e300;const Shape& a=first.data().shape;const Shape& b=second.data().shape;double best=1e300;const double stop=enough*enough;
+    std::vector<std::pair<int,int>> pending{{0,0}};
+    while(!pending.empty()&&best>stop){const auto pair=pending.back();pending.pop_back();const Node& na=a.nodes[(size_t)pair.first];const Node& nb=b.nodes[(size_t)pair.second];if(boxGapSquared(na.box,nb.box)>=best)continue;
+        if(na.leaf()&&nb.leaf()){for(size_t i=na.start;i<na.start+na.count&&best>stop;++i)for(size_t j=nb.start;j<nb.start+nb.count;++j){const auto& ta=a.triangles[a.order[i]];const auto& tb=b.triangles[b.order[j]];if(boxGapSquared(ta.box,tb.box)<best)best=std::min(best,triangleGapSquared(ta,tb));}continue;}
+        // Nearest children last: they are taken first and tighten the bound early.
+        std::pair<int,int> one,two;if(nb.leaf()||(!na.leaf()&&na.count>=nb.count)){one={na.left,pair.second};two={na.right,pair.second};}else{one={pair.first,nb.left};two={pair.first,nb.right};}
+        auto gap=[&](std::pair<int,int> p){return boxGapSquared(a.nodes[(size_t)p.first].box,b.nodes[(size_t)p.second].box);};if(gap(one)<gap(two))std::swap(one,two);pending.push_back(one);pending.push_back(two);}
+    if(best>stop&&best>0){ // one part may lie wholly inside the other without touching its surface
+        if((second.data().closed&&insideShape(a.triangles.front().p[0],b))||(first.data().closed&&insideShape(b.triangles.front().p[0],a)))return 0;}
+    return std::sqrt(best);
+}
+double placedTriangleDepth(const PlacedTriangles& first,const PlacedTriangles& second){
+    double deepest=0;
+    auto side=[&](const PlacedTriangles& source,const PlacedTriangles& target){if(source.empty()||target.empty()||!target.data().closed)return;const Shape& a=source.data().shape;const Shape& b=target.data().shape;
+        // Bounded sampling: an even stride over large display meshes.
+        const size_t stride=1+a.triangles.size()/4000;
+        for(size_t i=0;i<a.triangles.size();i+=stride){const auto& t=a.triangles[i];if(!t.box.overlaps(b.box))continue;
+            for(const Vec3 p:{t.p[0],t.p[1],t.p[2],(t.p[0]+t.p[1])*.5,(t.p[1]+t.p[2])*.5,(t.p[2]+t.p[0])*.5,t.center}){Box at;at.add(p);if(!at.overlaps(b.box))continue;const double distance=surfaceDistanceSquared(p,b);if(distance>deepest&&insideShape(p,b))deepest=distance;}}};
+    side(first,second);side(second,first);return std::sqrt(deepest);
+}
 }

@@ -50,7 +50,14 @@ public:
     void beginBomTask(bool continuation=false);
     arkjson::Value bomTaskScope() const;
     void markBomAuthored(){bomAuthored_=true;}
-    void resetBomReview(){bomAuthored_=false;bomReview_={};bomTaskReview_={};bomTaskActive_=false;bomTaskBaseline_.clear();bomTaskError_.clear();bomInspectedHash_.clear();bomInspectedItems_.clear();bomInspectedRevision_=~u64(0);}
+    // 093D: remembers that the model received an image of the whole current
+    // design. A live viewport capture with nothing hidden counts as one.
+    void noteDesignShown();
+    // Host verdict before an agent run ends. Without audit: {needed}, whether
+    // this task changed the visible shape. With {audit,image_input}: allowed, or
+    // the findings to act on, once per shape and at most three times per task.
+    arkjson::Value designCompletionCheck(const arkjson::Value& request);
+    void resetBomReview(){bomAuthored_=false;bomReview_={};bomTaskReview_={};bomTaskActive_=false;bomTaskBaseline_.clear();bomTaskError_.clear();bomInspectedHash_.clear();bomInspectedItems_.clear();designTaskActive_=false;designTaskShape_.clear();designShown_.clear();designReminded_.clear();designReminders_=0;bomInspectedRevision_=~u64(0);}
     void observeBomInspection(const arkjson::Value& bom);
     static arkjson::Value tools(bool detailed=false);
     arkjson::Value preparePreview(const arkjson::Value& args);
@@ -89,6 +96,10 @@ private:
     std::string bomInspectedHash_;
     u64 bomInspectedRevision_=~u64(0);
     std::set<u64> bomInspectedItems_;
+    bool designTaskActive_=false;
+    std::string designTaskShape_;
+    std::set<std::string> designShown_,designReminded_;
+    int designReminders_=0;
     arkjson::Value contextGraphCache_;
     std::string contextGraphSource_;
     std::string contextGraphStamp_;

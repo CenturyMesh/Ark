@@ -38,6 +38,9 @@ std::vector<u64> motionCableFeatures(const Document&,const BakedMotionFrames&);
 // Evaluate only routes bound to changed occurrences, using the solved drag pose.
 std::map<u64,Mesh> previewMovedCables(const Document&,const std::vector<AssemblyPlacement>&,
                                     const std::set<u64>& movedNodes);
+// 093D: one cable swept between its ends at a pose; empty with the reason when
+// no valid route exists there.
+std::optional<Mesh> poseMovedCable(const Document&,u64 feature,const std::vector<AssemblyPlacement>&,std::string& reason);
 MotionCableDisplay prepareMotionCableDisplay(Document&,const BakedMotionFrames&,
     const std::atomic_bool& cancelled,const std::function<void(size_t,size_t)>& progress={});
 }

@@ -88,7 +88,9 @@ V compactToolReceipt(V value){
     return value;
 }
 V visualObservation(const std::string& tool,const V& args,V& receipt){
-    if(tool!="snapshot"&&tool!="visualize_render")return V{};
+    // 093D: a part specialist looks at its private document through team_part.
+    const auto shown=tool=="team_part"&&field(args,"action")=="query"?field(args,"tool"):tool;
+    if(shown!="snapshot"&&shown!="visualize_render"&&shown!="image_asset"&&shown!="agent_onboard")return V{};
     V content=receipt.find("content")?*receipt.find("content"):V::makeArr(),images=V::makeArr();
     if(content.t!=V::Arr)return V{};
     for(const auto& part:content.arr)if(field(part,"type")=="image")images.arr.push_back(part);
@@ -1234,7 +1236,8 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
             auto check=retryHooks.completionCheck();const auto* accepted=check.find("allowed");
             if(!accepted||accepted->t!=V::Bool)throw std::runtime_error("BOM completion verification unavailable; prior work retained");
             if(!accepted->b){
-                offerBomRecovery=true;auto issue=field(check,"error");if(issue.empty())issue="BOM review required";
+                const bool design=field(check,"kind")=="design"; // 093D: the finished design, not its BOM
+                if(!design)offerBomRecovery=true;auto issue=field(check,"error");if(issue.empty())issue="BOM review required";
                 const auto progress=field(check,"progress_key");const auto signature=progress.empty()?check.dump():progress;
                 V reminder=V::makeObj();reminder.set("role",V::makeStr("developer"));
                 reminder.set("content",V::makeStr(issue+(check.find("recovery")?"\nObserved BOM recovery (data, not an attestation): "+check.find("recovery")->dump():"")));
@@ -1248,7 +1251,7 @@ AssistantResult runAssistant(const AssistantConfig& config,const V& input,const 
                     V held=V::makeObj();held.set("role",V::makeStr("assistant"));held.set("content",V::makeStr(reply));appendHistory(held);if(history)history(result.conversation);
                 }else{
                     lastCompletionIssue=signature;if(history)history(result.conversation);
-                    emit(events,AssistantEvent::Status,"Reviewing BOM / resolving the reported missing fields");return false;
+                    emit(events,AssistantEvent::Status,design?"Checking the finished design":"Reviewing BOM / resolving the reported missing fields");return false;
                 }
             }else{auto qualification=field(check,"summary");if(!qualification.empty())reply+="\n\n"+qualification;}
         }

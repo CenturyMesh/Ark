@@ -108,4 +108,5 @@ std::vector<TopoDS_Shape> profileRegionFaces046B(const V& profile,V& receipt);
 std::string kernelVersion();
 int nativeThreadBudget(); // ARK_NATIVE_THREADS=1 disables parallel tessellation
 void configureNativeThreadBudget(int threads); // Idle, serialized worker request boundary only.
+void setFailureAdvice092(bool enabled); // Same boundary: bounded search after a rejected edge finish.
 }

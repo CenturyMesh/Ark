@@ -66,8 +66,19 @@ public:
 };
 // Own a copy of the calling thread's policy for a child evaluation task. The
 // scope on that task restores the pool thread's previous policy on every exit.
-struct NativeRequestControl {std::function<bool()> cancelled;unsigned limitMs=30000;};
+struct NativeRequestControl {std::function<bool()> cancelled;unsigned limitMs=30000;bool failureAdvice=false;};
 NativeRequestControl captureNativeRequestControl();
+// 092A: inside the scope a rejected fillet or chamfer may spend up to about one
+// second looking for a size that builds and names it in the error. Authoring
+// calls enable it; drags, solvers and samplers that expect failures do not.
+class NativeFailureAdviceScope {
+    bool previous;
+public:
+    explicit NativeFailureAdviceScope(bool enabled);
+    ~NativeFailureAdviceScope();
+    NativeFailureAdviceScope(const NativeFailureAdviceScope&)=delete;
+    NativeFailureAdviceScope& operator=(const NativeFailureAdviceScope&)=delete;
+};
 unsigned nativeRequestLimitMs(); // effective per-request limit on this thread
 // Read-only calling-thread phase: an isolated process has been resumed or its
 // resident request event signalled. False during cache lookup/shared admission.

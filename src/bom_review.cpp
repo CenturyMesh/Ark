@@ -1,5 +1,6 @@
 #include "ark/agent.hpp"
 #include "ark/bom.hpp"
+#include "ark/design_audit_093d.hpp"
 #include "ark/assembly.hpp"
 #include "ark/iteration_history.hpp"
 #include "ark/component_sources.hpp"
@@ -67,6 +68,7 @@ V recovery(const V& bom,bool inspectionCurrent,const std::set<u64>& inspected){
 }
 }
 void AgentSession::beginBomTask(bool continuation){
+    if(!continuation||!designTaskActive_){designTaskShape_=designShapeSignature(document);designTaskActive_=true;designReminded_.clear();designReminders_=0;}
     if(continuation&&bomTaskActive_)return;
     bomTaskReview_={};bomTaskBaseline_.clear();bomTaskActive_=false;bomTaskError_.clear();
     try{bomTaskBaseline_=taskDefinitions(document);bomTaskActive_=true;}catch(const std::exception& error){bomTaskError_=error.what();}

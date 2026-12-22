@@ -56,6 +56,9 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_CurveOn2Surfaces.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -565,11 +568,13 @@ gp_Dir outwardNormal(const TopoDS_Face& face,const gp_Pnt& probe){
     if(!props.IsNormalDefined())throw std::runtime_error("Adjacent face has no normal");
     gp_Dir normal=props.Normal();if(face.Orientation()==TopAbs_REVERSED)normal.Reverse();return normal;
 }
+#include "reference_errors_092a.inl"
+bool failureAdviceEnabled092=false;
 std::vector<TopoDS_Edge> chosenEdges(const TopoDS_Shape& shape,const V& request,const std::vector<Ref>& refs){
     if(const V* names=request.find("edges")){
         if(names->t!=V::Arr||names->arr.empty()||names->arr.size()>64)throw std::runtime_error("Fillet/chamfer needs 1..64 named edges");
         std::set<std::string> picked;std::vector<TopoDS_Edge> edges;
-        for(const auto& item:names->arr){if(item.t!=V::Str||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated edge name");bool found=false;for(const auto& ref:refs)if(ref.name==item.str){if(ref.kind!="edge"||!selectable(ref.status))throw std::runtime_error("Selected reference is not a bound edge");edges.push_back(TopoDS::Edge(ref.shape));found=true;break;}if(!found)throw std::runtime_error("Unknown semantic edge name");}
+        for(const auto& item:names->arr){if(item.t!=V::Str||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated edge name");edges.push_back(TopoDS::Edge(selectedReference092(refs,"edge",item.str)));}
         return edges;
     }
     const std::string selection=request.find("selection")?word(request,"selection"):"";
@@ -600,7 +605,7 @@ std::vector<TopoDS_Face> draftFaces(const TopoDS_Shape& shape,const V& request,c
     if(const V* names=request.find("faces")){
         if(names->t!=V::Arr||names->arr.empty()||names->arr.size()>64)throw std::runtime_error("Draft needs 1..64 named faces");
         std::set<std::string> picked;
-        for(const auto& item:names->arr){if(item.t!=V::Str||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated face name");bool found=false;for(const auto& ref:refs)if(ref.name==item.str){if(ref.kind!="face")throw std::runtime_error("Selected reference is not a face");if(!selectable(ref.status))throw std::runtime_error("Reference "+ref.name+" is "+ref.status+"; select a bound face");faces.push_back(TopoDS::Face(ref.shape));found=true;break;}if(!found)throw std::runtime_error("Unknown semantic face name");}
+        for(const auto& item:names->arr){if(item.t!=V::Str||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated face name");faces.push_back(TopoDS::Face(selectedReference092(refs,"face",item.str)));}
         return faces;
     }
     for(const TopoDS_Shape& item:shapes(shape,TopAbs_FACE)){
@@ -622,7 +627,7 @@ gp_Ax2 mirrorPlane(const V& request,const std::vector<Ref>& refs){
             if(surface.GetType()!=GeomAbs_Plane)throw std::runtime_error("Mirror face must be planar");
             gp_Pln plane=surface.Plane();return gp_Ax2(plane.Location(),plane.Axis().Direction());
         }
-        throw std::runtime_error("Unknown semantic face name");
+        unknownReference092(refs,"face",faceName->str);
     }
     if(const V* normal=request.find("normal")){
         gp_Pnt directionPoint=point(*normal,"mirror normal");gp_Vec axis(directionPoint.X(),directionPoint.Y(),directionPoint.Z());
@@ -733,6 +738,7 @@ V finishBodies(const TopoDS_Shape& shape,const std::vector<Ref>& refs){
 #include "solids_031b.inl"
 #include "curve_pattern_044b.inl"
 #include "solids_090b.inl"
+#include "shell_092a.inl"
 
 namespace {
 // Shared by native_solid union/cut/common and the in-worker boolean sequence.
@@ -783,9 +789,10 @@ V inspectProfileRegionsNative073(const V& profile){
     catch(const std::exception& error){const std::string reason=error.what();try{V plain=profile;plain.obj.erase(std::remove_if(plain.obj.begin(),plain.obj.end(),[](const auto& item){return item.first=="regions";}),plain.obj.end());const auto curve=profileCurveNative(plain);const auto wire=readBrep(word(curve,"brep_base64"));if(wire.ShapeType()==TopAbs_WIRE&&!BRep_Tool::IsClosed(wire)){out.set("status",V::makeStr("open"));out.set("open_chains_ignored",V::makeArr());return out;}}catch(...){}out.set("status",V::makeStr("invalid"));out.set("error",V::makeStr(reason));return out;}
 }
 
+void setFailureAdvice092(bool enabled){failureAdviceEnabled092=enabled;}
 V modelSolidNative(const V& request){return modelSolidWorkerResult(request,nullptr);}
 V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* channels){
-    const std::string op=word(request,"op");std::vector<Ref> refs;TopoDS_Shape result;bool many=request.find("result_mode")&&word(request,"result_mode")=="bodies",pattern044b=false;V patternReceipt;V extrusionReceipt=V::makeObj(),vertexReceipt=V::makeObj(),splitReceipt=V::makeObj();
+    const std::string op=word(request,"op");std::vector<Ref> refs;TopoDS_Shape result;bool many=request.find("result_mode")&&word(request,"result_mode")=="bodies",pattern044b=false;V patternReceipt;V extrusionReceipt=V::makeObj(),vertexReceipt=V::makeObj(),splitReceipt=V::makeObj(),shellReceipt;
     try{
     if(op=="reference_anchor"||op=="body_select")return withNativeVertexInventory(authoringSelection074(request));
     if(op=="vent"||op=="wood")return productPatternNative(request);
@@ -872,7 +879,9 @@ V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* chann
             const V* supplied=request.find("reference_namespace");if(!supplied)supplied=request.find("tool_namespace");
             result=booleanStep(op=="hole"?"cut":op,input,refs,tool,toolRefs,supplied);
         }else if(op=="fillet"||op=="chamfer"){
-            result=finishEdges031b(input,request,refs,splitReceipt);
+            const auto attempt=std::chrono::steady_clock::now();const auto original=failureAdviceEnabled092?refs:std::vector<Ref>{};
+            try{result=finishEdges031b(input,request,refs,splitReceipt);}
+            catch(const std::exception& error){const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-attempt).count();throw std::runtime_error(error.what()+edgeFinishAdvice092(input,request,original,ms,error.what()));}
         }else if(op=="split_surface"||op=="split_tool"){
             result=splitExact031b(input,request,refs,splitReceipt);many=true;
         }else if(op=="draft"){
@@ -894,8 +903,8 @@ V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* chann
             requireOneSolid(input,"Solid offset");const double distance=scalar(request,"distance");
             if(std::abs(distance)<=1e-6||std::abs(distance)>1e4)throw std::runtime_error("Solid offset distance must be nonzero and within 10000 mm");
             const auto join=request.find("join")?word(request,"join"):"intersection";if(join!="intersection"&&join!="arc")throw std::runtime_error("Solid offset join must be intersection or arc");
-            BRepOffsetAPI_MakeOffsetShape algorithm;algorithm.PerformByJoin(input,distance,1e-6,BRepOffset_Skin,false,false,join=="arc"?GeomAbs_Arc:GeomAbs_Intersection,true);
-            if(!algorithm.IsDone()||algorithm.Shape().IsNull())throw std::runtime_error("Solid offset failed");result=algorithm.Shape();requireOneSolid(result,"Offset result");refs=propagated(refs,result,algorithm);
+            Offset092 offset;offsetBody092(offset,input,distance,join=="arc"?GeomAbs_Arc:GeomAbs_Intersection,"Solid offset");
+            result=offset.solid;refs=propagated(refs,result,offset.algorithm);
         }else if(op=="shell"){
             requireOneSolid(input,"Shell");
             double thickness=scalar(request,"thickness");if(!(std::abs(thickness)>1e-6))throw std::runtime_error("Shell thickness must be nonzero");
@@ -903,17 +912,14 @@ V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* chann
             if(const V* names=request.find("faces")){
                 if(names->t!=V::Arr||names->arr.size()>64)throw std::runtime_error("Shell openings need 0..64 named faces");
                 std::set<std::string> picked;
-                for(const auto& item:names->arr){if(item.t!=V::Str||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated face name");bool found=false;for(const auto& ref:refs)if(ref.name==item.str){if(ref.kind!="face"||!selectable(ref.status))throw std::runtime_error("Selected reference is not a bound face");bool same=false;for(NCollection_List<TopoDS_Shape>::Iterator it(opening);it.More();it.Next())if(it.Value().IsSame(ref.shape))same=true;if(!same)opening.Append(ref.shape);found=true;break;}if(!found)throw std::runtime_error("Unknown semantic face name");}
+                for(const auto& item:names->arr){if(item.t!=V::Str||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated face name");const auto selected=selectedReference092(refs,"face",item.str);bool same=false;for(NCollection_List<TopoDS_Shape>::Iterator it(opening);it.More();it.Next())if(it.Value().IsSame(selected))same=true;if(!same)opening.Append(selected);}
             }
-            BRepOffsetAPI_MakeThickSolid algorithm;
-            algorithm.MakeThickSolidByJoin(input,opening,thickness,1e-4,BRepOffset_Skin,false,false,GeomAbs_Arc,false);
-            algorithm.Build();if(!algorithm.IsDone())throw std::runtime_error("Native shell failed");
-            result=algorithm.Shape();refs=propagated(refs,result,algorithm);
+            result=shellBody092(input,opening,thickness,refs,shellReceipt);
         }else if(op=="transform"){
             result=rigidlyPlaced(input,request,refs);
         }else throw std::runtime_error("Unknown native solid operation");
     }
-    V output=pattern044b?finishCurvePattern044b(result,refs,patternReceipt):many?finishBodies(result,refs):finish(result,refs,channels);if(request.find("result_mode"))output=bodyInventory074(std::move(output),result);if(op=="extrude"){V report=need(output,"report");report.set("extrusion",extrusionReceipt);output.set("report",report);}if(op=="vertex_pull"){V report=need(output,"report");report.set("vertex_pull",vertexReceipt);report.set("self_intersections_checked",V::makeBool(true));output.set("report",report);}if(op=="split_line"){V report=need(output,"report");report.set("split_line",splitReceipt);report.set("area_mm2",need(splitReceipt,"result_area_mm2"));output.set("report",report);}if(op=="split_plane"||op=="split_surface"||op=="split_tool"||op=="fillet"||op=="chamfer"){V report=need(output,"report");report.set(op=="fillet"||op=="chamfer"?"edge_finish":"split",splitReceipt);output.set("report",report);}return output;
+    V output=pattern044b?finishCurvePattern044b(result,refs,patternReceipt):many?finishBodies(result,refs):finish(result,refs,channels);if(request.find("result_mode"))output=bodyInventory074(std::move(output),result);if(op=="extrude"){V report=need(output,"report");report.set("extrusion",extrusionReceipt);output.set("report",report);}if(shellReceipt.t==V::Obj){V report=need(output,"report");report.set("shell",shellReceipt);output.set("report",report);}if(op=="vertex_pull"){V report=need(output,"report");report.set("vertex_pull",vertexReceipt);report.set("self_intersections_checked",V::makeBool(true));output.set("report",report);}if(op=="split_line"){V report=need(output,"report");report.set("split_line",splitReceipt);report.set("area_mm2",need(splitReceipt,"result_area_mm2"));output.set("report",report);}if(op=="split_plane"||op=="split_surface"||op=="split_tool"||op=="fillet"||op=="chamfer"){V report=need(output,"report");report.set(op=="fillet"||op=="chamfer"?"edge_finish":"split",splitReceipt);output.set("report",report);}return output;
     }
     catch(const std::exception& error){
         std::string context="Native "+op;
@@ -999,7 +1005,7 @@ int semanticFaceIndexNative(const V& request){
         if(ref.kind!="face")throw std::runtime_error("Surface extraction requires a semantic face, not an edge or axis");
         const int index=indexOf(shape,ref.shape,TopAbs_FACE);if(index<0)throw std::runtime_error("Semantic face is not bound to the source");return index;
     }
-    throw std::runtime_error("Unknown semantic face: "+name);
+    throw std::runtime_error("Unknown semantic face: "+name+availableReferences092(refs,"face"));
 }
 // 090B edge_curve: digest-bound semantic edge names -> current explorer indices.
 V semanticEdgeIndicesNative090B(const V& request){
@@ -1010,7 +1016,7 @@ V semanticEdgeIndicesNative090B(const V& request){
     for(const auto& item:names.arr){
         if(item.t!=V::Str||item.str.empty()||!picked.insert(item.str).second)throw std::runtime_error("Invalid or repeated edge name");
         const Ref* found=nullptr;for(const auto& ref:refs)if(ref.name==item.str)found=&ref;
-        if(!found)throw std::runtime_error("Unknown semantic edge: "+item.str);
+        if(!found)throw std::runtime_error("Unknown semantic edge: "+item.str+availableReferences092(refs,"edge"));
         if(found->kind!="edge")throw std::runtime_error("Reference "+item.str+" is a "+found->kind+", not an edge");
         if(!selectable(found->status)||found->shape.IsNull())throw std::runtime_error("Reference "+item.str+" is "+found->status+"; select a bound edge");
         const int index=indexOf(shape,found->shape,TopAbs_EDGE);if(index<0)throw std::runtime_error("Semantic edge is not bound to the source");out.arr.push_back(V::makeNum(index));
@@ -1026,7 +1032,7 @@ V referenceFrameNative(const V& request){
         else if(std::abs(z.Dot(x))>.95)x=gp_Dir(0,1,0);gp_Vec projected=gp_Vec(x)-gp_Vec(z)*z.Dot(x);if(projected.Magnitude()<1e-10)throw std::runtime_error("Reference frame axis degeneracy");x=gp_Dir(projected);gp_Dir y(gp_Vec(z).Crossed(gp_Vec(x)));
         V frameValue=V::makeArr();for(double value:{x.X(),x.Y(),x.Z(),0.,y.X(),y.Y(),y.Z(),0.,z.X(),z.Y(),z.Z(),0.,p.X(),p.Y(),p.Z(),1.})frameValue.arr.push_back(V::makeNum(value));
         V output=V::makeObj(),evidence=V::makeObj();output.set("frame",frameValue);output.set("kind",V::makeStr(ref.kind));if(auto radius=d.find("radius"))output.set("radius",*radius);evidence.set("name",V::makeStr(name));evidence.set("kind",V::makeStr(ref.kind));evidence.set("brep_sha256",V::makeStr(digest(encoded.str)));V indices=V::makeArr();indices.arr.push_back(V::makeNum(indexOf(shape,ref.shape,refType(ref.kind))));evidence.set("indices",indices);output.set("evidence",evidence);return output;
-    }throw std::runtime_error("Unknown semantic reference: "+name);
+    }throw std::runtime_error("Unknown semantic reference: "+name+availableReferences092(refs,"face")+availableReferences092(refs,"edge"));
 }
 
 std::string faceNear(const std::vector<Ref>& refs,const gp_Pnt& partPoint){

@@ -86,12 +86,16 @@ void hardSurfaceReceipt(){
     check(!reply.find("isError")->b&&s.document.evalBodies.size()==1,"Notched tube fixture evaluates");
     reply=s.call("snapshot",json(R"({"view":"iso"})"));check(!reply.find("isError")->b,"Notched tube snapshot succeeds");const auto& evidence=*reply.find("structuredContent")->find("visual_evidence");
     check(evidence.find("shading")->str==kShading&&evidence.find("appearance_scope")->str=="triplanar_textures_procedural_patterns_surface_stamps_no_bump_no_plane_stamps","Snapshot receipt states lighting once, in shading");
-    const auto tool=toolImage(reply);const auto& body=s.document.evalBodies.front();const auto mesh=body.tessellate(s.document.tessOpt);const auto box=mesh.computeBBox();
+    const auto& body=s.document.evalBodies.front();const auto mesh=body.tessellate(s.document.tessOpt);const auto box=mesh.computeBBox();
     SnapCam iso;iso.useTarget=iso.useDirection=true;iso.target=box.center();iso.dist=std::max(box.diagonal()*1.7,1.);iso.direction=Vec3{1,-1,.8}.normalized();iso.up={0,0,1};
-    SnapshotAppearanceOptions044B options;auto styles=snapshotBodyMaterials(s.document,body,mesh,&options);const auto flat=renderSnapshot(mesh,tool.w,tool.h,iso,styles);for(auto& style:styles)style.smoothShading=true;const auto smooth=renderSnapshot(mesh,tool.w,tool.h,iso,styles);
-    size_t same=0,bent=0;for(size_t p=0;p<(size_t)tool.w*tool.h;++p){same+=tool.rgba[p*4]==flat.px[p*3]&&tool.rgba[p*4+1]==flat.px[p*3+1]&&tool.rgba[p*4+2]==flat.px[p*3+2];bent+=flat.px[p*3]!=smooth.px[p*3]||flat.px[p*3+1]!=smooth.px[p*3+1]||flat.px[p*3+2]!=smooth.px[p*3+2];}
+    SnapshotAppearanceOptions044B options;auto styles=snapshotBodyMaterials(s.document,body,mesh,&options);const auto flat=renderSnapshot(mesh,1024,640,iso,styles);for(auto& style:styles)style.smoothShading=true;const auto smooth=renderSnapshot(mesh,1024,640,iso,styles);
+    size_t bent=0;for(size_t p=0;p<(size_t)1024*640;++p)bent+=flat.px[p*3]!=smooth.px[p*3]||flat.px[p*3+1]!=smooth.px[p*3+1]||flat.px[p*3+2]!=smooth.px[p*3+2];
     check(mesh.nrm.size()==mesh.pos.size()&&bent>100,"Averaged normals would bend the notched tube's flat faces");
-    check(same==(size_t)tool.w*tool.h,"Notched tube snapshot keeps Studio's hard-surface pixels");
+    // 093D: the tool draws with its own renderer; one flat wall seen square on keeps one tone along its middle.
+    reply=s.call("snapshot",json(R"({"view":"front"})"));check(!reply.find("isError")->b,"Notched tube front view succeeds");const auto tool=toolImage(reply);int first=tool.w,last=0;const int row=tool.h/2;auto pixel=[&](int x){return &tool.rgba[((size_t)row*tool.w+x)*4];};
+    for(int x=0;x<tool.w;++x)if(std::abs((int)pixel(x)[0]-(int)pixel(2)[0])>30){first=std::min(first,x);last=std::max(last,x);}
+    check(last-first>tool.w/2,"The front view shows the tube wall across the image");int low=255,high=0;for(int x=first+(last-first)/8;x<first+(last-first)/4;++x){low=std::min(low,(int)pixel(x)[0]);high=std::max(high,(int)pixel(x)[0]);}
+    check(high-low<=1,"A flat notched-tube wall keeps one tone");
 }
 #ifdef ARK_CONTRACTS_NATIVE_TESTS
 // The snapshot tool lights exact bodies smoothly and keeps legacy sampled
@@ -107,7 +111,9 @@ void nativeSmoothShading(){
         const auto image=toolImage(reply);tool[i]=columnSteps(image.rgba.data(),image.w,image.h,4);
         const auto mesh=s.document.evalBodies[i].tessellate(s.document.tessOpt);const auto baseline=renderSnapshot(mesh,1024,640,front,std::vector<SnapshotMaterial>(mesh.triCount()));flat[i]=columnSteps(baseline.px.data(),baseline.w,baseline.h,3);}
     check(flat[1].jumps>=3&&tool[1].jumps==0,"Exact curved body is lit with interpolated normals, without its mesh facet steps");
-    check(tool[0].jumps>=2&&tool[0].jumps==flat[0].jumps&&tool[0].largest>=2*tool[1].largest,"Legacy sampled extrusion stays faceted, as Studio draws it");
+    // 093D: the tool averages four samples per pixel, so a facet step may spread over two pixels.
+    if(!(tool[0].jumps>=2&&flat[0].jumps>=2&&tool[0].largest>=2*tool[1].largest))std::cerr<<"facets tool "<<tool[0].jumps<<"/"<<tool[0].largest<<" flat "<<flat[0].jumps<<"/"<<flat[0].largest<<" smooth "<<tool[1].jumps<<"/"<<tool[1].largest<<"\n";
+    check(tool[0].jumps>=2&&flat[0].jumps>=2&&tool[0].largest>=2*tool[1].largest,"Legacy sampled extrusion stays faceted, as Studio draws it");
 }
 void nativeFaces(){
     AgentSession s;auto reply=s.call("doc_apply",json(R"({"expected_revision":0,"commands":[{"op":"feature.add","type":"native_solid","native":{"op":"box"},"p":{"width":2,"depth":3,"height":4},"appearance":{"base_color":[1,0,0]}}]})"));
