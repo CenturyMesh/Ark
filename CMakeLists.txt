@@ -58,7 +58,7 @@ add_library(ark STATIC
   src/authoring_024b.cpp src/media_authoring.cpp src/appearance_024b.cpp src/plane_sections_024b.cpp
   src/authoring_023b.cpp src/cad_import.cpp src/holes_orchestrator.cpp src/design_containers.cpp
   src/parametric_components.cpp src/parametric_programs.cpp
-  src/geometry_nodes_078b.cpp
+  src/geometry_nodes_078b.cpp src/feature_fields_094d.cpp
   src/design_variants.cpp src/design_review.cpp
   src/surface_quality_068b.cpp src/surface_network_068b.cpp src/surface_operations_068b.cpp src/surface_offset_068b.cpp
   src/design_disciplines.cpp
@@ -226,6 +226,11 @@ if(ARK_WITH_OCCT)
   target_link_libraries(ark-surface-network-native-068b-tests PRIVATE ark-occt ark)
   add_test(NAME surface-network-native-068b COMMAND ark-surface-network-native-068b-tests)
   set_tests_properties(surface-network-native-068b PROPERTIES TIMEOUT 240)
+  add_executable(ark-feature-fields-094d-tests tests/feature_fields_094d_tests.cpp)
+  target_link_libraries(ark-feature-fields-094d-tests PRIVATE ark)
+  add_dependencies(ark-feature-fields-094d-tests ark-occt-worker)
+  add_test(NAME feature-fields-094d COMMAND ark-feature-fields-094d-tests "${CMAKE_CURRENT_SOURCE_DIR}/examples")
+  set_tests_properties(feature-fields-094d PROPERTIES TIMEOUT 180)
   foreach(feature design_variants design_review)
     add_executable(ark-${feature}-tests tests/${feature}_tests.cpp)
     target_link_libraries(ark-${feature}-tests PRIVATE ark)
