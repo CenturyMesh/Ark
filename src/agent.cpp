@@ -1466,10 +1466,10 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
             // compiled program is a saved recipe: it still publishes, with the finding
             // in the receipt when its source is new here and silently when it only
             // recompiles the source this document already holds.
-            auto requireReadFields=[&](const Feature& feature,const V& command,const Feature* before){
-                const auto unused=unusedFeatureFields(feature,command,before);if(unused.empty())return;
+            auto reportUnused=[&](const std::string& unused,const V& command,const std::string& name){
+                if(unused.empty())return;
                 const int run=parametricProgramRun(document,commands,command);if(!run)throw std::runtime_error(unused);
-                if(run==1){V row=V::makeObj();row.set("command_index",V::makeNum((double)commandIndex));row.set("name",V::makeStr(feature.name));row.set("finding",V::makeStr(unused));unusedParameters.arr.push_back(row);}
+                if(run==1){V row=V::makeObj();row.set("command_index",V::makeNum((double)commandIndex));row.set("name",V::makeStr(name));row.set("finding",V::makeStr(unused));unusedParameters.arr.push_back(row);}
             };
             for(auto& c:commands.arr){
                 applying=true;commandIndex=(size_t)(&c-commands.arr.data());commandOp=c.find("op")?c.find("op")->asStr():"";
@@ -1534,7 +1534,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(auto n=c.find("notches"))notches(f,*n);
                     if(auto spec=c.find("native")){nativeSpecAllowed(f.type,*spec);f.nativeSpec=*spec;}
                     else if(isNativeFeature(f.type)||f.type==FeatureType::Suspension||f.type==FeatureType::MeshEdit)f.nativeSpec=V::makeObj();
-                    requireReadFields(f,c,nullptr);
+                    reportUnused(unusedFeatureFields(f,c,nullptr),c,f.name);
                     if(auto mesh=c.find("mesh")){if(f.type!=FeatureType::MeshBody||mesh->t!=V::Obj)throw std::runtime_error("mesh is only valid as an object on mesh_body");f.sourceData=*mesh;}
                     if(const auto* edit=c.find("mesh_edit")){if(c.find("native")||f.type!=FeatureType::MeshEdit||edit->t!=V::Obj)throw std::runtime_error("mesh_edit selection must be an object on mesh_edit, without another native field");f.nativeSpec=*edit;}
                     if(f.type==FeatureType::MeshBody&&f.sourceData.t!=V::Obj)throw std::runtime_error("mesh_body requires mesh:{positions,indices}");
@@ -1555,6 +1555,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                             }
                         }
                     }
+                    reportUnused(unusedCommandFields(c,&f),c,f.name);
                     created.arr.push_back(V::makeNum((double)next.addFeature(std::move(f))));
                 }
                 else if(op=="feature.edit"){
@@ -1579,7 +1580,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(auto b=c.find("bends"))bends(*f,*b);
                     if(auto n=c.find("notches"))notches(*f,*n);
                     if(auto spec=c.find("native")){nativeSpecAllowed(f->type,*spec);f->nativeSpec=*spec;}
-                    requireReadFields(*f,c,&stored);
+                    reportUnused(unusedFeatureFields(*f,c,&stored),c,f->name);
                     if(auto mesh=c.find("mesh")){if(f->type!=FeatureType::MeshBody||mesh->t!=V::Obj)throw std::runtime_error("mesh is only valid as an object on mesh_body");f->sourceData=*mesh;}
                     if(const auto* edit=c.find("mesh_edit")){if(c.find("native")||f->type!=FeatureType::MeshEdit||edit->t!=V::Obj)throw std::runtime_error("mesh_edit selection must be an object on mesh_edit, without another native field");f->nativeSpec=*edit;}
                     if(c.find("name"))f->name=str(c,"name");
@@ -1588,6 +1589,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(const auto* patch=c.find("part_patch")){f->part=patchPartMetadata(f->part,*patch);if(next.bomDocumentId.empty())next.bomDocumentId=newBomDocumentId();}
                     if(const auto* classification=c.find("classification"))f->classification=classification->isNull()?V{}:validateClassification(*classification);
                     if(auto flag=c.find("suppressed")){if(flag->t!=V::Bool)throw std::runtime_error("suppressed must be boolean");f->suppressed=flag->b;}
+                    reportUnused(unusedCommandFields(c,f),c,f->name);
                 }
                 else if(op=="feature.remove"){const auto target=featureRef(next,field(c,"id"));if(target==next.historyTip)throw std::runtime_error("Resume full history before removing its rollback tip");if(!next.remove(target))throw std::runtime_error("Feature not found");}
                 else if(op=="canvas.set"||op=="canvas.remove"){
@@ -1657,6 +1659,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(op=="assembly.edit")editNode(*it,c,next);else next.assembly.erase(it);
                 }
                 else throw std::runtime_error("Unknown operation: "+op);
+                if(op!="feature.add"&&op!="feature.edit")reportUnused(unusedCommandFields(c,nullptr),c,c.find("name")?c.find("name")->asStr():op);
             }
             applying=false;
             validateHudTransition(document,next);

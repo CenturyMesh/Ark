@@ -164,6 +164,7 @@ bool placementKey(const std::string& key){
         "center","centre","location","translate","translation","offset","rotate","rotation","orientation","frame","transform","plane","datum"};
     return keys.count(key)!=0;
 }
+const char* placeFeature(){return "To position the result add native_solid native:{op:\"transform\"} with inputs:[this feature] and p:{tx,ty,tz,rx,ry,rz}, draw its sketch on a datum placed with plane.set, or place the part with assembly.add p:{tx,ty,tz,rx,ry,rz}.";}
 // The cutter of a hole: solidFeatureRequest places it and occt cutter() shapes
 // it. A position without a datum plane would leave the hole at the origin.
 std::string unusedCutterFields(const V& cutter,const V* stored){
@@ -220,8 +221,50 @@ std::string unusedFeatureFields(const Feature& feature,const V& command,const Fe
     if(!fields.note.empty())message+=" "+fields.note;
     if(!moved.empty())message+=" "+moved+".";
     const bool places=label=="native_solid transform"||feature.type==FeatureType::Transform;
-    if(placement&&!places)message+=" To position the result add native_solid native:{op:\"transform\"} with inputs:[this feature] and p:{tx,ty,tz,rx,ry,rz}, draw its sketch on a datum placed with plane.set, or place the part with assembly.add p:{tx,ty,tz,rx,ry,rz}.";
+    if(placement&&!places)message+=std::string(" ")+placeFeature();
     if(stored)message+=" p_remove clears a key already stored on the feature.";
+    return message;
+}
+
+// Fields each doc_apply branch reads (agent.cpp dispatch, editNode, assembly_io
+// editMate). Operations without a row are not checked.
+std::string unusedCommandFields(const V& command,const Feature* feature){
+    static const std::map<std::string,Keys> read{
+        {"feature.add",{"type","name","p","native","inputs","mode","bends","notches","mesh","mesh_edit","scan","material","appearance","manufacturing","part","classification"}},
+        {"feature.edit",{"id","name","p","p_remove","native","inputs","suppressed","bends","notches","mesh","mesh_edit","material","appearance","manufacturing","part","part_patch","classification"}},
+        {"assembly.add",{"feature","name","parent","p","fixed","visible","pattern","classification"}},
+        {"assembly.edit",{"id","feature","name","parent","p","fixed","visible","pattern","classification"}},
+        {"mate.add",{"type","a","b","reference_a","reference_b","fraction_a","fraction_b","value","limits","motion"}},
+        {"mate.edit",{"id","type","a","b","reference_a","reference_b","fraction_a","fraction_b","value","limits","motion"}},
+        {"plane.set",{"name","parent","kind","support","p"}},
+        {"sketch.set",{"name","sketch","owner_feature"}},
+        {"param.set",{"name","expr","hud"}},
+        {"material.set",{"name","density","density_kg_m3","physical","appearance"}}};
+    const std::string op=text(command.find("op"));const auto found=read.find(op);if(found==read.end())return {};
+    if(std::all_of(command.obj.begin(),command.obj.end(),[&](const auto& item){return item.first=="op"||listed(found->second,item.first);}))return {};
+    const auto split=op.find('.');const std::string family=op.substr(0,split);
+    const auto sibling=read.find(family+(op.substr(split)==".add"?".edit":".add"));
+    Fields fields;std::string label;const bool known=feature&&acceptedFields(*feature,fields,label);
+    std::string names,moved;bool placement=false;
+    for(const auto& [key,value]:command.obj){
+        if(key=="op"||listed(found->second,key))continue;
+        FeatureType type;const bool retype=op=="feature.edit"&&key=="type";
+        if(retype&&feature&&featureTypeFromName(text(&value),type)&&type==feature->type)continue; // restates the stored type
+        names+=(names.empty()?"":", ")+key;
+        const bool inP=known&&(listed(fields.p,key)||listed(fields.either,key)),inNative=known&&fields.checkNative&&listed(fields.native,key);
+        if(retype)moved+=" The type of a feature is fixed; add a new feature instead.";
+        else if(inP||(feature&&key=="density"))moved+=" "+key+" belongs in p.";
+        else if(inNative)moved+=" "+key+" belongs in native.";
+        else if(sibling!=read.end()&&listed(sibling->second,key))moved+=" "+key+" is read by "+sibling->first+" only.";
+        else placement|=placementKey(key);
+    }
+    if(names.empty())return {};
+    std::string message="Unused parameter: "+op+" does not read the command field "+names+". Beside op it reads "+join(found->second)+"."+moved;
+    if(!placement)return message;
+    if(family=="feature")message+=std::string(" ")+placeFeature();
+    if(family=="assembly")message+=" An instance is placed with p:{tx,ty,tz,rx,ry,rz}.";
+    if(family=="plane")message+=" A datum is placed with p:{ox,oy,oz,rx,ry,rz}.";
+    if(family=="sketch")message+=" A sketch lies on the datum named in sketch.plane; plane.set places a datum.";
     return message;
 }
 }

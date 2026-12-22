@@ -15,4 +15,10 @@ namespace ark {
 //
 // Authoring only. Opening and evaluating a document never call this.
 std::string unusedFeatureFields(const Feature& feature,const arkjson::Value& command,const Feature* before);
+
+// The same report for fields of the command itself, such as position beside p.
+// feature is the resulting definition for feature.add and feature.edit, used to
+// say that a misplaced key belongs in p or native; null for other operations.
+// Empty for an operation whose fields are not listed.
+std::string unusedCommandFields(const arkjson::Value& command,const Feature* feature);
 }

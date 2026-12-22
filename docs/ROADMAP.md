@@ -1,6 +1,6 @@
 # ARK roadmap A–G
 
-094D (**A.03/D.02 — Parcial**): a `p` or `native` key that a feature operation never reads is refused when a command authors it, naming the keys it reads and how to place a body, instead of being ignored under a success receipt. Saved documents and programs that hold one still open and evaluate. [Iteration and verification](iterations/094D.md)
+094D (**A.03/D.02 — Parcial**): a `p` or `native` key that a feature operation never reads, or a command field that the command never reads, is refused when authored, naming the keys it reads and how to place a body, instead of being ignored under a success receipt. Saved documents and programs that hold one still open and evaluate. [Iteration and verification](iterations/094D.md)
 
 091D (**D.02/D.04/F.03 — Parcial**, issue #72): the assistant composer takes pasted and dropped images for discussion (bounded like snapshots in the context cycle), several selected objects as structured references, a voice prompt (local Windows recognizer, or connector transcription only with consent for the host) and a first-run choice of OpenAI, Claude or API key. Offline local evidence only; first published binary that also contains 090B. [Contract and evidence](ASSISTANT_CHAT_INPUT.md) and [iteration](iterations/091D.md)
 

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <vector>
 
 using namespace ark;
 using V=arkjson::Value;
@@ -23,7 +24,7 @@ double volume(const AgentSession& session,size_t body=0){return session.document
 V bounds(const AgentSession& session,size_t body=0){return *session.document.evalBodies.at(body).nativeData.find("report")->find("bounds_mm");}
 
 // Rejected through both tools, naming every fragment, with the document as it was.
-std::string refused(AgentSession& session,const std::string& commands,std::initializer_list<const char*> fragments){
+std::string refused(AgentSession& session,const std::string& commands,const std::vector<const char*>& fragments){
     const auto before=documentToJson(session.document);const auto revision=session.revision;
     const auto reply=session.call("doc_apply",request(session,commands));const auto& data=*reply.find("structuredContent");
     check(reply.find("isError")->b,"Unused key must be refused: "+commands);
@@ -67,7 +68,7 @@ void otherOperations(){
         {"op":"sketch.set","name":"Outline","sketch":{"plane":"XY","entities":[{"kind":"circle","name":"c","dof":[0,0,6]}],"constraints":[]}},
         {"op":"feature.add","type":"native_solid","name":"Stock","native":{"op":"box"},"p":{"width":30,"depth":20,"height":10}},
         {"op":"feature.add","type":"native_solid","name":"Tool","native":{"op":"cylinder"},"p":{"radius":3,"height":30}}])");
-    struct Case {const char* command;std::initializer_list<const char*> fragments;};
+    struct Case {const char* command;std::vector<const char*> fragments;};
     for(const auto& item:std::vector<Case>{
         {R"({"type":"native_solid","native":{"op":"extrude"},"p":{"sketch":"Outline","depth":5,"plane":"XZ"}})",{"extrude does not read p.plane","sketch","plane.set"}},
         {R"({"type":"native_solid","native":{"op":"extrude"},"p":{"sketch":"Outline","depth":5,"distance":9}})",{"p.distance","depth, direction, symmetric, start_offset, thickness, sketch"}},
@@ -115,6 +116,39 @@ void edits(){
     check(std::abs(volume(session)-60)<1e-6,"A read key still edits the body");
 }
 
+// Fields of the command itself, beside p and native.
+void commandFields(){
+    AgentSession session;apply(session,R"([
+        {"op":"feature.add","type":"native_solid","name":"Box","native":{"op":"box"},"p":{"width":2,"depth":3,"height":4}},
+        {"op":"feature.add","type":"native_solid","name":"Pin","native":{"op":"cylinder"},"p":{"radius":1,"height":4}},
+        {"op":"assembly.add","name":"One","feature":"Box","fixed":true},{"op":"assembly.add","name":"Two","feature":"Pin"},
+        {"op":"mate.add","a":"One","b":"Two","type":"rigid","reference_a":"origin","reference_b":"origin"}])");
+    struct Case {const char* command;std::vector<const char*> fragments;};
+    for(const auto& item:std::vector<Case>{
+        {R"({"op":"feature.add","type":"native_solid","name":"A","native":{"op":"box"},"p":{"width":1,"depth":1,"height":1},"position":[5,0,0]})",{"feature.add does not read the command field position","type, name, p, native, inputs","op:\"transform\"","assembly.add"}},
+        {R"({"op":"feature.add","type":"box","name":"A","dx":5,"dy":5,"dz":5})",{"command field dx, dy, dz","dx belongs in p.","dz belongs in p."}},
+        {R"({"op":"feature.add","type":"native_solid","name":"A","inputs":["Box"],"native":{"op":"shell"},"p":{"thickness":-0.2},"faces":["z_max"]})",{"faces belongs in native."}},
+        {R"({"op":"feature.add","type":"box","name":"A","suppressed":true})",{"suppressed is read by feature.edit only."}},
+        {R"({"op":"feature.add","type":"box","name":"A","density":7.8})",{"density belongs in p."}},
+        {R"({"op":"feature.edit","id":"Box","width":9})",{"feature.edit does not read the command field width","width belongs in p."}},
+        {R"({"op":"feature.edit","id":"Box","type":"cylinder"})",{"type of a feature is fixed"}},
+        {R"({"op":"feature.edit","id":"Box","mode":1})",{"mode is read by feature.add only."}},
+        {R"({"op":"assembly.add","name":"Three","feature":"Box","tx":10})",{"assembly.add does not read the command field tx","p:{tx,ty,tz,rx,ry,rz}"}},
+        {R"({"op":"assembly.edit","id":"Two","position":[1,2,3]})",{"assembly.edit does not read the command field position","An instance is placed with p"}},
+        {R"({"op":"assembly.add","name":"Three","feature":"Box","material":"Steel"})",{"command field material"}},
+        {R"({"op":"plane.set","name":"Up","oz":10})",{"plane.set does not read the command field oz","p:{ox,oy,oz,rx,ry,rz}"}},
+        {R"({"op":"sketch.set","name":"S","plane":"XZ","sketch":{"entities":[{"kind":"circle","name":"c","dof":[0,0,2]}]}})",{"sketch.set does not read the command field plane","sketch.plane"}},
+        {R"({"op":"mate.edit","id":1,"offset":4})",{"mate.edit does not read the command field offset","reference_a, reference_b"}},
+        {R"({"op":"param.set","name":"w","expr":4,"unit":"mm"})",{"param.set does not read the command field unit","name, expr, hud"}},
+        {R"({"op":"material.set","name":"Steel","density":7.8,"color":[1,0,0]})",{"material.set does not read the command field color","appearance"}}}){
+        V list=V::makeArr();list.arr.push_back(json(item.command));refused(session,list.dump(),item.fragments);
+    }
+    // Restating the stored type is harmless, and earlier checks keep their wording.
+    apply(session,R"([{"op":"feature.edit","id":"Box","type":"native_solid","p":{"width":4}}])");
+    const auto reply=session.call("doc_apply",request(session,R"([{"op":"param.set","name":"w","value":4}])"));
+    check(reply.find("isError")->b&&reply.find("structuredContent")->find("field")->str=="expr",reply.dump());
+}
+
 // A document saved by an earlier version keeps an unused key: it opens and
 // evaluates to the same body, and ordinary edits of it are not disturbed.
 void storedKeys(){
@@ -140,11 +174,11 @@ void programs(){
     AgentSession session;auto commit=[&](const V& preview){V args=V::makeObj();args.set("candidate_id",*preview.find("candidate_id"));args.set("expected_revision",V::makeNum((double)session.revision));
         const auto reply=session.call("doc_apply",args);check(!reply.find("isError")->b,reply.dump());return *reply.find("structuredContent");};
     V args=json(R"JSON({"action":"prepare","mode":"install","namespace":"post","values":{"height":8},"program":{"format":"ark.parametric-program.v1","name":"Post","parameters":{"height":{"default":10,"min":1,"max":50}},
-        "body":[{"emit":{"op":"feature.add","type":"native_solid","name":"Body","native":{"op":"cylinder"},"p":{"radius":2,"height":"{height}","tz":4}}}]}})JSON");
+        "body":[{"emit":{"op":"plane.set","name":"up","oz":3}},{"emit":{"op":"feature.add","type":"native_solid","name":"Body","native":{"op":"cylinder"},"p":{"radius":2,"height":"{height}","tz":4}}}]}})JSON");
     args.set("expected_revision",V::makeNum((double)session.revision));
     auto prepared=session.call("parametric_program",args);check(!prepared.find("isError")->b,prepared.dump());
     auto preview=*prepared.find("structuredContent");const auto* findings=preview.find("candidate_result")->find("unused_parameters");
-    check(findings&&findings->arr.size()==1&&has(findings->arr[0].find("finding")->str,"cylinder does not read p.tz")&&findings->arr[0].find("command_index")->num==0,"New program source reports its unused key: "+prepared.dump());
+    check(findings&&findings->arr.size()==2&&has(findings->arr[0].find("finding")->str,"plane.set does not read the command field oz")&&has(findings->arr[1].find("finding")->str,"cylinder does not read p.tz")&&findings->arr[1].find("command_index")->num==1,"New program source reports its unused key: "+prepared.dump());
     check(commit(preview).find("unused_parameters"),"The committed receipt keeps the finding");
     check(std::abs(volume(session)-8*4*3.14159265358979323846)<1e-6,"The program body is published");
     args=json(R"({"action":"prepare","mode":"configure","namespace":"post","values":{"height":20}})");args.set("expected_revision",V::makeNum((double)session.revision));
@@ -162,6 +196,7 @@ std::string finding(const V& row){
 }
 void walk(const V& value,const std::string& source,size_t& count){
     if(value.t==V::Obj){
+        const auto field=unusedCommandFields(value,nullptr);check(field.empty(),source+": "+field);
         if(const auto* op=value.find("op");op&&op->t==V::Str&&op->str=="feature.add"){++count;const auto found=finding(value);check(found.empty(),source+": "+found);}
         for(const auto& entry:value.obj)walk(entry.second,source,count);
     }else if(value.t==V::Arr)for(const auto& entry:value.arr)walk(entry,source,count);
@@ -191,6 +226,6 @@ int main(int argc,char** argv){
     int failures=0;
     auto run=[&](const char* name,const auto& body){try{body();std::cout<<"ok   "<<name<<std::endl;}catch(const std::exception& e){++failures;std::cout<<"FAIL "<<name<<": "<<e.what()<<std::endl;}};
     run("reported cases",reportedCases);run("placement alternatives",placementWorks);run("other operations",otherOperations);
-    run("edits",edits);run("stored keys",storedKeys);run("programs",programs);run("examples",[&]{examples(argv[1]);});
+    run("edits",edits);run("command fields",commandFields);run("stored keys",storedKeys);run("programs",programs);run("examples",[&]{examples(argv[1]);});
     return failures?1:0;
 }
