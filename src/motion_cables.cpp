@@ -63,6 +63,10 @@ std::map<u64,Mesh> previewMovedCables(const Document& d,const std::vector<Assemb
     }
     return meshes;
 }
+std::optional<Mesh> poseMovedCable(const Document& d,u64 id,const std::vector<AssemblyPlacement>& placements,std::string& reason){
+    try{return evaluateCableMesh(cableRequestAtPose(d,id,d.buildEnv(),placements));}
+    catch(const std::exception& e){reason=e.what();if(reason.rfind("NATIVE_CANCELLED",0)==0)throw;return {};}
+}
 MotionCableDisplay prepareMotionCableDisplay(Document& d,const BakedMotionFrames& frames,const std::atomic_bool& cancelled,const std::function<void(size_t,size_t)>& progress){
     MotionCableDisplay result;result.features=motionCableFeatures(d,frames);result.frameCount=frames.frameCount;if(result.features.empty())return result;
     if(!frames.frameCount||frames.poses.size()!=frames.nodes.size()*frames.frameCount||frames.copies.size()!=frames.nodes.size())throw std::runtime_error("MOTION_CABLE_FRAMES_INVALID: incomplete rigid pose frames");

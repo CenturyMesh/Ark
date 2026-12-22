@@ -1,5 +1,17 @@
 # ARK agent protocol
 
+093D look before finishing (C.04/D.02/D.03/D.04/D.05, **Parcial**): `snapshot{view:"sheet"}`
+shows iso, front, right and top in one image at one scale; use it after a change of shape, on
+a `candidate_id` and before finishing. `section{axis,offset_mm}` shows the inside,
+`part_colors:true` names the parts, `views` picks other sides, and `motion` with `frames` shows
+a baked motion as one image with attached cables following. `collision_inspect{scope:"design"}`
+lists parts that touch nothing, overlap, were never placed or lack a joint, and out-of-date
+motions; correct what is not intended and say what is. In-app runs that changed the shape get
+this check once before the reply ends. `image_asset` results show the picture. Start from
+`agent_onboard{topic:"form"}` and a finished design in `{topic:"examples",query|example}`; then
+design the user's own form. A minor arc bulges to the left of its direction with `sweep:1`.
+[Iteration](iterations/093D.md)
+
 092A bodies and errors (A.04/B.03/D.02, **Parcial**): round outer edges first, by more
 than the wall, then `shell`; a flat opening may border rounded edges, and `shell` without
 `native.faces` is a closed hollow wall. A rejected fillet or chamfer from `doc_apply` or

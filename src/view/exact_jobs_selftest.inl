@@ -127,6 +127,18 @@ if(asyncExactUiTest){
         started=Clock::now();while(!laterDone&&ms(started,Clock::now())<60000){pump();drawFrame(hdc);glFinish();}
         const auto laterData=payload(laterReply);check(laterDone&&!laterReply.find("isError")->b&&laterData.find("observed_revision")->num==(double)(observed+1)&&laterData.find("clearance_mm")->num>0&&!laterData.find("exact_job")->find("document_changed_since_read")->b,"Read after the write did not observe it: "+laterData.dump().substr(0,600));
         check(documentToJson(g_doc)==afterWrite&&g_session.revision==observed+1,"Background reads changed the drawing after the write");
+        // 093D: the finishing check of an agent run through this same queue. The
+        // measuring part leaves the UI thread; nothing enters the activity ledger.
+        {
+            g_session.beginBomTask();V back=json(R"({"commands":[{"op":"assembly.edit","id":2,"p":{"tx":"72"}}]})");back.set("expected_revision",V::makeNum((double)g_session.revision));runTool("doc_apply",back);check(!g_error,"Finishing check fixture rejected: "+g_status);
+            const auto finished=documentToJson(g_doc);const auto ledger=agentActivitySerial(g_doc);double maxGap=0;
+            auto gate=[&]{std::atomic_bool done{false};V verdict;std::string failure;std::thread run([&]{try{verdict=designCompletionGate([](const std::string& name,const V& args){auto promise=std::make_shared<std::promise<V>>();auto future=promise->get_future();auto request=std::make_unique<UiToolRequest>();request->tool=name;request->args=args;request->revision=std::make_shared<std::atomic<u64>>(0);request->epoch=g_documentEpoch;request->complete=[promise](V result){promise->set_value(std::move(result));};postTool(std::move(request));return future.get();},true);}catch(const std::exception& error){failure=error.what();}done=true;});
+                auto last=Clock::now();while(!done){pump();drawFrame(hdc);glFinish();const auto now=Clock::now();maxGap=std::max(maxGap,ms(last,now));last=now;}run.join();check(failure.empty(),"Finishing check failed: "+failure);return verdict;};
+            const V first=gate();check(!first.find("allowed")->b&&first.find("error")->str.find("occupy the same space")!=std::string::npos&&first.find("error")->str.find("You have not seen this geometry")!=std::string::npos,"The finishing check missed the overlap or the unseen shape: "+first.dump().substr(0,600));
+            const V second=gate();check(second.find("allowed")->b,"The finishing check repeated itself: "+second.dump().substr(0,600));
+            check(maxGap<250,"The finishing check stalled live frames: "+std::to_string(maxGap)+" ms");check(agentActivitySerial(g_doc)==ledger&&documentToJson(g_doc)==finished,"The finishing check changed the drawing or its activity ledger");
+            report.set("finishing_check_max_frame_gap_ms",V::makeNum(maxGap));
+        }
         report.set("samples",samples);report.set("integrity",json(R"({"write_during_read_committed":true,"read_kept_observed_revision":true,"later_read_observed_write":true})"));
         std::ofstream output(shotPath+".timings.json");output<<report.dump();output.close();check(output.good(),"Cannot write async exact timings");
         g_busyTestMode=false;g_exactJobsTestMode046=false;drawFrame(hdc);check(shot(shotPath),"Async exact capture failed");

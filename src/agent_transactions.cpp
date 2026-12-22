@@ -1,3 +1,4 @@
+#include "ark/design_audit_093d.hpp"
 #include "ark/evaluation_diagnostics_074b.hpp"
 #include "ark/open_profile_084a.hpp"
 #include "ark/design_containers.hpp"
@@ -164,7 +165,7 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
     // a rejection needs that document's diagnostic bytes.
     const bool restoredOnFailure=tool=="doc_apply"&&callDepth_==0&&!suppressHistory_;
     const std::string rejectedBaseline=recording&&!restoredOnFailure?documentToJson(document):std::string();
-    auto finish=[&](V response){OpenPhase084A finishPhase("session.transaction_finish");trimPrepared();if(callDepth_==1)dropUnreachableUndo090B();if(revision!=activityBefore&&response.find("isError")&&!response.find("isError")->b){trimPrepared();if(tool=="doc_load"||tool=="doc_new")resetBomReview();else if(audit)markBomAuthored();}if(recording)response=captureFailure(tool,args,args,restoredOnFailure?nullptr:&rejectedBaseline,rejectedRevision,std::move(response));if(audit||(clientAudit&&(revision!=activityBefore||agentActivityFailed(tool,response))))response=recordAgentActivity(document,tool,args,*actor,std::move(response),activityBefore,revision,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-activityStarted).count());if(audit&&!suppressHistory_&&(!retainedPage||agentActivityFailed(tool,response)))captureProjectMemoryEpisode(*this,tool,args,response);return response;};
+    auto finish=[&](V response){OpenPhase084A finishPhase("session.transaction_finish");trimPrepared();if(callDepth_==1)dropUnreachableUndo090B();if(revision!=activityBefore&&response.find("isError")&&!response.find("isError")->b){trimPrepared();if(tool=="doc_load"||tool=="doc_new"){const bool working=designTaskActive_;resetBomReview();if(working){designTaskShape_=designShapeSignature(document);designTaskActive_=true;}}else if(audit)markBomAuthored();}if(recording)response=captureFailure(tool,args,args,restoredOnFailure?nullptr:&rejectedBaseline,rejectedRevision,std::move(response));if(audit||(clientAudit&&(revision!=activityBefore||agentActivityFailed(tool,response))))response=recordAgentActivity(document,tool,args,*actor,std::move(response),activityBefore,revision,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-activityStarted).count());if(audit&&!suppressHistory_&&(!retainedPage||agentActivityFailed(tool,response)))captureProjectMemoryEpisode(*this,tool,args,response);return response;};
     V clean=args;if(clean.t==V::Obj)clean.obj.erase(std::remove_if(clean.obj.begin(),clean.obj.end(),[&](const auto& field){return (field.first=="actor"&&tool!="tool_feedback")||field.first=="motivation";}),clean.obj.end());
     const bool mutating=tool=="doc_apply"||tool=="doc_new"||tool=="doc_load"||tool=="doc_undo"||tool=="doc_redo"||tool=="iteration_restore"||tool=="import_step"||tool=="import_sheet_step"||tool=="import_mesh"||tool=="import_cad"||(tool=="design_containers"&&args.find("action")&&args.find("action")->asStr()=="merge"&&!(args.find("preview")&&args.find("preview")->t==V::Bool&&args.find("preview")->b))||(tool=="image_asset"&&args.find("action")&&args.find("action")->asStr()=="import")||tool=="usage_record"||tool=="library_insert";
     struct Depth {size_t& value;Depth(size_t& n):value(n){++value;}~Depth(){--value;}} depth(callDepth_);
@@ -201,7 +202,10 @@ arkjson::Value AgentSession::call(const std::string& tool,const V& args){
         OpenPhase084A persistencePhase("session.transaction_persistence_size");
         const size_t persistedBytes=documentPersistenceSize(document);
         persistencePhase.stop();
-        if(document.iterationHistory.t==V::Obj&&appended){V receipt=*response.find("structuredContent");receipt.set("iteration_id",*document.iterationHistory.find("head_id"));receipt.set("head_id",*document.iterationHistory.find("head_id"));iterationReceipt045A(receipt,document.iterationHistory,tool,clean,persistedBytes);response=envelope(receipt,false);}
+        if(document.iterationHistory.t==V::Obj&&appended){V receipt=*response.find("structuredContent");receipt.set("iteration_id",*document.iterationHistory.find("head_id"));receipt.set("head_id",*document.iterationHistory.find("head_id"));iterationReceipt045A(receipt,document.iterationHistory,tool,clean,persistedBytes);
+            // Pictures of the original response stay beside the journal receipt.
+            V pictures=V::makeArr();if(const auto* parts=response.find("content");parts&&parts->t==V::Arr)for(const auto& part:parts->arr)if(part.find("type")&&part.find("type")->asStr()=="image")pictures.arr.push_back(part);
+            response=envelope(receipt,false);if(!pictures.arr.empty()){V content=*response.find("content");content.arr.insert(content.arr.end(),pictures.arr.begin(),pictures.arr.end());response.set("content",content);}}
         return finish(std::move(response));
     }catch(const std::exception& exception){rollback();V error=V::makeObj();error.set("error",V::makeStr(exception.what()));error.set("error_code",V::makeStr(std::string(exception.what()).find("DOCUMENT_READ_RESOURCE_PRESSURE")!=std::string::npos?"DOCUMENT_READ_RESOURCE_PRESSURE":"HISTORY_FAILED"));error.set("tool",V::makeStr(tool));error.set("revision",V::makeNum((double)revision));error.set("document_unchanged",V::makeBool(true));
         return finish(envelope(error,true));}
@@ -290,6 +294,8 @@ arkjson::Value AgentSession::snapshotCandidate(const V& args){
     AgentSession candidate;candidate.document=materializePrepared(*found);if(found->metadataOnly){candidate.document.evalBodies=document.evalBodies;candidate.document.lastResults=document.lastResults;}candidate.document.evaluatingBodies=nullptr;candidate.revision=revision;candidate.suppressIterationHistory();
     V capture=args;capture.obj.erase(std::remove_if(capture.obj.begin(),capture.obj.end(),[](const auto& item){return item.first=="candidate_id";}),capture.obj.end());
     V response=candidate.call("snapshot",capture);if(response.find("isError")->b)return response;
+    // Pixels of a candidate count once that exact shape is applied.
+    designShown_.insert(candidate.designShown_.begin(),candidate.designShown_.end());
     V data=*response.find("structuredContent"),visual=*data.find("visual_evidence");visual.set("candidate_id",*key);visual.set("stage",V::makeStr("preview"));visual.set("committed",V::makeBool(false));data.set("visual_evidence",visual);data.set("document_unchanged",V::makeBool(true));response.set("structuredContent",data);
     V content=*response.find("content");for(auto& part:content.arr)if(part.find("type")&&part.find("type")->asStr()=="text"){part.set("text",V::makeStr(data.dump()));break;}response.set("content",content);
     return response;

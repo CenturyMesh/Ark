@@ -62,6 +62,28 @@ static void isolatedWorkflow(bool stale,bool failingCheck,bool withChecks=true,b
     std::string error;ark::Document reopened;check(ark::documentFromJson(ark::documentToJson(source.document),reopened,&error),"integrated document persists");reopened.recompute();check(reopened.features[0].p.at("dy")==expected,"reopened authoring rebuild agrees");
     std::cout<<"PART_CONTEXT_EVIDENCE worker_first_request_bytes="<<workerRequest<<" worker_requests="<<snapshot.roles[1].performance.providerRequests<<" stale="<<stale<<" failed_check="<<failingCheck<<"\n";
 }
+// 093D: a specialist looks at its private part, and sees the user's reference
+// images only when the lead shares them. The user's words stay with the lead.
+static void specialistVision(bool share){
+    static const char* const pixel="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    ark::AgentSession source;fixture(source);auto c=config();int lead=0,worker=0;bool received=false,saw=false,refusedFile=false;const std::string reference=std::string("data:image/png;base64,")+pixel;
+    c.roles[0].transport=[&](const auto&,const V& request,const auto*){switch(++lead){
+        case 1:check(request.dump().find(reference)!=std::string::npos,"lead receives the user's image");return call(std::string(R"({"action":"assign","to":"designer","node":1,"expected_revision":1,"message":"Match the silhouette of Part.")")+(share?R"(,"share_image":true})":"}"));
+        case 2:check(!failed(last(request))&&(data(last(request)).find("shared_images")!=nullptr)==share,"assignment states what it shared");return done();
+        case 3:return call(R"({"action":"discard","task":"part-1"})");
+        default:return done();}};
+    c.roles[1].transport=[&](const auto&,const V& request,const auto*){const auto body=request.dump();check(body.find("GLOBAL_SECRET_BRIEF")==std::string::npos,"the user's words stay with the lead");
+        switch(++worker){
+        case 1:received=body.find(reference)!=std::string::npos;return call(R"({"action":"query","tool":"snapshot","args":{"view":"sheet"}})");
+        case 2:saw=!failed(last(request))&&body.find("ARK snapshot visual evidence")!=std::string::npos&&body.find("\"view\\\":\\\"sheet")!=std::string::npos;check((body.find(reference)!=std::string::npos)==share,"a shared reference keeps its pixels");return call(R"({"action":"query","tool":"snapshot","args":{"path":"outside.png"}})");
+        case 3:refusedFile=failed(last(request));return call(R"({"action":"query","tool":"collision_inspect","args":{"scope":"design"}})");
+        case 4:check(!failed(last(request)),"the private design can be checked as a whole");return call(R"({"action":"submit","expected_revision":0,"message":"Silhouette compared."})");
+        default:return done();}};
+    V user=json(std::string(R"({"role":"user","content":[{"type":"input_text","text":"[ARK user image | mode: Image to CAD] GLOBAL_SECRET_BRIEF"},{"type":"input_image","detail":"auto","image_url":")")+reference+"\"}]}");
+    ark::AgentTeam team;team.start(c,user,ark::AgentSession::tools(),[&](const auto& name,const V& args){return source.call(name,args);});check(team.waitIdleFor(std::chrono::seconds(20)),"vision workflow finishes");
+    for(const auto& role:team.snapshot(true).roles){if(!role.error.empty())std::cerr<<role.id<<": "<<role.error<<'\n';check(role.error.empty(),"vision workflow completed without hidden failure");}
+    check(received==share&&saw&&refusedFile&&source.revision==1,"the specialist sees its part, never writes a file, and gets the reference only when shared");
+}
 static V proposalReadAlias(bool isolated,bool handles){
  ark::AgentSession source;source.suppressFailureCapture();source.suppressIterationHistory();const auto before=ark::documentToJson(source.document,false,false);auto c=config();c.roles.resize(1);c.isolatePartDesigners=isolated;c.roles[0].assistant.resultHandleBytes=handles?1024*1024:0;const bool readAlias=isolated||handles,releaseAlias=isolated&&handles;int rounds=0;V exact;std::string id,token;
  c.roles[0].transport=[&](const auto&,const V& request,const auto*){catalogue(request,isolated,handles);switch(++rounds){
@@ -77,4 +99,4 @@ static V proposalReadAlias(bool isolated,bool handles){
   default:return done();}};
  ark::AgentTeam team;team.start(c,"Read a stored proposal; do not publish it.",ark::AgentSession::tools(),[&](const auto& name,const V& args){return source.call(name,args);});check(team.waitIdleFor(std::chrono::seconds(15)),"Proposal alias test did not finish");for(const auto& role:team.snapshot(true).roles)check(role.error.empty(),"Proposal alias provider failed");check(source.revision==0&&ark::documentToJson(source.document,false,false)==before,"Proposal lookup/release applied or rebased source");return exact;
 }
-int main(){try{auto oversized=ark::AgentSession::tools();for(int i=0;i<4;++i){V extra=oversized.arr.front();extra.set("name",V::makeStr("synthetic_extra_"+std::to_string(i)));oversized.arr.push_back(extra);}bool capRejected=false;try{ark::assistantFunctionTools(oversized);}catch(const std::exception&){capRejected=true;}check(capRejected,"Provider128-function contract was relaxed");const auto legacyProposal=proposalReadAlias(false,false);for(const auto mode:{std::pair<bool,bool>{true,false},{false,true},{true,true}})check(proposalReadAlias(mode.first,mode.second).dump()==legacyProposal.dump(),"Capacity-aware proposal alias changed exact legacy read content");isolatedWorkflow(false,false);isolatedWorkflow(true,false);isolatedWorkflow(false,true);isolatedWorkflow(false,false,false);isolatedWorkflow(false,false,true,true);std::cout<<"052D part agent checks passed: "<<checks<<'\n';return 0;}catch(const std::exception& e){std::cerr<<"052D part agent failure: "<<e.what()<<'\n';return 1;}}
+int main(){try{specialistVision(true);specialistVision(false);auto oversized=ark::AgentSession::tools();for(int i=0;i<4;++i){V extra=oversized.arr.front();extra.set("name",V::makeStr("synthetic_extra_"+std::to_string(i)));oversized.arr.push_back(extra);}bool capRejected=false;try{ark::assistantFunctionTools(oversized);}catch(const std::exception&){capRejected=true;}check(capRejected,"Provider128-function contract was relaxed");const auto legacyProposal=proposalReadAlias(false,false);for(const auto mode:{std::pair<bool,bool>{true,false},{false,true},{true,true}})check(proposalReadAlias(mode.first,mode.second).dump()==legacyProposal.dump(),"Capacity-aware proposal alias changed exact legacy read content");isolatedWorkflow(false,false);isolatedWorkflow(true,false);isolatedWorkflow(false,true);isolatedWorkflow(false,false,false);isolatedWorkflow(false,false,true,true);std::cout<<"052D part agent checks passed: "<<checks<<'\n';return 0;}catch(const std::exception& e){std::cerr<<"052D part agent failure: "<<e.what()<<'\n';return 1;}}

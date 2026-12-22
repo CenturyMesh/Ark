@@ -5,6 +5,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 project(Ark VERSION "${ARK_RELEASE_VERSION}" LANGUAGES C CXX)
 option(ARK_WITH_OCCT "Build the isolated C++ OCCT 8 native modeling worker" ON)
 configure_file(cmake/version.hpp.in generated/ark/version.hpp @ONLY)
+include(cmake/DesignExamples.cmake)
 if(WIN32)
   set(ARK_PACKAGE_PLATFORM "windows-x64")
   set(ARK_PACKAGE_ENTRYPOINT "ark-studio.exe")
@@ -64,7 +65,7 @@ add_library(ark STATIC
   src/design_disciplines.cpp
   src/motion_cables.cpp
   src/assembly_patterns.cpp src/transmission_math_061c.cpp src/transmission_tools_061c.cpp src/transmission_design_061c.cpp
-  src/motion_graph.cpp src/exploded_view.cpp src/visualize.cpp src/derived_bakes_049a.cpp src/drag_chain.cpp
+  src/motion_graph.cpp src/exploded_view.cpp src/visualize.cpp src/scene_render_093d.cpp src/display_pose_093d.cpp src/inspection_view_093d.cpp src/design_audit_093d.cpp src/design_examples_093d.cpp src/media_preview_093d.cpp src/derived_bakes_049a.cpp src/drag_chain.cpp
   src/direct_preview.cpp src/async_authoring_051a.cpp
   src/exact_jobs_046b.cpp
   src/parametric_hud.cpp
@@ -235,6 +236,13 @@ if(ARK_WITH_OCCT)
   foreach(shard RANGE 3)
     add_test(NAME examples-open-092a-${shard} COMMAND ark-examples-open-092a-tests "${CMAKE_SOURCE_DIR}/examples" ${shard} 4)
     set_tests_properties(examples-open-092a-${shard} PROPERTIES TIMEOUT 300)
+  endforeach()
+  add_executable(ark-design-view-093d-tests tests/design_view_093d_tests.cpp)
+  target_link_libraries(ark-design-view-093d-tests PRIVATE ark)
+  add_dependencies(ark-design-view-093d-tests ark-occt-worker)
+  foreach(group views motion audit finish media examples)
+    add_test(NAME design-view-093d-${group} COMMAND ark-design-view-093d-tests ${group})
+    set_tests_properties(design-view-093d-${group} PROPERTIES TIMEOUT 300)
   endforeach()
   add_executable(ark-surface-network-native-068b-tests tests/surface_network_068b_tests.cpp)
   target_link_libraries(ark-surface-network-native-068b-tests PRIVATE ark-occt ark)

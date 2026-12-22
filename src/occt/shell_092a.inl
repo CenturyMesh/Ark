@@ -211,9 +211,13 @@ TopoDS_Shape shellBody092(const TopoDS_Shape& input,const NCollection_List<TopoD
 
 // After a rejected constant fillet or symmetric chamfer, a bounded search for
 // a size that does build with the same edges. Reported only, never applied.
-std::string edgeFinishAdvice092(const TopoDS_Shape& input,const V& request,const std::vector<Ref>& refs,double attemptMs){
+std::string edgeFinishAdvice092(const TopoDS_Shape& input,const V& request,const std::vector<Ref>& refs,double attemptMs,const std::string& failure){
+    // A wrong edge name is not a size problem either.
+    if(failure.find("Unknown semantic")!=std::string::npos||failure.find("nbound")!=std::string::npos)return {};
     const std::string op=word(request,"op"),key=op=="fillet"?"radius":"distance";
     if(!failureAdviceEnabled092||attemptMs>400||request.find("radius_law")||request.find("distance2")||request.find("angle")||request.find("reference_face"))return {};
+    // A malformed edge list is not a size problem.
+    if(const auto* edges=request.find("edges");edges&&(edges->t!=V::Arr||edges->arr.empty()))return {};
     const V* authored=request.find(key.c_str());if(!authored||authored->t!=V::Num||!(authored->num>0))return {};
     const auto start=std::chrono::steady_clock::now();auto spent=[&]{return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();};
     auto rounded=[](double value){const double unit=std::pow(10.,std::floor(std::log10(value))-1);return std::floor(value/unit+1e-9)*unit;};

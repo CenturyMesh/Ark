@@ -881,7 +881,7 @@ V modelSolidWorkerResult(const V& request,ark::native_mesh_wire::Channels* chann
         }else if(op=="fillet"||op=="chamfer"){
             const auto attempt=std::chrono::steady_clock::now();const auto original=failureAdviceEnabled092?refs:std::vector<Ref>{};
             try{result=finishEdges031b(input,request,refs,splitReceipt);}
-            catch(const std::exception& error){const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-attempt).count();throw std::runtime_error(error.what()+edgeFinishAdvice092(input,request,original,ms));}
+            catch(const std::exception& error){const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-attempt).count();throw std::runtime_error(error.what()+edgeFinishAdvice092(input,request,original,ms,error.what()));}
         }else if(op=="split_surface"||op=="split_tool"){
             result=splitExact031b(input,request,refs,splitReceipt);many=true;
         }else if(op=="draft"){

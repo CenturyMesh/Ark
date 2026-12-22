@@ -23,6 +23,15 @@ chegaram a uma interação concluída. Isso não certifica reconhecimento perfei
 o modelo também propôs detalhes ausentes da receita. Ver
 [benchmark e resultados observados](AGENT_BENCHMARK.md).
 
+Desde a 093D, `snapshot{view:"sheet"}` devolve iso, frente, direita e topo numa
+só imagem, com as vistas ortográficas à mesma escala. `section` mostra o
+interior, `part_colors` identifica as peças e `motion` com `frames` mostra um
+movimento gravado, com os cabos presos a acompanhar. Uma imagem gerada, composta
+ou importada com `image_asset` também chega ao modelo. Antes de terminar uma
+tarefa que mudou a forma, a aplicação verifica uma vez se o agente viu o
+resultado e se há peças soltas ou sobrepostas. Ver a
+[iteração 093D](iterations/093D.md).
+
 Para rever uma alteração, inspecionar primeiro os objetos relevantes, obter a
 imagem antes/depois ou do candidato e confirmar o resultado com ferramentas
 nativas. Inferências visuais não substituem medidas, referências ou validação
