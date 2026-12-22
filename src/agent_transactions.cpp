@@ -2,6 +2,7 @@
 #include "ark/open_profile_084a.hpp"
 #include "ark/design_containers.hpp"
 #include "ark/agent.hpp"
+#include "ark/native_backend.hpp"
 #include "ark/candidate_retention_072a.hpp"
 #include "ark/assembly_authoring.hpp"
 #include "ark/agent_activity.hpp"
@@ -135,6 +136,11 @@ void AgentSession::trimPrepared(){
     }
 }
 arkjson::Value AgentSession::call(const std::string& tool,const V& args){
+    // Nesting on this thread, across scratch sessions: a solver or sampler that
+    // calls doc_apply expects rejections and must not pay for advice on them.
+    static thread_local size_t nested092=0;
+    struct Nesting092 {~Nesting092(){--nested092;}} nesting092;++nested092;
+    NativeFailureAdviceScope advice092(nested092==1?tool=="doc_apply"||tool=="doc_preview":captureNativeRequestControl().failureAdvice);
     if(callDepth_==0)trimPrepared();
     const auto activityStarted=std::chrono::steady_clock::now();const auto activityBefore=revision;const auto* actor=args.find("actor");
     struct MemoryActorGuard {std::string& value;std::string before;~MemoryActorGuard(){value=std::move(before);}} memoryActorGuard{memoryActor,memoryActor};

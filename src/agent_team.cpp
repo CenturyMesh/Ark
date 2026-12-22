@@ -823,7 +823,7 @@ struct AgentTeam::Impl {
                 std::uint64_t measuredRevision=0;const bool measured=receiptRevision(detail,measuredRevision)||(queryIndex>=0&&receiptRevision(payload(result),measuredRevision));
                 if(documentMutation(tool)&&!measured)return;
                 std::lock_guard lock(mutex);auto& role=roles[index];
-                const auto* requestedId=queryArgs.find("id"),*returnedId=detail.find("id");const bool subjectConsistent=tool!="reference_inspect"||!requestedId||!returnedId||canonicalQueryArguments(*requestedId).dump()==canonicalQueryArguments(*returnedId).dump();
+                const auto* requestedId=queryArgs.find("id"),*returnedId=detail.find("id");const bool subjectConsistent=tool!="reference_inspect"||!requestedId||!returnedId||(requestedId->t==V::Str&&returnedId->t==V::Num)/*092A: a unique name the host resolved*/||canonicalQueryArguments(*requestedId).dump()==canonicalQueryArguments(*returnedId).dump();
                 if((resolutionRead(tool)||tool=="query_batch")&&measured&&subjectConsistent&&queryArgs.dump().size()<=2048){
                     // Memory retention only, never an execution/turn/token budget.
                     // Keep exact query identity plus freshness/ownership, not results.

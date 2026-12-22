@@ -271,6 +271,10 @@ V topologyFor(const TopoDS_Shape& combined,const std::string& encoded,
         const V& source=required(required(member.result,"topology"),"references");
         if(source.t!=V::Arr)throw std::runtime_error("Frame member topology is not an array");
         for(const V& reference:source.arr){
+            // Digest-bound handles belong to the separate member B-rep. In the
+            // assembled frame they can never bind, and the frame publishes handles
+            // of its own; copying them only spent the semantic name capacity.
+            if(word(reference,"name").find("@ark.")!=std::string::npos)continue;
             V row=reference;row.set("name",V::makeStr("member."+member.name+"."+word(reference,"name")));
             const std::string status=word(reference,"status"),kind=word(reference,"kind");
             if(status=="bound"||status=="merged"){

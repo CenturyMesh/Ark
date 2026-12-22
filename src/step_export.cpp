@@ -69,6 +69,9 @@ thread_local int nativeThreadOverride=0;
 // 046B: background read-only jobs install a cancellation predicate and an
 // explicit per-request limit for their own thread; others keep 30 s.
 thread_local const std::function<bool()>* nativeCancel=nullptr;thread_local unsigned nativeLimitMs=30000;
+thread_local bool nativeFailureAdvice092=false;
+// Transport hints: added after the cache identity, which covers geometry only.
+void addTransportHints092(V& request,int threads){request.set("native_threads",V::makeNum(threads));if(nativeFailureAdvice092)request.set("failure_advice",V::makeBool(true));}
 thread_local bool nativeExecutionActive078=false;
 struct NativeExecutionScope078 {bool previous=nativeExecutionActive078;explicit NativeExecutionScope078(bool active=true){nativeExecutionActive078=active;}~NativeExecutionScope078(){nativeExecutionActive078=previous;}};
 bool nativeCancelled(){return nativeCancel&&*nativeCancel&&(*nativeCancel)();}
@@ -175,6 +178,13 @@ unsigned execute(const fs::path& worker,const Temporary& temp){
     NativeExecutionScope078 execution;bool cancelled=false;if(waitNative(1,&process.value,cancelled)!=WAIT_OBJECT_0){TerminateJobObject(job.value,1);WaitForSingleObject(process.value,5000);throw std::runtime_error(cancelled?std::string(nativeCancelText):nativeLimitText());}
     DWORD code=1;GetExitCodeProcess(process.value,&code);return code;
 }
+struct WorkerExited092:std::runtime_error {using std::runtime_error::runtime_error;};
+std::string workerExitText092(const V& request,DWORD code){
+    std::string operation;if(const auto* name=request.find("operation");name&&name->t==V::Str)operation=name->str;
+    if(const auto* model=request.find("request");model&&model->t==V::Obj)if(const auto* op=model->find("op");op&&op->t==V::Str)operation+=(operation.empty()?"":"/")+op->str;
+    char text[32];std::snprintf(text,sizeof text,"0x%08lX",(unsigned long)code);
+    return "Resident OCCT worker exited (code "+std::string(text)+") during "+(operation.empty()?std::string("a native request"):operation)+". The process is isolated: the document is unchanged and the next request starts a new one. Do not repeat the same operation unchanged";
+}
 // Each exclusively leased resident worker has isolated handles. Named events carry only
 // completion; request/result files retain the existing bounded JSON protocol.
 // Closing the job kills the worker, including on a timeout or host shutdown.
@@ -210,10 +220,10 @@ public:
         ++requests;
         // Truncate the diagnostic log while idle so resident operation is bounded.
         SetFilePointer(output.value,0,nullptr,FILE_BEGIN);SetEndOfFile(output.value);
-        {V bounded=request;bounded.set("native_threads",V::makeNum(effectiveNativeBudget()));std::ofstream file(temp.directory/"request.json",std::ios::binary|std::ios::trunc);file<<bounded.dump();if(!file)throw std::runtime_error("Cannot write resident request");}
+        {V bounded=request;addTransportHints092(bounded,effectiveNativeBudget());std::ofstream file(temp.directory/"request.json",std::ios::binary|std::ios::trunc);file<<bounded.dump();if(!file)throw std::runtime_error("Cannot write resident request");}
         std::error_code ec;fs::remove(temp.directory/"result.json",ec);ResetEvent(doneEvent.value);if(!SetEvent(requestEvent.value))throw std::runtime_error("Cannot signal resident worker");
         NativeExecutionScope078 execution;HANDLE handles[]{doneEvent.value,process.value};bool cancelled=false;DWORD wait=waitNative(2,handles,cancelled);
-        if(wait!=WAIT_OBJECT_0){TerminateJobObject(job.value,1);WaitForSingleObject(process.value,5000);throw std::runtime_error(cancelled?std::string(nativeCancelText):wait==WAIT_TIMEOUT?nativeLimitText():std::string("Resident OCCT worker exited"));}
+        if(wait!=WAIT_OBJECT_0){DWORD code=0;const bool ended=!cancelled&&wait!=WAIT_TIMEOUT&&GetExitCodeProcess(process.value,&code);TerminateJobObject(job.value,1);WaitForSingleObject(process.value,5000);if(cancelled||wait==WAIT_TIMEOUT)throw std::runtime_error(cancelled?std::string(nativeCancelText):nativeLimitText());throw WorkerExited092(workerExitText092(request,ended?code:0));}
         V result;if(!native_mesh_wire::decode(read(temp.directory/"result.json"),result,channels))throw std::runtime_error("Invalid resident worker result");
         if(auto error=result.find("error"))throw std::runtime_error("OCCT: "+error->asStr());return result;
     }
@@ -243,10 +253,17 @@ V executeNativeRequest(const V& bounded,const fs::path& worker,const std::string
     const int previousBudget=setNativeThreadBudget(lease.threads());struct RestoreBudget {int previous;~RestoreBudget(){setNativeThreadBudget(previous);}} restoreBudget{previousBudget};
 #ifdef _WIN32
     if(const auto mode=std::getenv("ARK_NATIVE_ONESHOT");!mode||std::string(mode)!="1"){
-        const auto pool=residentPool078();return pool->call(worker,producerIdentity,bounded,policy,channels);
+        const auto pool=residentPool078();
+        try{return pool->call(worker,producerIdentity,bounded,policy,channels);}
+        catch(const WorkerExited092&){
+            // A search trial may have ended the worker after a plain rejection.
+            // Ask once more without the search, so that rejection is reported.
+            if(!nativeFailureAdvice092)throw;
+            NativeFailureAdviceScope off(false);return pool->call(worker,producerIdentity,bounded,policy,channels);
+        }
     }
 #endif
-    Temporary temp;{V admitted=bounded;admitted.set("native_threads",V::makeNum(lease.threads()));std::ofstream file(temp.directory/"request.json",std::ios::binary);file<<admitted.dump();if(!file)throw std::runtime_error("Cannot write native request");}
+    Temporary temp;{V admitted=bounded;addTransportHints092(admitted,lease.threads());std::ofstream file(temp.directory/"request.json",std::ios::binary);file<<admitted.dump();if(!file)throw std::runtime_error("Cannot write native request");}
     ++nativeStarts;++totalNativeStarts;unsigned code=execute(worker,temp);V response;bool parsed=native_mesh_wire::decode(read(temp.directory/"result.json"),response,channels);
     if(code||!parsed||response.find("error")){
         std::string error=parsed&&response.find("error")?response.find("error")->asStr():read(temp.directory/"worker.log");if(error.empty())error="Native worker failed (exit "+std::to_string(code)+")";if(error.size()>1200)error=error.substr(error.size()-1200);throw std::runtime_error("OCCT: "+error);
@@ -388,7 +405,9 @@ NativeRequestControlScope::NativeRequestControlScope(std::function<bool()> cance
     if(limitMs<1000||limitMs>3600000)throw std::runtime_error("Native request limit must be 1..3600 seconds");nativeCancel=cancel?&cancel:nullptr;nativeLimitMs=limitMs;
 }
 NativeRequestControlScope::~NativeRequestControlScope(){nativeCancel=previousCancel;nativeLimitMs=previousLimit;}
-NativeRequestControl captureNativeRequestControl(){return {nativeCancel?*nativeCancel:std::function<bool()>{},nativeLimitMs};}
+NativeRequestControl captureNativeRequestControl(){return {nativeCancel?*nativeCancel:std::function<bool()>{},nativeLimitMs,nativeFailureAdvice092};}
+NativeFailureAdviceScope::NativeFailureAdviceScope(bool enabled):previous(nativeFailureAdvice092){nativeFailureAdvice092=enabled;}
+NativeFailureAdviceScope::~NativeFailureAdviceScope(){nativeFailureAdvice092=previous;}
 unsigned nativeRequestLimitMs(){return nativeLimitMs;}
 bool nativeRequestExecuting(){return nativeExecutionActive078;}
 int setNativeThreadBudget(int threads){if(threads<0||threads>64)throw std::runtime_error("Native thread budget must be 0..64");int old=nativeThreadOverride;nativeThreadOverride=threads;return old;}
