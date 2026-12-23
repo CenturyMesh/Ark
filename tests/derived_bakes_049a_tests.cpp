@@ -1,7 +1,9 @@
 #include "ark/agent.hpp"
 #include "ark/derived_bakes.hpp"
+#include "ark/document_container.hpp"
 #include "ark/iteration_history.hpp"
 #include "ark/motion_graph.hpp"
+#include "ark/native_backend.hpp"
 #include "ark/serialize.hpp"
 #include <chrono>
 #include <cmath>
@@ -129,6 +131,42 @@ void testDerivedSection(){
     DocumentDerivedPayloads small;appendMotionDerivedPayloads(session.document,small,100,16,&report);check(small.empty()&&report.omittedEntries>=1,"entries above the remaining capacity are omitted");
     for(const auto& p:{path,jsonPath,bare}){std::error_code ec;fs::remove_all(p.parent_path(),ec);}
 }
+
+#if defined(_WIN32)&&defined(ARK_DERIVED_BAKES_NATIVE)
+struct NativeCacheDirectory { // isolated from the user's cache, restored on exit
+    std::wstring previous;bool existed;
+    explicit NativeCacheDirectory(const fs::path& path){const auto* old=_wgetenv(L"ARK_NATIVE_CACHE_DIRECTORY");existed=old!=nullptr;if(old)previous=old;_wputenv_s(L"ARK_NATIVE_CACHE_DIRECTORY",path.wstring().c_str());}
+    ~NativeCacheDirectory(){_wputenv_s(L"ARK_NATIVE_CACHE_DIRECTORY",existed?previous.c_str():L"");}
+};
+// A large assembly fills the derived section with saved geometry. Its recorded
+// motions must still be saved, or every Play after opening solves them again.
+void testFramesBeforeGeometry(){
+    const auto path=scratch("full.ark");const auto cache=path.parent_path()/"native";fs::create_directories(cache);NativeCacheDirectory isolated(cache);
+    AgentSession session;commit(session,kKiosk);commit(session,kKioskMotions);Document& d=session.document;const auto reference=frames(d,"Screen tilt");
+    for(double width:{3.,4.,5.,6.}){V model=V::makeObj(),request=V::makeObj();model.set("op",V::makeStr("box"));model.set("width",V::makeNum(width));model.set("depth",V::makeNum(4));model.set("height",V::makeNum(5));
+        request.set("operation",V::makeStr("model_solid"));request.set("request",model);Body body;body.nativeData=nativeWorkerRequest(request);d.evalBodies.push_back(std::move(body));}
+    const auto whole=selectDocumentDerived(d);const size_t solids=whole.geometry.entries;
+    check(whole.motions.entries==3&&solids>=4&&whole.records.size()==3+solids&&!whole.motions.omittedEntries&&!whole.geometry.omittedEntries,"an ordinary save keeps the motions and the geometry");
+    for(size_t i=0;i<whole.records.size();++i)check(motionDerivedPayload(whole.records[i])==(i<3),"baked frames lead the records, geometry follows");
+    // One byte short of both: geometry gives way, never a recorded motion.
+    const size_t capacity=whole.motions.bytes+whole.geometry.bytes-1;const auto full=selectDocumentDerived(d,capacity);
+    check(full.motions.entries==3&&full.motions.omittedEntries==0&&full.geometry.omittedEntries>=1&&full.geometry.entries+full.geometry.omittedEntries==solids,"a section filled by geometry keeps every recorded motion");
+    check(full.motions.bytes+full.geometry.bytes<=capacity,"frames and geometry share one capacity");
+    const auto counted=selectDocumentDerived(d,maxDocumentDerivedBytes,4);check(counted.motions.entries==3&&counted.geometry.entries==1&&counted.geometry.omittedEntries==solids-1,"the entry limit also omits geometry first");
+    // A compressed pack over its stored capacity keeps a prefix of the records.
+    check(motionDerivedPayload(full.records[0])&&motionDerivedPayload(full.records[1])&&motionDerivedPayload(full.records[2]),"the retained prefix starts with the motions");
+    V root;std::string error;check(arkjson::parse(documentToJson(d),root),"document serializes");check(saveDocumentContainer(root,utf8(path).c_str(),&error,nullptr,&full.records),error);
+    clearBakedMotionCache();Document reopened;check(loadDocument(utf8(path).c_str(),reopened,&error),error);
+    for(const char* name:{"Door swing","Screen tilt","Drawer cycle"})check(bakedMotionFramesCached(bakeOf(reopened,name)),std::string("ready to play after reopening: ")+name);
+    BakedMotionFramesSource source;check(samePoses(frames(reopened,"Screen tilt",&source),reference)&&source.source=="derived"&&source.verified,"playback uses the saved frames without a new solve");
+    // The public save path reports the same order.
+    for(const char* name:{"Door swing","Screen tilt","Drawer cycle"})frames(d,name);
+    DocumentSaveReport receipt;const auto ordinary=path.parent_path()/"ordinary.ark";check(saveDocument(d,utf8(ordinary).c_str(),&receipt),receipt.error);
+    check(receipt.motionFrameEntries==3&&receipt.motionFrameOmittedEntries==0&&receipt.derivedEntries==solids&&receipt.derivedOmittedEntries==0&&receipt.derivedCapacityBytes==maxDocumentDerivedBytes,"the save receipt counts motions and geometry separately");
+    DocumentDerivedPayloads written;V saved;check(loadDocumentContainer(utf8(ordinary).c_str(),saved,&error,&written)&&written.size()==3+solids&&motionDerivedPayload(written.front())&&!motionDerivedPayload(written.back()),"the saved file stores the motions first");
+    std::error_code ec;fs::remove_all(path.parent_path(),ec);
+}
+#endif
 
 // 044B-048B shape through the normal authoring path (fixture writer only).
 AgentSession legacyKiosk(size_t rebakes,V* rejection){AgentSession session;setMotionBakeInlineFixture(true);try{commit(session,kKiosk);commit(session,kKioskMotions);rebakeKiosk(session,rebakes,rejection);}catch(...){setMotionBakeInlineFixture(false);throw;}setMotionBakeInlineFixture(false);return session;}
@@ -263,6 +301,9 @@ int main(){
         const std::pair<const char*,void(*)()> stages[]={{"receipts",testReceiptsOnly},{"rebake",testRebakeVerification},{"derived",testDerivedSection},{"legacy",testLegacyLoad},{"results",testMotionResultsUnchanged},{"migration",testMigration},{"measurement",testReceiptsFromStartMeasurement},{"frame-step",testFrameStepFix}
 #ifdef ARK_DERIVED_BAKES_NATIVE
             ,{"clearance",testClearanceUnchanged}
+#endif
+#if defined(_WIN32)&&defined(ARK_DERIVED_BAKES_NATIVE)
+            ,{"frames before geometry",testFramesBeforeGeometry}
 #endif
         };
         for(const auto& stage:stages){std::cerr<<"stage "<<stage.first<<'\n';stage.second();}

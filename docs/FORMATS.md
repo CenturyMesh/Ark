@@ -313,7 +313,8 @@ A compaction failure retains the committed save and is reported explicitly.
 
 Since 049A the same section also holds the cached frames of current baked-motion
 receipts (`ARK-MOTION-FRAMES1` entries keyed by motion name and receipt digests).
-They use the capacity left after saved geometry; on open, an entry is accepted
+They are written before saved geometry, which uses the capacity they leave, so a
+full section or an over-limit pack omits geometry first; on open, an entry is accepted
 only when its bytes reproduce the receipt's SHA-256 digests, and is otherwise
 discarded and counted. The `doc_save` receipt adds `saved_motion_frames`.
 
