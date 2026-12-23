@@ -52,6 +52,7 @@ static int profileJointMotion088(HWND window,HDC dc,const std::string& specPath,
         const auto originalDigest=inputDigest();
         report.set("client_width",V::makeNum(winW));report.set("client_height",V::makeNum(winH));
         g_swap=false;g_assistantDockOpen=false;g_toolsOpen=false;g_grid=false;g_authoringUiTestMode=true;
+        if(flag("edges"))g_showEdges=true;
         yaw=tYaw=number(spec,"yaw",.68);pitch=tPitch=number(spec,"pitch",.4);
         if(flag("z_up")){const auto cam=cameraFrame(yaw,pitch);cameraRoll=std::atan2(-cam.right.z,cam.up.z);}
         layout();frameScene();dist=tDist;target=tTarget;drawFrame(dc);glFinish();
@@ -257,12 +258,23 @@ static int profileJointMotion088(HWND window,HDC dc,const std::string& specPath,
                 result.set("longest_held_samples",V::makeNum(static_cast<double>(maxHold)));
                 result.set("frame",stats(times));
                 if(flag("record")){
-                    const auto directory=std::filesystem::u8path(output+".frames")/std::to_string(playback.arr.size());
+                    // "views" records the same motion from several cameras; without it the profile camera is used.
+                    const double recordFps=std::clamp(number(spec,"record_fps",60.),1.,60.);
+                    const double recordSeconds=std::clamp(number(spec,"record_seconds",5.),0.,60.);
+                    const int count=static_cast<int>(std::ceil(std::min(recordSeconds,g_bakedMotions.frames.duration)*recordFps-1e-6));
+                    std::vector<V> views;if(const auto* list=spec.find("views"))views=list->arr;
+                    const bool several=!views.empty();if(!several)views.push_back(V::makeObj());
+                    for(size_t v=0;v<views.size();++v){
+                    auto directory=std::filesystem::u8path(output+".frames")/std::to_string(playback.arr.size());
+                    if(several)directory/="view-"+std::to_string(v+1);
                     std::filesystem::create_directories(directory);
-                    g_bakedMotions.open=false;layout();frameScene();target=tTarget;dist=tDist;
-                    const int count=static_cast<int>(std::ceil(std::min(5.,g_bakedMotions.frames.duration)*60));
+                    g_bakedMotions.open=false;layout();
+                    yaw=tYaw=number(views[v],"yaw",yaw);pitch=tPitch=number(views[v],"pitch",pitch);cameraRoll=number(views[v],"roll",cameraRoll);
+                    frameScene();
+                    if(const auto* aim=views[v].find("target");aim&&aim->arr.size()==3)tTarget={aim->arr[0].asNum(),aim->arr[1].asNum(),aim->arr[2].asNum()};
+                    tDist=number(views[v],"distance",tDist);target=tTarget;dist=tDist;
                     for(int i=0;i<count;++i){
-                        g_bakedMotions.time=double(i)/60.;applyBakedMotionFrame();drawFrame(dc);glFinish();
+                        g_bakedMotions.time=double(i)/recordFps;applyBakedMotionFrame();drawFrame(dc);glFinish();
                         Image shot;shot.w=viewW;shot.h=viewH;
                         std::vector<u8> pixels(static_cast<size_t>(viewW)*viewH*3);shot.px.resize(pixels.size());
                         glReadBuffer(GL_BACK);glPixelStorei(GL_PACK_ALIGNMENT,1);
@@ -271,7 +283,9 @@ static int profileJointMotion088(HWND window,HDC dc,const std::string& specPath,
                         char name[24];std::snprintf(name,sizeof name,"frame-%04d.png",i);
                         const auto file=(directory/name).u8string();check(writePNG(std::string(file.begin(),file.end()).c_str(),shot),"Cannot write motion frame");
                     }
-                    result.set("recorded_at_60fps",V::makeNum(count));
+                    }
+                    result.set("recorded_frames",V::makeNum(count));result.set("recorded_fps",V::makeNum(recordFps));
+                    result.set("recorded_views",V::makeNum(static_cast<double>(views.size())));
                 }
                 stopBakedMotion();g_bakedMotions.open=false;layout();
                 check(g_session.revision==rev&&sameWorlds(original,g_instanceWorld,2e-5),"Playback did not restore original pose");
