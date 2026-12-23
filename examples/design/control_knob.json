@@ -1,0 +1,37 @@
+{
+  "name": "control_knob",
+  "title": "Control knob on a D-shaft",
+  "shows": [
+    "A revolved profile with arcs for the skirt, the shoulder and a dished top.",
+    "Grip flutes as one cutter and one circular pattern, not modelled one by one.",
+    "A pointer inlay as its own part and colour.",
+    "A D-shaped bore that follows the shaft plus one clearance parameter."
+  ],
+  "tags": "knob dial control rotary audio revolve turned grip knurl flute pointer inlay shaft bore d-shaft circular pattern hand appliance instrument",
+  "commands": [
+    {"op":"param.set","name":"skirt_r","expr":"19"},
+    {"op":"param.set","name":"top_r","expr":"15.5"},
+    {"op":"param.set","name":"knob_h","expr":"18"},
+    {"op":"param.set","name":"shaft_r","expr":"3"},
+    {"op":"param.set","name":"flat","expr":"2.4"},
+    {"op":"param.set","name":"fit","expr":"0.1"},
+    {"op":"sketch.set","name":"Knob profile","sketch":{"plane":"XZ","tolerance":0.02,"entities":[{"kind":"wire","name":"profile","start":["0","0"],"segments":[{"kind":"line","to":["skirt_r-0.8","0"]},{"kind":"arc","sweep":-1,"to":["skirt_r","0.8"],"radius":"0.8"},{"kind":"line","to":["skirt_r-0.4","3"]},{"kind":"line","to":["top_r+1.2","4.2"]},{"kind":"line","to":["top_r+0.3","knob_h-2.6"]},{"kind":"arc","sweep":-1,"to":["top_r-2.3","knob_h"],"radius":"2.6"},{"kind":"line","to":["top_r-3","knob_h"]},{"kind":"cubic","c1":["top_r-6","knob_h-1.2"],"c2":["4","knob_h-1.4"],"to":["0","knob_h-1.4"]},{"kind":"line","to":["0","0"]}]}]}},
+    {"op":"feature.add","type":"revolve_surface","name":"Knob form","native":{"axis":"Y"},"p":{"sketch":"Knob profile","angle":360,"solid":1}},
+    {"op":"feature.add","type":"native_solid","name":"Flute","native":{"op":"cylinder"},"p":{"radius":1.5,"height":"knob_h"}},
+    {"op":"feature.add","type":"native_solid","name":"Flute placed","inputs":["Flute"],"native":{"op":"transform"},"p":{"tx":"top_r+1.75","ty":0,"tz":4.8}},
+    {"op":"feature.add","type":"native_solid","name":"Flutes","inputs":["Flute placed"],"native":{"op":"circular_pattern","axis":"Z"},"p":{"count":20,"step":18}},
+    {"op":"feature.add","type":"native_solid","name":"Knob fluted","inputs":["Knob form","Flutes"],"native":{"op":"cut"},"p":{}},
+    {"op":"sketch.set","name":"Bore outline","sketch":{"plane":"XY","tolerance":0.02,"entities":[{"kind":"wire","name":"bore","start":["-sqrt((shaft_r+fit)^2-(flat+fit)^2)","flat+fit"],"segments":[{"kind":"arc","sweep":-1,"to":["0","-(shaft_r+fit)"],"radius":"shaft_r+fit"},{"kind":"arc","sweep":-1,"to":["sqrt((shaft_r+fit)^2-(flat+fit)^2)","flat+fit"],"radius":"shaft_r+fit"},{"kind":"line","to":["-sqrt((shaft_r+fit)^2-(flat+fit)^2)","flat+fit"]}]}]}},
+    {"op":"feature.add","type":"native_solid","name":"Bore","native":{"op":"extrude"},"p":{"sketch":"Bore outline","depth":12}},
+    {"op":"plane.set","name":"Top","parent":"XY","p":{"oz":"knob_h"}},
+    {"op":"sketch.set","name":"Pointer outline","sketch":{"plane":"Top","tolerance":0.02,"entities":[{"kind":"wire","name":"pointer","start":["-((2)/2-(0.99))","top_r-6.2+-((9)/2)"],"segments":[{"kind":"line","to":["((2)/2-(0.99))","top_r-6.2+-((9)/2)"]},{"kind":"arc","sweep":-1,"to":["((2)/2)","top_r-6.2+-((9)/2-(0.99))"],"radius":"0.99"},{"kind":"line","to":["((2)/2)","top_r-6.2+((9)/2-(0.99))"]},{"kind":"arc","sweep":-1,"to":["((2)/2-(0.99))","top_r-6.2+((9)/2)"],"radius":"0.99"},{"kind":"line","to":["-((2)/2-(0.99))","top_r-6.2+((9)/2)"]},{"kind":"arc","sweep":-1,"to":["-((2)/2)","top_r-6.2+((9)/2-(0.99))"],"radius":"0.99"},{"kind":"line","to":["-((2)/2)","top_r-6.2+-((9)/2-(0.99))"]},{"kind":"arc","sweep":-1,"to":["-((2)/2-(0.99))","top_r-6.2+-((9)/2)"],"radius":"0.99"}]}]}},
+    {"op":"feature.add","type":"native_solid","name":"Pointer blank","native":{"op":"extrude"},"p":{"sketch":"Pointer outline","depth":6,"start_offset":-2.4}},
+    {"op":"feature.add","type":"native_solid","name":"Knob","inputs":["Knob fluted","Bore","Pointer blank"],"native":{"op":"cut"},"p":{},"appearance":{"base_color":[0.13,0.14,0.16],"roughness":0.45,"metallic":0}},
+    {"op":"feature.add","type":"native_solid","name":"Pointer","inputs":["Pointer blank","Knob fluted"],"native":{"op":"common"},"p":{},"appearance":{"base_color":[0.95,0.45,0.12],"roughness":0.4,"metallic":0}},
+    {"op":"sketch.set","name":"Shaft outline","sketch":{"plane":"XY","tolerance":0.02,"entities":[{"kind":"wire","name":"shaft","start":["-sqrt(shaft_r^2-flat^2)","flat"],"segments":[{"kind":"arc","sweep":-1,"to":["0","-shaft_r"],"radius":"shaft_r"},{"kind":"arc","sweep":-1,"to":["sqrt(shaft_r^2-flat^2)","flat"],"radius":"shaft_r"},{"kind":"line","to":["-sqrt(shaft_r^2-flat^2)","flat"]}]}]}},
+    {"op":"feature.add","type":"native_solid","name":"Shaft","native":{"op":"extrude"},"p":{"sketch":"Shaft outline","depth":22,"start_offset":-10},"appearance":{"base_color":[0.72,0.74,0.77],"roughness":0.25,"metallic":1}},
+    {"op":"assembly.add","name":"Knob","feature":"Knob"},
+    {"op":"assembly.add","name":"Pointer","feature":"Pointer"},
+    {"op":"assembly.add","name":"Shaft","feature":"Shaft","fixed":true}
+  ]
+}

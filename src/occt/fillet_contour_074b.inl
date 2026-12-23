@@ -1,7 +1,10 @@
 // Explicit contour law. Existing straight-edge laws retain their073 semantics.
 std::string filletFailure074(const BRepFilletAPI_MakeFillet& algorithm){
     std::ostringstream out;out<<"Native fillet failed within requested radii; no radius/tolerance fallback; faulty contours="<<algorithm.NbFaultyContours();
-    for(int i=1;i<=algorithm.NbFaultyContours();++i){const int contour=algorithm.FaultyContour(i);out<<" ["<<contour<<": edges="<<algorithm.NbEdges(contour)<<", status="<<(int)algorithm.StripeStatus(contour)<<"]";}
+    // 092A: after a failed build OCCT can report a faulty contour number that is
+    // not one of the contours it lists. NbEdges and StripeStatus dereference a
+    // null contour for such a number and end the process.
+    for(int i=1;i<=algorithm.NbFaultyContours();++i){const int contour=algorithm.FaultyContour(i);if(contour<1||contour>algorithm.NbContours()){out<<" ["<<contour<<": not a listed contour]";continue;}out<<" ["<<contour<<": edges="<<algorithm.NbEdges(contour)<<", status="<<(int)algorithm.StripeStatus(contour)<<"]";}
     out<<"; faulty vertices="<<algorithm.NbFaultyVertices();for(int i=1;i<=algorithm.NbFaultyVertices();++i){const auto vertex=algorithm.FaultyVertex(i);if(!vertex.IsNull()){const auto p=BRep_Tool::Pnt(vertex);out<<" ("<<p.X()<<","<<p.Y()<<","<<p.Z()<<")";}}return out.str();
 }
 void variableContour074(BRepFilletAPI_MakeFillet& algorithm,const V& request,const std::vector<TopoDS_Edge>& edges,const std::vector<Ref>& refs,V& receipt){

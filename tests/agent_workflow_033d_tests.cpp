@@ -68,7 +68,7 @@ void proactiveContext(){
 }
 void authoringBootstrap(){
     const auto pack=agentAuthoringOnboardingPack();V parsed;if(!arkjson::parse(pack,parsed))throw std::runtime_error("authoring bootstrap pack JSON");
-    check(field(parsed,"topics").arr.size()==3,"initial authoring pack supplies overview, sketch and solids without unrelated specialist topics");
+    check(field(parsed,"topics").arr.size()==4,"initial authoring pack supplies overview, form, sketch and solids without unrelated specialist topics");
     // 083D: the first topic declares document_state_included:false; later topics
     // omit that identical shared section, so they never declare a live snapshot.
     check(!field(field(parsed,"topics").arr.front(),"document_state_included").b,"bootstrap documentation declares no document snapshot");

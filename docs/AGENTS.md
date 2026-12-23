@@ -1,5 +1,24 @@
 # ARK agent protocol
 
+093D look before finishing (C.04/D.02/D.03/D.04/D.05, **Parcial**): `snapshot{view:"sheet"}`
+shows iso, front, right and top in one image at one scale; use it after a change of shape, on
+a `candidate_id` and before finishing. `section{axis,offset_mm}` shows the inside,
+`part_colors:true` names the parts, `views` picks other sides, and `motion` with `frames` shows
+a baked motion as one image with attached cables following. `collision_inspect{scope:"design"}`
+lists parts that touch nothing, overlap, were never placed or lack a joint, and out-of-date
+motions; correct what is not intended and say what is. In-app runs that changed the shape get
+this check once before the reply ends. `image_asset` results show the picture. Start from
+`agent_onboard{topic:"form"}` and a finished design in `{topic:"examples",query|example}`; then
+design the user's own form. A minor arc bulges to the left of its direction with `sweep:1`.
+[Iteration](iterations/093D.md)
+
+092A bodies and errors (A.04/B.03/D.02, **Parcial**): round outer edges first, by more
+than the wall, then `shell`; a flat opening may border rounded edges, and `shell` without
+`native.faces` is a closed hollow wall. A rejected fillet or chamfer from `doc_apply` or
+`doc_preview` names a size that builds, never applied for you. Inspection tools accept a
+unique feature name as `id`. `agent_onboard{topic:"commands",query}` also answers `absent`
+for what this build does not have. [Iteration](iterations/092A.md)
+
 091D chat input (D.02/D.04, **Parcial**): a user message can end with one `ark.chat-references.v1` block listing the objects the user added to it (`kind`, `feature_id`, `node_id`/`copy` for an occurrence, the persistent face/edge `reference`, `sketch` for a curve, mesh ids, `added_at_revision`). They are the user's targets by id, not by name: read them with `object_context` or `native_inspect` before acting and write with the observed `expected_revision`. Images labelled `[ARK user image | mode: Discuss]` are shared for conversation: the user's reference, never geometry authority; author from them only when asked. Older Discuss images may arrive without pixels like snapshots; ask the user to share one again when its appearance matters. [Contract](ASSISTANT_CHAT_INPUT.md), [iteration](iterations/091D.md)
 
 090B mesh sculpting (B.03, **Parcial**): `mesh_edit` takes `native.op` `sculpt` (up to 64 brush strokes: grab, draw, inflate, smooth, flatten, pinch, crease, twist; falloff; mirror symmetry), `subdivide`, `deform` (twist/taper/bend/stretch), `mirror`, `relax`, `noise` and `solidify`, with the usual `source_topology` guard and `p.sample=1` for native inputs. Load `agent_onboard{topic:"mesh"}` (key `sculpt`). Strokes move existing vertices, so subdivide first to add detail; sculpt edits keep the topology fingerprint and chain. Every result is checked for actual self-crossings and closed shells keep their volume sign, so a refusal names what to change. These are mesh operations: none claims exact geometry. Context cycle (D.02): in Studio, a conversation is compacted at the fourth and fifth user prompts and cleared at the sixth, which starts again from the guide and a host handoff (task ledger, recent user inputs, last reply, loaded topics, last revision). After a compaction or clear, earlier results and `qr-` page handles are gone; read `doc_info` before writing. Lean schemas: on the wire, `doc_apply` lists its specialised command fields (drawing, native, part, part_patch, pattern, entity, sheet, hud) by name and type; `agent_onboard{topic:"commands",command:"field:<name>"}` returns the full schema, and `{topic:"commands",query:"…"}` also finds the 090B native operations as `op:<feature type>/<op>` entries that name their documenting topic. [Contract](MESH_SCULPT_090B.md), [iteration](iterations/090B.md)

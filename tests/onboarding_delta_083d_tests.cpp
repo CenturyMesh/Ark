@@ -33,9 +33,9 @@ const char* marker="ARK_PREBAKED_GUIDE_V1\n";
 // The five Studio role packs: viewer.cpp teamRoleOnboardingPack and the single agent.
 struct Role{std::string name;std::vector<std::string> topics;std::string pack;};
 std::vector<Role> roles(){return {
-    {"single",{"overview","sketch","solids"},ark::agentInteractiveOnboardingPack()},
-    {"designer",{"overview","sketch","solids"},ark::agentAuthoringOnboardingPack()},
-    {"lead",{"overview","sketch","solids","assembly"},ark::agentOnboardingPack({"overview","sketch","solids","assembly"})},
+    {"single",{"overview","form","sketch","solids"},ark::agentInteractiveOnboardingPack()},
+    {"designer",{"overview","form","sketch","solids"},ark::agentAuthoringOnboardingPack()},
+    {"lead",{"overview","form","sketch","solids","assembly"},ark::agentOnboardingPack({"overview","form","sketch","solids","assembly"})},
     {"physics",{"overview","physics"},ark::agentOnboardingPack({"overview","physics"})},
     {"parametric",{"overview","programs"},ark::agentOnboardingPack({"overview","programs"})}};}
 // The 082D pack shape, rebuilt from the same guides, for before/after bytes only.
@@ -44,7 +44,7 @@ std::size_t legacyPackBytes(const std::vector<std::string>& topics){
     V guides=V::makeArr();for(const auto& topic:topics){V guide=ark::agentOnboard(empty,guideArgs(topic));guide.obj.erase(std::remove_if(guide.obj.begin(),guide.obj.end(),[&](const auto& entry){return entry.first=="document"||(topic!="overview"&&identityKeys.count(entry.first));}),guide.obj.end());strip(guide);guides.arr.push_back(std::move(guide));}
     pack.set("topics",guides);return pack.dump().size()+std::string(marker).size();
 }
-std::vector<std::string> allTopics(){ark::AgentSession empty;const auto overview=ark::agentOnboard(empty,guideArgs("overview"));std::vector<std::string> out;for(const auto& topic:at(overview,"available_topics").arr)out.push_back(topic.str);check(out.size()==44,"fixture: overview lists every guide topic");return out;}
+std::vector<std::string> allTopics(){ark::AgentSession empty;const auto overview=ark::agentOnboard(empty,guideArgs("overview"));std::vector<std::string> out;for(const auto& topic:at(overview,"available_topics").arr)out.push_back(topic.str);check(out.size()==46,"fixture: overview lists every guide topic");return out;}
 
 // A.1/A.2: no repeated value remains, nothing is lost or invented.
 void packShape(const Role& role){
@@ -186,6 +186,6 @@ int main(){try{
     {ark::AgentSession session;const auto receipt=ark::assistantOnboardingDelta083D("agent_onboard",guideArgs("containers"),session.call("agent_onboard",guideArgs("containers")),singlePack);std::cout<<"ONBOARDING_DELTA_083D containers marker "<<at(at(receipt,"structuredContent"),"shared_sections_omitted").dump()<<"\n";}
     batchRows(singlePack);unchangedCases(singlePack);instructionsCarryPolicy(singlePack);
     const auto http=httpRoute(singlePack);std::cout<<"ONBOARDING_DELTA_083D HTTP function_call_output bytes containers with pack "<<http.first<<", without pack "<<http.second<<"\n";
-    teamRoute(ark::agentOnboardingPack({"overview","sketch","solids","assembly"}));
+    teamRoute(ark::agentOnboardingPack({"overview","form","sketch","solids","assembly"}));
     std::cout<<"Onboarding delta 083D: "<<checks<<" pack, lossless delta, batch, route and no-pack checks passed\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

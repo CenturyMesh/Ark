@@ -641,7 +641,7 @@ const std::vector<FeatureResult>& Document::recompute() {
         // Frame mass/stock reports consume material data; ordinary solid geometry
         // does not depend on appearance, BOM or unrelated material declarations.
         if(feature.type==FeatureType::ConstructionFrame)if(const auto* m=authored.find("materials"))context+=m->dump();
-        if(instanceProjection||occurrenceBoundCable(feature))for(const char* kind:{"assembly","mates"})if(const auto* v=authored.find(kind))context+=v->dump();
+        if(instanceProjection||occurrenceBoundCable(feature))for(const char* kind:{"assembly","mates","drag_chains"/*092A: they pose link occurrences*/})if(const auto* v=authored.find(kind))context+=v->dump();
         return context;
     };
     std::unordered_map<u64,EvaluationCacheEntry> nextCache;
@@ -751,7 +751,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             // World-projected profiles retain all authored assembly/mate context.
             // A projection elsewhere in the drawing cannot contaminate a local
             // profile's key. Unknown producer families retain the old fallback.
-            if(scope.occurrences)for(const char* kind:{"assembly","mates"})if(const auto* value=authored.find(kind))context+=value->dump();
+            if(scope.occurrences)for(const char* kind:{"assembly","mates","drag_chains"})if(const auto* value=authored.find(kind))context+=value->dump();
         }else if(!explicitInputs[index])context=scopedContext(f,own);
         std::string dependenciesText=own+context,key=(scope.audited?"scoped-producer-074b:":"")+dependenciesText,parameterTokens,dependencyTokens,extraContext;
         for(size_t p=0;p<params.size();++p){
@@ -764,7 +764,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             if(used||(f.type==FeatureType::SheetMetal&&f.nativeSpec.find("base"))){const auto& token=parameterTokensByIndex[p];key+=token;parameterTokens+=token;}
         }
         if(scope.audited){for(u64 input:scope.features){key+=keys[input];dependencyTokens+=keys[input];}}
-        else {if(!explicitInputs[index]){key+=upstream;dependencyTokens+=upstream;if(placementSensitive[index])for(const char* name:{"assembly","mates"})if(auto value=authored.find(name)){const auto token=value->dump();key+=token;extraContext+=token;}if(geometricSupports)for(const auto& token:parameterTokensByIndex){key+=token;parameterTokens+=token;}}for(u64 input:f.inputs){key+=keys[input];dependencyTokens+=keys[input];}}
+        else {if(!explicitInputs[index]){key+=upstream;dependencyTokens+=upstream;if(placementSensitive[index])for(const char* name:{"assembly","mates","drag_chains"})if(auto value=authored.find(name)){const auto token=value->dump();key+=token;extraContext+=token;}if(geometricSupports)for(const auto& token:parameterTokensByIndex){key+=token;parameterTokens+=token;}}for(u64 input:f.inputs){key+=keys[input];dependencyTokens+=keys[input];}}
         key+=tessellationTokens;
         const auto previous=evaluationCache.find(f.id);auto& reasons=plannedReasons[index];
         if(previous!=evaluationCache.end()&&previous->second.key==key){reasons.push_back("cache_reused");return key;}
@@ -990,6 +990,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             const Feature feature=features[i];const unsigned nativeBudget=nativeThreadsPerWorker;
             auto task=std::make_shared<std::packaged_task<Evaluation()>>([snapshot=std::move(snapshot),inputs=std::move(inputs),feature,env,nativeBudget,activity,deferDisplay=consumedDisplays.count(feature.id)!=0,pending=pendingNativeGeometry,requestControl=captureNativeRequestControl()]()mutable{
                 NativeRequestControlScope requestScope(std::move(requestControl.cancelled),requestControl.limitMs);
+                NativeFailureAdviceScope advice(requestControl.failureAdvice);
                 NativeDocumentResultScope nativeResults(std::move(pending));
                 NativeBudgetScope budget(nativeBudget);Evaluation value;value.result.id=feature.id;double started=nowMs();activity->enter();
                 try{value.result.error=featureParameterError(feature,env);value.result.ok=value.result.error.empty();if(value.result.ok){snapshot.evaluatingBodies=&inputs;value.body=evalFeatureBody(feature,env,snapshot,inputs,value.result,snapshot.tessOpt,deferDisplay);value.body.id=feature.id;}}catch(const std::exception& e){value.result.ok=false;value.result.error=e.what();}
@@ -1043,6 +1044,7 @@ const std::vector<FeatureResult>& Document::recompute() {
             auto calculation=std::make_shared<std::packaged_task<Evaluation()>>(
                 [resolved=std::move(resolved),env,nativeBudget,activity,pending=pendingNativeGeometry,control=captureNativeRequestControl()]()mutable{
                     NativeRequestControlScope request(std::move(control.cancelled),control.limitMs);
+                    NativeFailureAdviceScope advice(control.failureAdvice);
                     NativeDocumentResultScope nativeResults(std::move(pending));
                     NativeBudgetScope budget(nativeBudget);
                     Evaluation value;value.result.id=resolved.id;const auto started=nowMs();

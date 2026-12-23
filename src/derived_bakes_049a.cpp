@@ -7,6 +7,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <iterator>
 #include <stdexcept>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -95,5 +96,13 @@ V historyMigrateDerivedTool(Document& document,u64& revision,const V& args){
     out.set("document_bytes_before",V::makeNum((double)report.documentBytesBefore));out.set("document_bytes_after",V::makeNum((double)report.documentBytesAfter));out.set("max_document_bytes",V{});
     out.set("head_id_before",V::makeStr(report.headBefore));out.set("head_id",V::makeStr(report.headAfter));out.set("frames_cached",V::makeNum((double)report.framesCached));out.set("saved",V::makeBool(false));
     out.set("next_step",V::makeStr("doc_save{path} writes the migrated document; the cached frames go to its derived section. Node ids changed: re-read history_info before iteration_restore."));return out;
+}
+DocumentDerivedSelection selectDocumentDerived(const Document& document,size_t capacityBytes,size_t capacityEntries){
+    DocumentDerivedSelection out;
+    appendMotionDerivedPayloads(document,out.records,capacityBytes,capacityEntries,&out.motions);
+    auto geometry=nativeDocumentResults(document,&out.geometry,capacityBytes-out.motions.bytes,capacityEntries-out.motions.entries);
+    out.records.reserve(out.records.size()+geometry.size());
+    std::move(geometry.begin(),geometry.end(),std::back_inserter(out.records));
+    return out;
 }
 }

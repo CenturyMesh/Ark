@@ -1,0 +1,43 @@
+{
+  "name": "lofted_bottle",
+  "title": "Lofted bottle with a screw cap",
+  "shows": [
+    "An organic body from a few closed sections with matching point order.",
+    "A round neck joined before one shell, so the wall runs through the shoulder.",
+    "A cap that covers the neck with an even gap and repeats the bottle's radius."
+  ],
+  "tags": "bottle container vessel loft organic freeform sections neck cap closure cosmetic packaging shampoo flask label shell smooth curve",
+  "commands": [
+    {"op":"param.set","name":"w","expr":"68"},
+    {"op":"param.set","name":"d","expr":"42"},
+    {"op":"param.set","name":"body_h","expr":"120"},
+    {"op":"param.set","name":"neck_r","expr":"11"},
+    {"op":"param.set","name":"neck_h","expr":"16"},
+    {"op":"param.set","name":"wall","expr":"1.6"},
+    {"op":"param.set","name":"cap_r","expr":"15"},
+    {"op":"param.set","name":"cap_h","expr":"20"},
+    {"op":"plane.set","name":"Level 1","parent":"XY","p":{"oz":"0"}},
+    {"op":"plane.set","name":"Level 2","parent":"XY","p":{"oz":"14"}},
+    {"op":"plane.set","name":"Level 3","parent":"XY","p":{"oz":"58"}},
+    {"op":"plane.set","name":"Level 4","parent":"XY","p":{"oz":"96"}},
+    {"op":"plane.set","name":"Level 5","parent":"XY","p":{"oz":"body_h"}},
+    {"op":"sketch.set","name":"Section 1","sketch":{"plane":"Level 1","tolerance":0.02,"entities":[{"kind":"spline","name":"ring","closed":true,"dof":["1*0.80*w/2","0*0.76*d/2","0.8*0.80*w/2","0.68*0.76*d/2","0*0.80*w/2","1*0.76*d/2","-0.8*0.80*w/2","0.68*0.76*d/2","-1*0.80*w/2","0*0.76*d/2","-0.8*0.80*w/2","-0.68*0.76*d/2","0*0.80*w/2","-1*0.76*d/2","0.8*0.80*w/2","-0.68*0.76*d/2"]}]}},
+    {"op":"sketch.set","name":"Section 2","sketch":{"plane":"Level 2","tolerance":0.02,"entities":[{"kind":"spline","name":"ring","closed":true,"dof":["1*1*w/2","0*1*d/2","0.8*1*w/2","0.68*1*d/2","0*1*w/2","1*1*d/2","-0.8*1*w/2","0.68*1*d/2","-1*1*w/2","0*1*d/2","-0.8*1*w/2","-0.68*1*d/2","0*1*w/2","-1*1*d/2","0.8*1*w/2","-0.68*1*d/2"]}]}},
+    {"op":"sketch.set","name":"Section 3","sketch":{"plane":"Level 3","tolerance":0.02,"entities":[{"kind":"spline","name":"ring","closed":true,"dof":["1*0.90*w/2","0*0.96*d/2","0.8*0.90*w/2","0.68*0.96*d/2","0*0.90*w/2","1*0.96*d/2","-0.8*0.90*w/2","0.68*0.96*d/2","-1*0.90*w/2","0*0.96*d/2","-0.8*0.90*w/2","-0.68*0.96*d/2","0*0.90*w/2","-1*0.96*d/2","0.8*0.90*w/2","-0.68*0.96*d/2"]}]}},
+    {"op":"sketch.set","name":"Section 4","sketch":{"plane":"Level 4","tolerance":0.02,"entities":[{"kind":"spline","name":"ring","closed":true,"dof":["1*0.94*w/2","0*0.94*d/2","0.8*0.94*w/2","0.68*0.94*d/2","0*0.94*w/2","1*0.94*d/2","-0.8*0.94*w/2","0.68*0.94*d/2","-1*0.94*w/2","0*0.94*d/2","-0.8*0.94*w/2","-0.68*0.94*d/2","0*0.94*w/2","-1*0.94*d/2","0.8*0.94*w/2","-0.68*0.94*d/2"]}]}},
+    {"op":"sketch.set","name":"Section 5","sketch":{"plane":"Level 5","tolerance":0.02,"entities":[{"kind":"spline","name":"ring","closed":true,"dof":["1*0.44*w/2","0*0.62*d/2","0.8*0.44*w/2","0.68*0.62*d/2","0*0.44*w/2","1*0.62*d/2","-0.8*0.44*w/2","0.68*0.62*d/2","-1*0.44*w/2","0*0.62*d/2","-0.8*0.44*w/2","-0.68*0.62*d/2","0*0.44*w/2","-1*0.62*d/2","0.8*0.44*w/2","-0.68*0.62*d/2"]}]}},
+    {"op":"feature.add","type":"loft","name":"Body form","native":{"sections":["Section 1","Section 2","Section 3","Section 4","Section 5"]},"p":{"solid":1}},
+    {"op":"feature.add","type":"native_solid","name":"Neck","native":{"op":"cylinder"},"p":{"radius":"neck_r","height":"neck_h+4"}},
+    {"op":"feature.add","type":"native_solid","name":"Neck placed","inputs":["Neck"],"native":{"op":"transform"},"p":{"tz":"body_h-4"}},
+    {"op":"feature.add","type":"native_solid","name":"Bottle form","inputs":["Body form","Neck placed"],"native":{"op":"union"},"p":{}},
+    {"op":"feature.add","type":"native_solid","name":"Bottle","inputs":["Bottle form"],"native":{"op":"shell","faces":["tool.3.cap.end"]},"p":{"thickness":"-wall"},"appearance":{"base_color":[0.9,0.93,0.92],"roughness":0.25,"metallic":0}},
+    {"op":"sketch.set","name":"Cap profile","sketch":{"plane":"XZ","tolerance":0.02,"entities":[{"kind":"wire","name":"cap","start":["neck_r+0.3","0"],"segments":[{"kind":"line","to":["cap_r-0.6","0"]},{"kind":"arc","sweep":-1,"to":["cap_r","0.6"],"radius":"0.6"},{"kind":"line","to":["cap_r-0.5","cap_h-3"]},{"kind":"arc","sweep":-1,"to":["cap_r-3.5","cap_h"],"radius":"3"},{"kind":"line","to":["0","cap_h+0.4"]},{"kind":"line","to":["0","neck_h+0.6"]},{"kind":"line","to":["neck_r+0.3","neck_h+0.6"]},{"kind":"line","to":["neck_r+0.3","0"]}]}]}},
+    {"op":"feature.add","type":"revolve_surface","name":"Cap form","native":{"axis":"Y"},"p":{"sketch":"Cap profile","angle":360,"solid":1}},
+    {"op":"feature.add","type":"native_solid","name":"Cap groove","native":{"op":"cylinder"},"p":{"radius":0.7,"height":11}},
+    {"op":"feature.add","type":"native_solid","name":"Cap groove placed","inputs":["Cap groove"],"native":{"op":"transform"},"p":{"tx":"cap_r+0.15","tz":2.5}},
+    {"op":"feature.add","type":"native_solid","name":"Cap grooves","inputs":["Cap groove placed"],"native":{"op":"circular_pattern","axis":"Z"},"p":{"count":30,"step":12}},
+    {"op":"feature.add","type":"native_solid","name":"Cap","inputs":["Cap form","Cap grooves"],"native":{"op":"cut"},"p":{},"appearance":{"base_color":[0.18,0.42,0.4],"roughness":0.5,"metallic":0}},
+    {"op":"assembly.add","name":"Bottle","feature":"Bottle","fixed":true},
+    {"op":"assembly.add","name":"Cap","feature":"Cap","p":{"tz":"body_h+0.3"}}
+  ]
+}

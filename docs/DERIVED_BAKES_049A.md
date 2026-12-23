@@ -65,9 +65,16 @@ current solve and is labelled as such everywhere:
 A known mismatch is memoized per receipt, source digest and graph digest, so it
 is not solved again on every panel refresh.
 
-Saving writes the cached frames of current receipts into the derived section,
-after saved native geometry and within the capacity it leaves. Frames that are
-not cached, or do not fit, are omitted; the `doc_save` receipt reports
+Saving writes the cached frames of current receipts into the derived section
+before saved native geometry, which fills the capacity they leave. Earlier versions
+did the reverse: a large assembly could fill the 256 MiB section with
+geometry, its motions were omitted and every first Play after opening solved
+them again. Frames hold at most 2 MiB per document, so reserving them omits
+little geometry, and an omitted body is evaluated on open as before. A file
+saved in the old order gets its frames back once each motion has been played or
+baked and the document is saved again. Readers accept both orders.
+
+Frames that are not cached, or do not fit, are omitted; the `doc_save` receipt reports
 `saved_motion_frames` (`entries_saved`, `bytes_saved`, `entries_omitted`,
 `entries_not_cached`). JSON exports carry no derived section; their frames
 re-bake on demand.
@@ -144,6 +151,12 @@ The two failures, `native-solid` and `native-surface`, also fail on the
 unmodified 048B tree with this unpatched OCCT. In one parallel run
 `agent-benchmark` failed with "Resident OCCT worker exited". It passed alone and
 in a second full run.
+
+Save order follow-up (093D source, release toolchain, one Windows machine):
+the `frames before geometry` stage fills the section with native solids and
+checks that only geometry is omitted, that all three motions reopen as `derived`
+and that the receipt counts both kinds. The suite passes with 227 checks.
+Compressed packs over 128 MiB were not exercised.
 
 These Studio selftests exited 0: `baked-motions-ui` (1280x800, 1440x900,
 1366x800), `exploded-views-ui` (1280x800, 1366x800), `history-ui`, `recovery-ui`

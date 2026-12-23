@@ -109,6 +109,21 @@ void comparePoses(const std::unordered_map<u64,Mat4>& w,const std::vector<u64>& 
     check(links.size()==layout.links.size(),what+": link count");for(size_t i=0;i<links.size();++i){const auto& a=w.at(links[i]);for(int e=0;e<16;++e)check(std::fabs(a.m[e]-layout.links[i].m[e])<=tolerance,what+": link "+std::to_string(i)+" pose");}}
 V collide(AgentSession& session,u64 a,u64 b){V args=V::makeObj(),ea=V::makeObj(),eb=V::makeObj();ea.set("node",V::makeNum((double)a));ea.set("copy",V::makeNum(0));eb.set("node",V::makeNum((double)b));eb.set("copy",V::makeNum(0));args.set("a",ea);args.set("b",eb);args.set("mode",V::makeStr("exact"));return accepted(session.call("collision_inspect",args));}
 
+// 092A: a cable bound to a link follows the chain, forwards and through undo.
+void boundCable(){
+    AgentSession session;commit(session,kKiosk);
+    const auto chain=[&](const char* attach,const char* radius){commit(session,"{\"commands\":["+chainSet(",\"link_count\":27","[60,-20,405]",std::string("\"occurrence\":\"Carriage\",\"attach\":[")+attach+",20,-8],\"joint\":1","\"pitch\":\"chain_pitch\",\"outer_width\":31.6,\"outer_height\":21.6,\"inner_width\":25,\"inner_height\":17",radius)+"]}");};
+    chain("-24","38");const auto links=linkIds(session);const u64 link=links.at(links.size()/2),knob=node(session,"Knob");
+    commit(session,"{\"commands\":[{\"op\":\"feature.add\",\"type\":\"cable_route\",\"name\":\"Bound\",\"inputs\":["+std::to_string((u64)findDragChain(session.document,"Camera cable chain")->find("link_feature")->num)+",\"Knob body\"],\"native\":{\"start\":{\"node\":"+std::to_string(link)+",\"offset\":[0,0,0]},\"end\":{\"node\":"+std::to_string(knob)+",\"offset\":[0,0,0]},\"radius\":0.5,\"bend_radius\":2}}]}");
+    const u64 cable=session.document.features.back().id;const auto geometry=[&]{for(const auto& body:session.document.evalBodies)if(body.id==cable)return body.nativeData.find("brep_base64")->str;throw std::runtime_error("cable not evaluated");};
+    const auto start=[&]{return world(session.document).at(link);};
+    const auto narrow=geometry();const auto narrowPose=start();
+    chain("-20","40");check(linkIds(session).at(links.size()/2)==link,"replacing the chain keeps its links");check(start().m[12]!=narrowPose.m[12]||start().m[14]!=narrowPose.m[14],"a wider bend moves the link");
+    const auto wide=geometry();check(wide!=narrow,"the cable follows the moved link");
+    accepted(session.call("doc_undo",V::makeObj()));check(geometry()==narrow,"undo returns the cable of the earlier chain");
+    accepted(session.call("doc_redo",V::makeObj()));check(geometry()==wide,"redo returns the cable of the later chain");
+}
+
 void document(){
     AgentSession session;commit(session,kKiosk);const auto bare=documentToJson(session.document);
     // Old documents and ones without chains keep loading unchanged.
@@ -269,7 +284,7 @@ int main(){
     try{
         kinematics();
 #ifdef ARK_DRAG_CHAIN_NATIVE
-        agentSurface();document();flexibleCables054B();cableSkin088A();
+        agentSurface();document();boundCable();flexibleCables054B();cableSkin088A();
 #else
         std::cout<<"native worker unavailable: document, bake and clearance sections skipped\n";
 #endif

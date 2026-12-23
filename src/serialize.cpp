@@ -13,6 +13,7 @@
 #include "ark/bom.hpp"
 #include "ark/agent_activity.hpp"
 #include "ark/iteration_history.hpp"
+#include "ark/derived_bakes.hpp"
 #include "ark/document_container.hpp"
 #include "ark/manufacturing.hpp"
 #include "ark/manufacturing_simulation.hpp"
@@ -1143,19 +1144,18 @@ bool saveDocument(const Document& doc, const char* path, DocumentSaveReport* rep
     }catch(const std::exception& e){return fail(e.what());}
     if(extension!=".arkjson"&&extension!=".json"){
         try{
-            NativeDocumentResultsReport selected;auto derived=nativeDocumentResults(doc,&selected);
-            // 049A: cached baked frames of current receipts use the capacity left by saved geometry.
-            MotionDerivedReport motions;appendMotionDerivedPayloads(doc,derived,selected.capacityBytes-std::min(selected.capacityBytes,selected.bytes),selected.capacityEntries-std::min(selected.capacityEntries,derived.size()),&motions);
-            if(report){report->derivedGeometry=true;report->derivedEntries=selected.entries;report->derivedBytes=selected.bytes;report->derivedOmittedEntries=selected.omittedEntries;report->derivedOmittedBytes=selected.omittedBytes;report->derivedCapacityBytes=selected.capacityBytes;
+            // Cached baked frames of current receipts take their place before saved geometry.
+            const auto selection=selectDocumentDerived(doc);const auto& derived=selection.records;const auto& selected=selection.geometry;const auto& motions=selection.motions;
+            if(report){report->derivedGeometry=true;report->derivedEntries=selected.entries;report->derivedBytes=selected.bytes;report->derivedOmittedEntries=selected.omittedEntries;report->derivedOmittedBytes=selected.omittedBytes;report->derivedCapacityBytes=maxDocumentDerivedBytes;
                 report->motionFrameEntries=motions.entries;report->motionFrameBytes=motions.bytes;report->motionFrameOmittedEntries=motions.omittedEntries;report->motionFrameOmittedBytes=motions.omittedBytes;report->motionFrameNotCached=motions.notCached;}
             std::string error;DocumentContainerWriteStats written;
             if(!saveDocumentContainer(persistedRoot,path,&error,&written,&derived))return fail(error.empty()?"ARK container save failed":error);
             if(report){
-                // 051A: a pack over its stored capacity drops the document-order tail,
-                // where the motion frames follow the geometry entries.
-                const size_t geometry=std::min(selected.entries,derived.size());
+                // 051A: a pack over its stored capacity drops the tail of the records,
+                // where the geometry entries follow the motion frames.
+                const size_t frames=std::min(motions.entries,derived.size());
                 for(size_t i=written.derivedEntries;i<derived.size();++i){const size_t bytes=derived[i].bytes.size();
-                    if(i<geometry){--report->derivedEntries;report->derivedBytes-=bytes;++report->derivedOmittedEntries;report->derivedOmittedBytes+=bytes;}
+                    if(i>=frames){--report->derivedEntries;report->derivedBytes-=bytes;++report->derivedOmittedEntries;report->derivedOmittedBytes+=bytes;}
                     else{--report->motionFrameEntries;report->motionFrameBytes-=bytes;++report->motionFrameOmittedEntries;report->motionFrameOmittedBytes+=bytes;}}
                 report->derivedStoredBytes=written.derivedStoredBytes;report->physicalBytes=written.physicalBytes;report->bytesBeforeCompaction=written.bytesBeforeCompaction;
                 report->containerVersion=written.storageVersion;report->capacitySchemaUpgraded=written.capacitySchemaUpgraded;
