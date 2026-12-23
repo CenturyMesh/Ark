@@ -4,6 +4,10 @@
 
 093D (**C.04/D.02/D.03/D.04/D.05 — Parcial**): agents see a readable four-view sheet, sections, named part colours and a recorded motion as one image with its cables following; an in-app run that changed the shape is checked once for unseen geometry, loose and overlapping parts before its reply ends; `image_asset` shows the picture it made; part specialists can look at their part; five finished examples and a short guide to form come with the program. Contains 092A, which was not published on its own. No measurement of design quality yet. [Iteration and verification](iterations/093D.md)
 
+Source follow-up to 093D (**A.04 — Parcial**): a binary save writes recorded
+motions before saved geometry, so a large assembly no longer loses them when the
+optional section is full. See [save order](DERIVED_BAKES_049A.md#where-frames-come-from).
+
 092A (**A.02/A.03/A.04/B.03/D.02 — Parcial**): `shell` and `offset` work on bodies whose edges are all rounded, a `shell` without openings returns the hollow wall instead of its core, four published examples open again, a rejected fillet no longer ends the worker, undo reuses evaluated bodies, and errors, feature names and the command search guide agents to what exists. [Iteration and verification](iterations/092A.md)
 
 091D (**D.02/D.04/F.03 — Parcial**, issue #72): the assistant composer takes pasted and dropped images for discussion (bounded like snapshots in the context cycle), several selected objects as structured references, a voice prompt (local Windows recognizer, or connector transcription only with consent for the host) and a first-run choice of OpenAI, Claude or API key. Offline local evidence only; first published binary that also contains 090B. [Contract and evidence](ASSISTANT_CHAT_INPUT.md) and [iteration](iterations/091D.md)

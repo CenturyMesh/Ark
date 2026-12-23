@@ -1,5 +1,7 @@
 #pragma once
 #include "ark/model.hpp"
+#include "ark/motion_graph.hpp"
+#include "ark/native_backend.hpp"
 #include <string>
 namespace ark {
 // 049A explicit migration of 044B-048B documents whose authoring and journal hold
@@ -19,4 +21,15 @@ Document migrateDerivedBakes(const Document& source,const arkjson::Value& actor,
 // <stem>.pre-049A.ark (or -2..-99, never overwriting) and reopened to verify it.
 // The migration then replaces the session document and advances revision; saving stays explicit.
 arkjson::Value historyMigrateDerivedTool(Document& document,u64& revision,const arkjson::Value& args);
+// What one binary save writes to the optional derived section. Cached frames of
+// current receipts come first: a document holds at most 2 MiB of them, while
+// re-solving a large assembly before playback can take minutes. Saved geometry
+// fills the remaining capacity in document order. Frames also lead the records,
+// so a pack over its stored capacity drops geometry from the tail before frames.
+struct DocumentDerivedSelection {
+    DocumentDerivedPayloads records; // motions.entries baked-frame records, then geometry
+    MotionDerivedReport motions;
+    NativeDocumentResultsReport geometry; // capacity left after the frames
+};
+DocumentDerivedSelection selectDocumentDerived(const Document& document,size_t capacityBytes=maxDocumentDerivedBytes,size_t capacityEntries=maxDocumentDerivedEntries);
 }
