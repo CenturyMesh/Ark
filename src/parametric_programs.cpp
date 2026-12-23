@@ -508,6 +508,14 @@ void verifyParametricProgramBatch(const Document& d,const V& commands,size_t& in
             if(!replaced&&existing(d,c,n.str))fail("PROVENANCE","Existing "+std::string(c)+" "+n.str+" is not owned by the "+ns+" program and would merge into its compiled output; rename or remove it first");}
     }
 }
+int parametricProgramRun(const Document& d,const V& commands,const V& command){
+    // verifyParametricProgramBatch already refused every other command that
+    // touches a namespace bound in this batch.
+    for(const auto& bind:commands.arr){if(get(bind,"op").asStr()!="program.bind"||!editsNamespace(command,get(bind,"namespace").asStr()))continue;
+        for(const auto& e:d.parametricPrograms.arr)if(get(e,"program_sha256").asStr()==get(bind,"program_sha256").asStr())return 2;
+        return 1;}
+    return 0;
+}
 void verifyParametricProgramSeal(const Document& d){
     if(d.programBindingsToSeal.empty())return;const auto root=authored(d);
     for(const auto& e:d.parametricPrograms.arr){const auto ns=get(e,"namespace").asStr();if(std::find(d.programBindingsToSeal.begin(),d.programBindingsToSeal.end(),ns)==d.programBindingsToSeal.end())continue;

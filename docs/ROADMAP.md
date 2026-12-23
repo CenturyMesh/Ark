@@ -1,5 +1,7 @@
 # ARK roadmap A–G
 
+094D (**A.03/D.02 — Parcial**): a `p` or `native` key that a feature operation never reads, or a command field that the command never reads, is refused when authored, naming the keys it reads and how to place a body, instead of being ignored under a success receipt. Saved documents and programs that hold one still open and evaluate. [Iteration and verification](iterations/094D.md)
+
 093D (**C.04/D.02/D.03/D.04/D.05 — Parcial**): agents see a readable four-view sheet, sections, named part colours and a recorded motion as one image with its cables following; an in-app run that changed the shape is checked once for unseen geometry, loose and overlapping parts before its reply ends; `image_asset` shows the picture it made; part specialists can look at their part; five finished examples and a short guide to form come with the program. Contains 092A, which was not published on its own. No measurement of design quality yet. [Iteration and verification](iterations/093D.md)
 
 Source follow-up to 093D (**A.04 — Parcial**): a binary save writes recorded

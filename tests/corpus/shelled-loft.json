@@ -38,7 +38,7 @@
         {"kind":"cubic","c1":["22*handle*size","-11*size"],"c2":["22*size","-11*handle*size"],"to":["22*size",0]}
       ]}
     ]}},
-    {"op":"feature.add","type":"loft","name":"Hull","p":{"solid":1,"ruled":0,"compatible":0,"max_degree":3,"tolerance":0.000001},"native":{"sections":["Section0","Section1","Section2","Section3"]}},
+    {"op":"feature.add","type":"loft","name":"Hull","p":{"solid":1,"ruled":0,"compatible":0,"max_degree":3},"native":{"sections":["Section0","Section1","Section2","Section3"]}},
     {"op":"feature.add","type":"native_solid","name":"Shell","inputs":["Hull"],"p":{"op":"shell","thickness":"-1.6*size"},"native":{"faces":["cap.end","cap.start"]}}
   ]
 }

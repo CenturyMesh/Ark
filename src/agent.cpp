@@ -6,6 +6,7 @@
 #include "ark/agent_activity.hpp"
 #include "ark/agent.hpp"
 #include "ark/evaluation_diagnostics_074b.hpp"
+#include "ark/feature_fields_094d.hpp"
 #include "ark/agent_response_032d.hpp"
 #include "ark/document_container.hpp"
 #include "ark/authoring_024b.hpp"
@@ -1442,7 +1443,16 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
             else {if(!cloneDocumentAuthoring(document,next,&error))throw std::runtime_error(error);
                 next.evaluationCache=document.evaluationCache;next.evaluationGeneration=document.evaluationGeneration;next.referenceFrameCache=document.referenceFrameCache;next.centroidCache=document.centroidCache;}
 
-            V created=V::makeArr(),createdNodes=V::makeArr(),createdMates=V::makeArr(),sheetEdits=V::makeArr();
+            V created=V::makeArr(),createdNodes=V::makeArr(),createdMates=V::makeArr(),sheetEdits=V::makeArr(),unusedParameters=V::makeArr();
+            // 094D: an authored key the operation never reads is refused by name. A
+            // compiled program is a saved recipe: it still publishes, with the finding
+            // in the receipt when its source is new here and silently when it only
+            // recompiles the source this document already holds.
+            auto reportUnused=[&](const std::string& unused,const V& command,const std::string& name){
+                if(unused.empty())return;
+                const int run=parametricProgramRun(document,commands,command);if(!run)throw std::runtime_error(unused);
+                if(run==1){V row=V::makeObj();row.set("command_index",V::makeNum((double)commandIndex));row.set("name",V::makeStr(name));row.set("finding",V::makeStr(unused));unusedParameters.arr.push_back(row);}
+            };
             for(auto& c:commands.arr){
                 applying=true;commandIndex=(size_t)(&c-commands.arr.data());commandOp=c.find("op")?c.find("op")->asStr():"";
                 auto op=str(c,"op");
@@ -1506,6 +1516,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(auto n=c.find("notches"))notches(f,*n);
                     if(auto spec=c.find("native")){nativeSpecAllowed(f.type,*spec);f.nativeSpec=*spec;}
                     else if(isNativeFeature(f.type)||f.type==FeatureType::Suspension||f.type==FeatureType::MeshEdit)f.nativeSpec=V::makeObj();
+                    reportUnused(unusedFeatureFields(f,c,nullptr),c,f.name);
                     if(auto mesh=c.find("mesh")){if(f.type!=FeatureType::MeshBody||mesh->t!=V::Obj)throw std::runtime_error("mesh is only valid as an object on mesh_body");f.sourceData=*mesh;}
                     if(const auto* edit=c.find("mesh_edit")){if(c.find("native")||f.type!=FeatureType::MeshEdit||edit->t!=V::Obj)throw std::runtime_error("mesh_edit selection must be an object on mesh_edit, without another native field");f.nativeSpec=*edit;}
                     if(f.type==FeatureType::MeshBody&&f.sourceData.t!=V::Obj)throw std::runtime_error("mesh_body requires mesh:{positions,indices}");
@@ -1526,6 +1537,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                             }
                         }
                     }
+                    reportUnused(unusedCommandFields(c,&f),c,f.name);
                     created.arr.push_back(V::makeNum((double)next.addFeature(std::move(f))));
                 }
                 else if(op=="feature.edit"){
@@ -1545,10 +1557,12 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                         f->inputs=std::move(replacement);
                     }
                     if(const auto* remove=c.find("p_remove")){if(remove->t!=V::Arr||remove->arr.size()>128)throw std::runtime_error("p_remove requires at most 128 parameter names");for(const auto& key:remove->arr){if(key.t!=V::Str||key.str.empty())throw std::runtime_error("p_remove names must be nonempty text");f->p.erase(key.str);}}
+                    Feature stored;stored.p=f->p;if(c.find("native"))stored.nativeSpec=f->nativeSpec;
                     if(auto p=c.find("p"))params(*f,*p);
                     if(auto b=c.find("bends"))bends(*f,*b);
                     if(auto n=c.find("notches"))notches(*f,*n);
                     if(auto spec=c.find("native")){nativeSpecAllowed(f->type,*spec);f->nativeSpec=*spec;}
+                    reportUnused(unusedFeatureFields(*f,c,&stored),c,f->name);
                     if(auto mesh=c.find("mesh")){if(f->type!=FeatureType::MeshBody||mesh->t!=V::Obj)throw std::runtime_error("mesh is only valid as an object on mesh_body");f->sourceData=*mesh;}
                     if(const auto* edit=c.find("mesh_edit")){if(c.find("native")||f->type!=FeatureType::MeshEdit||edit->t!=V::Obj)throw std::runtime_error("mesh_edit selection must be an object on mesh_edit, without another native field");f->nativeSpec=*edit;}
                     if(c.find("name"))f->name=str(c,"name");
@@ -1557,6 +1571,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(const auto* patch=c.find("part_patch")){f->part=patchPartMetadata(f->part,*patch);if(next.bomDocumentId.empty())next.bomDocumentId=newBomDocumentId();}
                     if(const auto* classification=c.find("classification"))f->classification=classification->isNull()?V{}:validateClassification(*classification);
                     if(auto flag=c.find("suppressed")){if(flag->t!=V::Bool)throw std::runtime_error("suppressed must be boolean");f->suppressed=flag->b;}
+                    reportUnused(unusedCommandFields(c,f),c,f->name);
                 }
                 else if(op=="feature.remove"){const auto target=featureRef(next,field(c,"id"));if(target==next.historyTip)throw std::runtime_error("Resume full history before removing its rollback tip");if(!next.remove(target))throw std::runtime_error("Feature not found");}
                 else if(op=="canvas.set"||op=="canvas.remove"){
@@ -1626,6 +1641,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
                     if(op=="assembly.edit")editNode(*it,c,next);else next.assembly.erase(it);
                 }
                 else throw std::runtime_error("Unknown operation: "+op);
+                if(op!="feature.add"&&op!="feature.edit")reportUnused(unusedCommandFields(c,nullptr),c,c.find("name")?c.find("name")->asStr():op);
             }
             applying=false;
             validateHudTransition(document,next);
@@ -1649,7 +1665,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
             }else{if(!args.find("checks")&&!drawingEdits)validated(next,!placementOnly);next.programBindingsToSeal.clear();remember();document=std::move(next);}
             ++revision;
             if(appearanceOnly||placementOnly){document.recomputeMs=0;document.recomputeEvaluated=0;document.recomputeReused=document.evalBodies.size();document.recomputeProjectionBuilds=0;document.recomputeProjectionReused=0;document.parallelFeatures=0;document.peakParallelFeatures=0;resetEvaluationDiagnostics074B(document,appearanceOnly?"metadata_only":"placement_only");}
-            V r=args.find("detail")&&args.find("detail")->str=="changes"?revisionReceipt032D(document,revision):info();r.set("created_ids",created);r.set("created_node_ids",createdNodes);r.set("created_mate_ids",createdMates);r.set("sheet_edits",sheetEdits);r.set("geometry_recomputed",V::makeBool(!appearanceOnly&&!placementOnly));if(placementOnly)r.set("placement_changed",V::makeBool(true));if(args.find("checks"))r.set("conditions",conditionReport);return result(r);
+            V r=args.find("detail")&&args.find("detail")->str=="changes"?revisionReceipt032D(document,revision):info();r.set("created_ids",created);r.set("created_node_ids",createdNodes);r.set("created_mate_ids",createdMates);r.set("sheet_edits",sheetEdits);r.set("geometry_recomputed",V::makeBool(!appearanceOnly&&!placementOnly));if(placementOnly)r.set("placement_changed",V::makeBool(true));if(args.find("checks"))r.set("conditions",conditionReport);if(!unusedParameters.arr.empty())r.set("unused_parameters",unusedParameters);return result(r);
         }
         if(tool=="doc_undo"||tool=="doc_redo"){
             if(document.iterationHistory.t==V::Obj){Document next;iterationRestore(document,iterationUndoTarget(document,tool=="doc_redo"),next);adoptEvaluationCaches092(document,next);validated(next);document=std::move(next);++revision;prepared_.clear();return result(info());}
@@ -1791,6 +1807,7 @@ V AgentSession::dispatch(const std::string& tool,const V& args){
         r.set("stage",V::makeStr(args.find("candidate_id")?"prepared_apply":applying?"command":"evaluation"));
         if(tool=="tool_feedback"||tool=="activity_info")r.set("stage",V::makeStr("audit_arguments"));
         if(applying){r.set("command_index",V::makeNum(commandIndex));r.set("operation",V::makeStr(commandOp));}
+        if(message.rfind("Unused parameter: ",0)==0)r.set("error_code",V::makeStr("UNUSED_PARAMETER"));
         if(message.rfind("Missing field: ",0)==0)r.set("field",V::makeStr(message.substr(15)));
         if(message.rfind("MANUFACTURING:",0)==0){std::string code="MANUFACTURING_INVALID";for(const char* candidate:{"REVISION_CONFLICT","STALE_SOURCE","STALE_PROGRAM","STALE_RESULT","CANCELLED"})if(message.find(candidate)!=std::string::npos)code=candidate;if(code=="MANUFACTURING_INVALID"&&message.find("capacity")!=std::string::npos)code="RESOURCE_LIMIT";r.set("error_code",V::makeStr(code));r.set("recovery_hint",V::makeStr(code=="STALE_SOURCE"?"Inspect the source and setup; manufacturing_plan refresh_source returns an unexecuted rebind for review.":code=="STALE_PROGRAM"?"Reimport the changed program as an explicit graph edit, preview/apply, then simulate again.":"Read manufacturing_plan capabilities and inspect the named graph node; unsupported inputs are not substituted."));}
         if(message.rfind("Feature #",0)==0){const auto end=message.find(':',9);if(end!=std::string::npos){auto digits=message.substr(9,end-9);if(!digits.empty()&&digits.find_first_not_of("0123456789")==std::string::npos)r.set("feature_id",V::makeNum(std::strtod(digits.c_str(),nullptr)));}}
