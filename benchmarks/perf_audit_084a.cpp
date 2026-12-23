@@ -225,8 +225,8 @@ V chainCommands(int holes){
     V commands=jparse(R"([{"op":"param.set","name":"HoleRadius","expr":"1.5"},{"op":"feature.add","type":"native_solid","name":"Plate","native":{"op":"box"},"p":{"width":240,"depth":240,"height":10}}])");
     const int columns=(int)std::ceil(std::sqrt((double)holes));
     for(int i=0;i<holes;++i){double x=10+(i%columns)*(220.0/std::max(1,columns-1)),y=10+(i/columns)*(220.0/std::max(1,columns-1));
-        auto hole=jparse(R"({"op":"feature.add","type":"native_solid","native":{"op":"hole","cutter":{"kind":"circle","radius":1.5,"depth":14}},"p":{"radius":"HoleRadius"}})");hole.set("name",V::makeStr("Chain hole "+std::to_string(i)));
-        V frame=jparse("[1,0,0,0,0,1,0,0,0,0,1,0,0,0,-2,1]");frame.arr[12]=num(x);frame.arr[13]=num(y);V native=*hole.find("native");V cutter=*native.find("cutter");cutter.set("frame",frame);cutter.set("radius",num(1.5));native.set("cutter",cutter);hole.set("native",native);
+        auto hole=jparse(R"({"op":"feature.add","type":"native_solid","native":{"op":"hole","cutter":{"kind":"circle","radius":"HoleRadius","depth":14}}})");hole.set("name",V::makeStr("Chain hole "+std::to_string(i)));
+        V frame=jparse("[1,0,0,0,0,1,0,0,0,0,1,0,0,0,-2,1]");frame.arr[12]=num(x);frame.arr[13]=num(y);V native=*hole.find("native");V cutter=*native.find("cutter");cutter.set("frame",frame);native.set("cutter",cutter);hole.set("native",native);
         V in=V::makeArr();in.arr.push_back(num(i+1));hole.set("inputs",in);commands.arr.push_back(hole);}
     return commands;
 }

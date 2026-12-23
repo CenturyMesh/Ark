@@ -1,5 +1,7 @@
 # ARK agent protocol
 
+094D unread parameters (D.02/A.03, **Parcial**): `feature.add` and `feature.edit` refuse a `p` or `native` key the operation never reads, with `error_code: UNUSED_PARAMETER`, the `command_index`, the unread keys and the keys it does read. Exact primitives and extrudes have no position keys: place a body with `native_solid` `native:{op:"transform"}` and `p:{tx,ty,tz,rx,ry,rz}`, a sketch on a datum set with `plane.set`, or `assembly.add`. The fields beside `p` and `native` are checked too, on `feature.add`/`edit`, `assembly.add`/`edit`, `mate.add`/`edit`, `plane.set`, `sketch.set`, `param.set` and `material.set`: a position goes in `p`, never on the command. `p.density` stays valid everywhere. A key already stored on an older feature is not reported until it is changed; `p_remove` clears it. A parametric program still installs and lists the finding in `unused_parameters` of its receipt.
+
 093D look before finishing (C.04/D.02/D.03/D.04/D.05, **Parcial**): `snapshot{view:"sheet"}`
 shows iso, front, right and top in one image at one scale; use it after a change of shape, on
 a `candidate_id` and before finishing. `section{axis,offset_mm}` shows the inside,

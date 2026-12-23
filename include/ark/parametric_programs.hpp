@@ -15,6 +15,10 @@ bool applyParametricProgramCommand(Document&,const arkjson::Value& command);
 // program.clear of its namespace, and no other command of the batch changes
 // that namespace. index receives the offending command on rejection.
 void verifyParametricProgramBatch(const Document& before,const arkjson::Value& commands,size_t& index);
+// 0: command is not a program's compiled output in this batch; 1: it comes from
+// a source this document does not hold yet; 2: it recompiles a source already
+// installed in it.
+int parametricProgramRun(const Document& before,const arkjson::Value& commands,const arkjson::Value& command);
 // Before each evaluation of the batch reseals them, rows owned by bindings made
 // in this batch must still be exactly what program.bind fingerprinted or the
 // previous evaluation of the batch sealed.
