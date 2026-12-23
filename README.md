@@ -29,6 +29,8 @@ ARK is open-source parametric CAD. Build a part in Windows Studio, place it in a
 
 Windows Studio can check for updates from **Tools → ARK updates**. Save your drawing and restart Studio to activate a downloaded version. [Release notes and checksums](https://github.com/CenturyMesh/Ark/releases/tag/v0.9.90) · [Windows update and rollback guide](docs/UPDATES.md)
 
+Previews carry the newest changes before they reach the stable release. Studio does not install them by itself: download one from the [releases page](https://github.com/CenturyMesh/Ark/releases).
+
 ## Inside the assemblies
 
 [![Six-axis robot moving in the ARK Studio viewport](docs/showcase/robot-motion.gif)](docs/showcase/robot-motion.mp4)
